@@ -1,4 +1,5 @@
 import { fmtDate, fmt } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import type { DashboardTaskSummary } from "@/lib/tasks";
 import type { SmartAlertsResult } from "@/lib/smartAlerts";
 
@@ -30,14 +31,15 @@ function usdText(usd: number): string {
   return usd < 0 ? `-$${fmt(Math.abs(usd))}` : `$${fmt(usd)}`;
 }
 
-function dueLabel(t: DashboardTaskSummary["rows"][number]): string {
+function dueLabel(t: DashboardTaskSummary["rows"][number], tz: string): string {
   if (t.overdue) return t.dueDate ? `Due ${fmtDate(t.dueDate)}` : "Overdue";
   if (t.dueToday) return "Due today";
-  if (!t.dueDate) return t.reminderDate ? `Reminder ${fmtDate(t.reminderDate)}` : "No due date";
+  if (!t.dueDate) return t.reminderDate ? `Reminder ${formatLocalDate(t.reminderDate, tz)}` : "No due date";
   return `Due ${fmtDate(t.dueDate)}`;
 }
 
-export default function TasksRemindersPanel({ summary, masked, smartAlerts, onOpen }: {
+export default function TasksRemindersPanel({ summary, masked, smartAlerts, onOpen, tz }: {
+  tz: string;
   summary: DashboardTaskSummary; masked: boolean; smartAlerts: SmartAlertsResult; onOpen: () => void;
 }) {
   if (masked) {
@@ -123,7 +125,7 @@ export default function TasksRemindersPanel({ summary, masked, smartAlerts, onOp
                     {rows.map((t) => (
                       <button key={t.id} className="tp-item" onClick={onOpen}>
                         <span className="tp-item-title">{t.title}</span>
-                        <span className="tp-item-due">{dueLabel(t)}</span>
+                        <span className="tp-item-due">{dueLabel(t, tz)}</span>
                       </button>
                     ))}
                   </div>

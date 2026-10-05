@@ -2915,6 +2915,9 @@ table.exr-statement tbody tr:hover td{background:none}
   table.exr-statement tr,.exr-current{break-inside:avoid}
 }
 
+/* ---- Future-date error under a transaction-date field (components/shared/DateFieldError.tsx) ---- */
+.date-field-error{color:var(--crit);font-size:12.5px;line-height:1.35;margin:6px 0 0;overflow-wrap:anywhere}
+
 /* ---- Branch expense categories (2026-10-02): inline create panel + manager rows ---- */
 .bx-cat-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bx-cat-row .field{flex:1 1 200px;min-width:0}

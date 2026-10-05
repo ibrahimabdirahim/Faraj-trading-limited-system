@@ -234,7 +234,7 @@ export default async function FinancePage() {
         <CurrencyConversionHistory rows={conversions} canEdit={canEditConversion} canDelete={canDeleteConversion} canApprove={canApproveConversion} tz={tz} />
       </div>
 
-      <ExchangeRatePanel current={currentRate} history={rateHistory} canEdit={canAddConversion} />
+      <ExchangeRatePanel current={currentRate} history={rateHistory} canEdit={canAddConversion} tz={tz} />
     </>
   );
 }

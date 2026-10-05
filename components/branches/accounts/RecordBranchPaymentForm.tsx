@@ -7,6 +7,7 @@ import { createBranchPayment, updateBranchPayment, createBranchCashGiven, getBra
 import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { computeBranchPaymentEffect, computeBranchCashGivenEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Branch = { id: string; name: string };
 type Payment = {
@@ -151,7 +152,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
                   </select>
                 </div>
                 <div className="fg"><label className="field-label">{giveCash ? "Give Cash date" : "Payment date"}</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               </section>
 

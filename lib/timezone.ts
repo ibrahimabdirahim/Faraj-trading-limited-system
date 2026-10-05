@@ -55,6 +55,52 @@ export function civilDateAndHourInZone(date: Date, tz: string): { y: number; m: 
   return { y: get("year"), m: get("month"), d: get("day"), hour: get("hour") };
 }
 
+// ---- An INSTANT read as a business date (2026-10-05 "One canonical business date") ------------
+// The three helpers below are the ONLY sanctioned way to turn a stored instant into a business
+// calendar date or wall-clock time. They exist so no call site ever reaches for a UTC getter
+// (formatBusinessDateInput / fmtDate / fmtDateInput — correct ONLY for a UTC-midnight-anchored
+// business-date column) or a local getter (getHours / getMonth — the server's or the browser's
+// zone) on a real timestamp. At 00:30 CAT on 5 Oct the instant is 4 Oct 22:30 UTC: a UTC getter
+// says the 4th, these say the 5th.
+
+// "2026-10-05" — the calendar day an instant falls on in `tz`.
+export function businessDateOfInstant(date: Date | string, tz: string): string {
+  const { y, m, d } = civilDateInZone(typeof date === "string" ? new Date(date) : date, tz);
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+// "00:30" — the wall-clock time of an instant in `tz` (24-hour, zero-padded).
+export function civilTimeInZone(date: Date | string, tz: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(typeof date === "string" ? new Date(date) : date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  return `${get("hour")}:${get("minute")}`;
+}
+
+// For a column that holds BOTH conventions (StockMovement.date: every receipt / dispatch /
+// settlement writer stores a UTC-midnight business date, while a manual stock adjustment stores
+// the instant it was made — the column has no separate createdAt, and the adjustment's duplicate
+// guard needs that instant). A value at exactly UTC midnight is a business date and is read as
+// one; anything else is an instant and is read in `tz`. Lets existing rows show the right day
+// without rewriting them.
+export function storedDateToBusinessDate(date: Date, tz: string): string {
+  const isDateOnly = date.getUTCHours() === 0 && date.getUTCMinutes() === 0 && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0;
+  if (isDateOnly) return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+  return businessDateOfInstant(date, tz);
+}
+
+// The same wall-clock moment `months` calendar months later, in `tz` — for a repeating reminder
+// (an instant with a time of day). Month arithmetic happens on the civil date AS LIVED in `tz`,
+// never with setMonth on the server's own clock; a day that doesn't exist in the target month
+// (31 Jan + 1 month) clamps to that month's last day.
+export function addMonthsInZone(date: Date, months: number, tz: string): Date {
+  const { y, m, d } = civilDateInZone(date, tz);
+  const [hh, mm] = civilTimeInZone(date, tz).split(":").map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + months, 1));
+  const ty = first.getUTCFullYear(), tm = first.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+  return zonedDateTimeToUtc(ty, tm, Math.min(d, lastDay), hh, mm, 0, tz);
+}
+
 // "21 Aug 2026" — matches lib/format.ts's fmtDate output shape, but resolved in `tz` instead of
 // the runtime's own local timezone. For call sites (like Audit Log's export) that need the date
 // and time as separate columns rather than formatLocalDateTime's combined compact form.

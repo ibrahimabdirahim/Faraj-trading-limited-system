@@ -9,9 +9,10 @@
 // `companyName` stays a prop (from settings.companyName, see app/(app)/page.tsx) rather than a
 // hardcoded string, so this line never drifts from the company's actual configured name.
 export default function DashboardFooter({ companyName }: { companyName: string }) {
+  const year = new Date().getFullYear(); // datetime-audit: reviewed — copyright year only, not a business date
   return (
     <footer className="dash-footer">
-      © {new Date().getFullYear()} {companyName}. All rights reserved.
+      © {year} {companyName}. All rights reserved.
     </footer>
   );
 }

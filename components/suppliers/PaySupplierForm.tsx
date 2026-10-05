@@ -9,6 +9,7 @@ import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { SUPPLIER_RECEIVE_CASH, supplierPaymentAccountSign } from "@/lib/accountSigns";
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd: number };
 type BranchOption = { id: string; name: string };
@@ -131,7 +132,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
                   <SupplierSelect suppliers={suppliers} value={supplierId} onChange={setSupplierId} placeholder="No suppliers yet" />
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">{receiveCash ? "Receive Cash date" : "Payment date"}</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               {selectedSupplier && (
                 <div className="notice" style={{ margin: "0 0 16px" }}>

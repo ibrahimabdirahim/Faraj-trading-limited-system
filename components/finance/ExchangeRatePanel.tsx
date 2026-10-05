@@ -5,7 +5,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmt, fmtDate } from "@/lib/format";
+import { fmt } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import { setExchangeRate } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { ExchangeRateRow } from "@/lib/currencySettlement";
@@ -21,8 +22,8 @@ const SORTERS = {
   user: (r: ExchangeRateRow) => r.createdByName, notes: (r: ExchangeRateRow) => r.notes,
 };
 
-export default function ExchangeRatePanel({ current, history, canEdit }: {
-  current: ExchangeRateRow | null; history: ExchangeRateRow[]; canEdit: boolean;
+export default function ExchangeRatePanel({ current, history, canEdit, tz }: {
+  current: ExchangeRateRow | null; history: ExchangeRateRow[]; canEdit: boolean; tz: string;
 }) {
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(history, SORTERS);
@@ -84,7 +85,7 @@ export default function ExchangeRatePanel({ current, history, canEdit }: {
                 </div>
                 <div>
                   <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Last Updated</div>
-                  <div style={{ fontSize: 13, marginTop: 4 }}>{fmtDate(current.effectiveAt)}</div>
+                  <div style={{ fontSize: 13, marginTop: 4 }}>{formatLocalDate(current.effectiveAt, tz)}</div>
                   <div className="t-sub">by {current.createdByName}</div>
                 </div>
               </>
@@ -101,7 +102,7 @@ export default function ExchangeRatePanel({ current, history, canEdit }: {
                 <tbody>
                   {sorted.map((row) => (
                     <tr key={row.id}>
-                      <td className="num">{fmtDate(row.effectiveAt)}</td>
+                      <td className="num">{formatLocalDate(row.effectiveAt, tz)}</td>
                       <td className="num">{fmt(row.rate)}</td>
                       <td className="t-sub">{row.createdByName}</td>
                       <td className="t-sub">{row.notes || "—"}</td>

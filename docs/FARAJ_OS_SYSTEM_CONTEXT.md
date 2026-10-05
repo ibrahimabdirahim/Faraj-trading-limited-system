@@ -108,6 +108,106 @@ Date+Time (`parseZonedDateTime`, explicit company timezone, never ambient proces
 (`no-restricted-syntax`), `scripts/dateTimeAudit.ts`, and CI (`.github/workflows/ci.yml`, matrix
 over `UTC`/`America/New_York`).
 
+### FARAJ OS BUSINESS DATE RULE (permanent — 2026-10-05)
+
+All business-calendar operations use **Africa/Lubumbashi** (the configured company timezone,
+CAT, UTC+2). The browser's timezone and the server's timezone must never determine the business
+date. Between 00:00 and 01:59 CAT the UTC calendar day is still *yesterday* — every date bug this
+system has had lives in that two-hour window.
+
+- **Date-only values stay date-only.** A transaction date is a calendar date the user chose
+  (past or future): `parseBusinessDate("YYYY-MM-DD")` in, `fmtDate` / `fmtDateInput` out. It is
+  never an instant and is never timezone-converted. Never store `new Date()` in a `date` column.
+- **Stored timestamps are converted to the business timezone** for display and filtering:
+  `formatLocalDate/Time/DateTime(x, tz)`, `businessDateOfInstant(x, tz)`, `civilTimeInZone(x, tz)`;
+  a From/To filter over a `*At` column is `startOfDayInZone(from, tz)` … `endOfDayInZone(to, tz)`.
+- **"Today"** is `todayInZone(tz)` (string, form defaults — `tz` passed down as a prop),
+  `businessTodayInZone(tz)` / `startOfToday(tz)` (business-date value, Dashboard and report
+  ranges), `formatLocalDateStamp(tz)` (file names). The Dashboard is the reference; nothing else
+  may compute its own.
+- **Never** `fmtDate` / `fmtDateInput` on `new Date()` or on a `*At` column, `getFullYear` /
+  `getMonth` / `getDate` / `getHours`, `setMonth` / `setDate`, `toISOString().slice(…)`, or
+  `parseBusinessDate` bounds on a timestamp.
+- **All new modules and forms use these utilities.** Do not write a module-specific business-date
+  helper; add to `lib/timezone.ts` or `lib/businessDate.ts` if something is missing.
+
+### BUSINESS DATE STANDARD — MANDATORY FOR ALL FORMS (2026-10-05)
+
+**Every new Faraj OS form that creates a business transaction and needs a default current date
+MUST use the canonical Africa/Lubumbashi business-date utility. Forms must never calculate the
+business date independently.**
+
+| Situation | Rule | How |
+|---|---|---|
+| A NEW record that defaults to today | the canonical current business date | `useState(todayInZone(tz))` — `tz` is a **required** prop, resolved on the server with `getConfiguredTimezone()` |
+| An EDIT form | the stored transaction date, never today | `useState(record?.date ?? todayInZone(tz))` — stored first |
+| A date the user selects | unchanged, past or future | sent as `YYYY-MM-DD`, stored with `parseBusinessDate(input.date)` |
+| A date-only value | never a UTC timestamp to be converted | read back with `fmtDateInput` / `fmtDate` (UTC getters on a UTC-midnight value) |
+| A timestamp (`createdAt`, `approvedAt`…) | an instant, never a business date | `formatLocalDate(x, tz)` / `businessDateOfInstant(x, tz)` |
+| Report From / To defaults | business-date boundaries | server: `todayInZone(tz)`; client presets: `ReportToolbar.presetRange(…, tz)` |
+| A missing timezone | an error, never a fallback | no `tz ?? "UTC"`, no literal zone |
+
+The browser's timezone and the server's timezone must never determine a business date. No
+`new Date()`, `Date.now()`, `getFullYear/getMonth/getDate`, `getUTC*`, `toISOString().slice`, or a
+hand-built `YYYY-MM-DD` in a form. No form-local date helper.
+
+Enforced by `tests/formBusinessDateAudit.test.ts`: it **discovers** every file with a date input
+(61 at the time of writing: 32 forms, 29 date-range filters) and fails until a new one is added to
+its `FORM_AUDIT` table with its date source; checks each classification against the source; and
+runs one date through form → action → database → list → edit form → report, at midday and at
+00:30 CAT.
+
+Enforced, not just documented: `scripts/dateTimeAudit.ts` (run by CI as `npm run audit:datetime`,
+fails on any hit) knows each of those patterns, and `tests/businessDateCanonical.test.ts` pins the
+00:30 CAT case (UTC 04 Oct 22:30 → business date 05 Oct) for today, form defaults, ranges, the
+Audit Log and reminders. A line that is deliberately different carries
+`// datetime-audit: reviewed — <why>` where it is written.
+
+Known mixed column: `StockMovement.date` holds a UTC-midnight business date for receipts,
+dispatches and settlements, and the *instant* for a manual stock adjustment (its duplicate guard
+needs the instant; the model has no `createdAt`). Read it only through
+`storedDateToBusinessDate(d, tz)` or a zoned range.
+
+### FUTURE TRANSACTION DATE POLICY (permanent — 2026-10-05)
+
+**An actual transaction cannot be dated after the current business date** (Africa/Lubumbashi).
+It has not happened yet, and a future-dated row is counted by the live balances at once while the
+cash window and every report (which stop at today) leave it out until its date arrives — the two
+then disagree (the cause of an earlier production cash difference; see `getCanonicalCashWindow`).
+
+**Blocked** — the `date` of: Purchase, Goods Receipt, Supplier Payment / Receive Cash, Supplier
+Goods Settlement, Declarer Payment, Declarer Dispatch, Transport, Transport Payment, Sale, Customer
+Payment, Expense Settlement / General Expense, Branch Expense record, Branch Goods Dispatch, Branch
+Goods Settlement, Branch Payment, Give Cash, Branch-to-Branch Payment, Currency Conversion. Create
+and update, 32 server actions.
+
+**Allowed, on purpose** — never add the check to these:
+
+| Date | Why a future value is legitimate |
+|---|---|
+| Opening balance effective date (cash, supplier, customer, declarer, driver, branch, branch goods, expense, transport; declarer opening stock) | the day an opening comes into force; `lib/openingEligibility.ts` counts it only once in force |
+| Purchase **due date**, Declarer Dispatch **arrival date** | describe the future by nature |
+| Task due / reminder dates, Goal start / target dates | scheduling and planning |
+| Inventory valuation "period ending" | the label of a period that may still be running |
+| Report and list From / To filters | a filter stores nothing |
+| Stock adjustment | takes no date — the server stamps the moment it is made |
+
+- **Server-side.** `futureTransactionDateError(input.date)` (`lib/futureDatePolicy.ts`) is the
+  first thing each action does after its permission check, before any read or write. The date
+  picker's `max={todayInZone(tz)}` is a convenience only.
+- **Calendar-date comparison** of `YYYY-MM-DD` strings against `todayInZone(configured tz)` — never
+  an instant, the server clock, the browser clock or the UTC day.
+- **Message:** "Transaction date cannot be in the future. Current business date is 05 Oct 2026."
+  The chosen date is never replaced; the user corrects it and the form keeps every other field.
+- **Edit forms** show the stored date. An update passes `{ model, id }`: a record that already has
+  a future date can be edited with that date left alone, or moved to today or earlier, but not to
+  another future date.
+- **Existing future-dated records are never rewritten.** They keep displaying their stored date;
+  the cash window still excludes them until that date arrives.
+- A **new** date-bearing action must be listed in `tests/futureDatePolicy.test.ts` as GUARDED or
+  ALLOWED (with its reason) — the test fails otherwise. This is not a blanket rule and must not
+  become one.
+
 ## 10. Auth & RBAC
 
 Preserve password hashing (bcryptjs), session handling, rate limiting, lockout, secure/httpOnly/
@@ -178,6 +278,27 @@ API routes never re-derive their own version). If a formula exists in `lib/metri
 hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
+
+- **2026-10-05 — Future transaction date policy.** Audit: no server action rejected a future date
+  and only three forms capped the picker (client-side only); live balances counted future-dated
+  rows while cash and reports did not. Now: 32 actual-transaction actions refuse a date after the
+  current business date on the server (`lib/futureDatePolicy.ts`), 19 forms cap the picker;
+  opening balances, due / arrival dates, tasks, goals and valuation periods are documented
+  exceptions. No formula, schema or stored date changed. See §9 "FUTURE TRANSACTION DATE POLICY".
+
+- **2026-10-05 — One canonical business date: remaining leaks closed and guarded.** The
+  architecture (lib/businessDate.ts, lib/timezone.ts, `todayInZone`) was already in place and all
+  create forms already used it; a system-wide audit found instants still being read as business
+  dates in: the Audit Log From/To filter (UTC-midnight bounds on `createdAt`), stock adjustments
+  (instant in `StockMovement.date`, read with UTC getters — adjustments page, Today summary),
+  branch dispatch `receivedAt`, reminder dates / snooze label / monthly repeat (server-clock
+  getters and `setMonth`), report document numbers, exchange-rate `effectiveAt` and profit-trash
+  `deletedAt` displays, two browser-clock month/year defaults, and one unmounted form still
+  carrying `fmtDateInput(new Date())`. All now go through the canonical helpers (new:
+  `businessDateOfInstant`, `civilTimeInZone`, `storedDateToBusinessDate`, `addMonthsInZone`). No
+  schema change and no stored date rewritten — existing rows read correctly through the new
+  read path. Guard: six new patterns in `scripts/dateTimeAudit.ts` + `tests/businessDateCanonical.test.ts`.
+  See §9 "FARAJ OS BUSINESS DATE RULE".
 
 - **2026-10-05 — Branch Manager expense list and New Expense form restyled to the Admin expense
   design** (presentation only). Form (`components/branch-manager/BranchExpenseForm.tsx`): the

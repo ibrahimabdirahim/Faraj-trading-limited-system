@@ -10,6 +10,7 @@ import { convertOneWay, applyCurrencySettlementDirection, computeBranchDispatchE
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Branch = { id: string; name: string };
 // Each line's financial value is Quantity × Unit Price — computed live here for display, but the
@@ -257,7 +258,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                   </select>
                 </div>
                 <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} disabled={!!embedded} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} disabled={!!embedded} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
               </div>

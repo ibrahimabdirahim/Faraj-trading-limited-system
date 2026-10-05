@@ -7,6 +7,7 @@ import { createTransportPayment, updateTransportPayment } from "@/app/actions";
 import { todayInZone, money } from "@/lib/format";
 import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -104,7 +105,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                   {liveError && <p style={{ color: "var(--crit)", fontSize: 11.5, marginTop: 4 }}>{liveError}</p>}
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               <div className="fg" style={{ maxWidth: 140, marginBottom: 10 }}><label className="field-label">Currency</label><input className="field" value={currency} disabled /></div>
               <div className="field-row">

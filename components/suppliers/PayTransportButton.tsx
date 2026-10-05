@@ -8,6 +8,7 @@ import { todayInZone, money, declarerDispatchNumber } from "@/lib/format";
 import { transportPaymentAmountError, transportRoom, transportNumber, foldTransportByDriver, applyDriverOpeningBalance, type TransportPayableRow } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { DriverListEntry } from "./DriversListPanel";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -134,7 +135,7 @@ export default function PayTransportButton({ drivers, rows, tz }: { drivers: Dri
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Currency</label><input className="field" value={obligation ? currency : "—"} disabled title="Fixed to the obligation's own currency" /></div>
               </div>
               <div className="field-row">
-                <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Payment Method *</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
               </div>

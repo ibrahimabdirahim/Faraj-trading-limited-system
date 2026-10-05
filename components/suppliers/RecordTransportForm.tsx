@@ -9,6 +9,7 @@ import { fmt, fmtDate, money, todayInZone, unitMoney } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -143,7 +144,7 @@ export default function RecordTransportForm({ purchaseId, dispatchId, defaultCur
                 <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select></div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Transport date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
 
               <div style={{ ...infoLabel, margin: "4px 0 6px" }}>Goods <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0 }}>— from the linked {purchaseId ? "purchase" : "dispatch"}, read-only</span></div>

@@ -9,6 +9,7 @@ import { applyCurrencySettlementDirection, computeCustomerSaleEffect } from "@/l
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import SaleProductLines, { type SaleLine, EMPTY_SALE_LINE, parseLineNum, saleLineTotal } from "./SaleProductLines";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Customer = { id: string; name: string; balanceCdf: number; balanceUsd: number; openingCdf?: number; openingUsd?: number };
 type Sale = {
@@ -172,7 +173,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
                   </select>
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Sale date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
 
               {/* CUSTOMER OUTSTANDING — always the canonical live balance, never a UI-only figure. */}

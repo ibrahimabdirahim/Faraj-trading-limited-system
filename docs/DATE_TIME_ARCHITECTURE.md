@@ -336,6 +336,30 @@ see that file's own comment for why re-parsing the bucket key must stay UTC-cons
 CAT-consistent). Both are documented inline; don't "fix" either without understanding why they're
 UTC on purpose.
 
+## An instant read as a business date (added 2026-10-05)
+
+The opposite mistake to the original bug: a real timestamp handled with business-date tools.
+`fmtDate` / `fmtDateInput` read **UTC getters** — right for a UTC-midnight Category A value, wrong
+for a Category B instant, where they show the previous day for anything that happened
+00:00–01:59 CAT. Use, from `lib/timezone.ts`:
+
+| Need | Use |
+|---|---|
+| The calendar day an instant falls on, as `YYYY-MM-DD` (date-input value, grouping, export) | `businessDateOfInstant(x, tz)` |
+| Its wall-clock `HH:MM` | `civilTimeInZone(x, tz)` |
+| Display | `formatLocalDate(x, tz)` / `formatLocalDateTime(x, tz)` |
+| Filter a `*At` column by picked days | `startOfDayInZone(from, tz)` … `endOfDayInZone(to, tz)` |
+| A column that holds both conventions (`StockMovement.date`) | `storedDateToBusinessDate(d, tz)` |
+| The same moment N months later (repeating reminder) | `addMonthsInZone(d, n, tz)` |
+
+Never a process-local getter or setter (`getMonth`, `getHours`, `setMonth`, …) — on Render that is
+UTC, in a browser it is the viewer's device.
+
+`scripts/dateTimeAudit.ts` flags: a business-date formatter on `new Date()` or on a `*At` /
+`reminderDate` field, `parseBusinessDate` bounds on a `*At` filter, any process-local calendar
+getter, calendar setters, and `date: new Date()`. A deliberate exception is marked on its own line
+with `// datetime-audit: reviewed — <why>`.
+
 ## Enforcement — three layers, so this cannot silently come back
 
 **Level 1 — Code.** One canonical file per category (`lib/businessDate.ts`, `lib/timezone.ts`) —

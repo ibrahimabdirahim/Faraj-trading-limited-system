@@ -19,6 +19,7 @@
 // separate Goods Received step required (see getWarehouseStockMaps' own comment for the exact
 // rule and why a GoodsReceipt-linked purchase is deliberately excluded, to avoid double-counting
 // the same physical goods twice).
+import { getConfiguredTimezone, businessDateOfInstant } from "./timezone";
 import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
@@ -1100,6 +1101,7 @@ export type StockReceiptDispatchRow = {
 // reusable outside a "use server" request context.
 export async function getStockReceiptDispatchesForBranchDate(branchId: string, date: string): Promise<StockReceiptDispatchRow[]> {
   const day = parseBusinessDate(date);
+  const tz = await getConfiguredTimezone(); // receivedAt is an instant — its day is read in the business timezone
   const rows = await prisma.branchGoodsDispatch.findMany({
     where: {
       branchId, status: "approved",
@@ -1112,7 +1114,7 @@ export async function getStockReceiptDispatchesForBranchDate(branchId: string, d
     id: r.id, seq: r.seq, date: fmtDateInput(r.date), warehouseName: r.warehouse ? warehouseDisplayName(r.warehouse.name, r.warehouse.type) : null,
     currency: r.currency, totalValue: r.totalValue, notes: r.notes,
     lines: r.lines.map((l) => ({ id: l.id, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
-    receivedAt: r.receivedAt ? fmtDateInput(r.receivedAt) : null,
+    receivedAt: r.receivedAt ? businessDateOfInstant(r.receivedAt, tz) : null,
     receivedByName: r.receivedBy?.name ?? null,
   }));
 }

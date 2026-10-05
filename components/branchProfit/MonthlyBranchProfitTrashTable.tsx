@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { restoreMonthlyBranchProfit, type DeletedMonthlyBranchProfitRow } from "@/app/actions";
-import { fmtDate, money } from "@/lib/format";
+import { money } from "@/lib/format";
+import { formatLocalDate } from "@/lib/timezone";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -48,7 +49,7 @@ const SORTERS = {
   deleted: (r: DeletedMonthlyBranchProfitRow) => new Date(r.deletedAt).getTime(), deletedBy: (r: DeletedMonthlyBranchProfitRow) => r.deletedByName,
 };
 
-export default function MonthlyBranchProfitTrashTable({ rows }: { rows: DeletedMonthlyBranchProfitRow[] }) {
+export default function MonthlyBranchProfitTrashTable({ rows, tz }: { rows: DeletedMonthlyBranchProfitRow[]; tz: string }) {
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(rows, SORTERS);
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
@@ -73,7 +74,7 @@ export default function MonthlyBranchProfitTrashTable({ rows }: { rows: DeletedM
               <td className="t-sub">{MONTH_NAMES[r.month - 1]} {r.year}</td>
               <td className="num">{money(r.amount, r.currency as "CDF" | "USD")}</td>
               <td className="t-sub">{r.notes || "—"}</td>
-              <td className="t-sub">{fmtDate(r.deletedAt)}</td>
+              <td className="t-sub">{formatLocalDate(r.deletedAt, tz)}</td>
               <td className="t-sub">{r.deletedByName}</td>
               <td><RowActions row={r} /></td>
             </tr>

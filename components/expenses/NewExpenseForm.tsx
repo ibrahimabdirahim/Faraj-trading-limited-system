@@ -11,6 +11,7 @@ import { resizeToDataUrl } from "@/lib/image";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { computeBranchExpenseEffect, convertOneWay } from "@/lib/currencySettlementMath";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -299,7 +300,7 @@ export default function NewExpenseForm({
                     <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name={general ? "finance" : "branch"} size={18} /></span><div><h4>Expense Information</h4><p>{general ? "When it was paid, its category, and what it was for" : "When it was paid, its category, and the branch it belongs to"}</p></div></div>
                     <div className="field-row">
                       <div className="fg"><label className="field-label" htmlFor="exp-date">Date</label>
-                        <input id="exp-date" type="date" className="field num" value={f.date} onChange={(e) => set("date", e.target.value)} /></div>
+                        <input id="exp-date" type="date" className="field num" value={f.date} max={todayInZone(tz)} onChange={(e) => set("date", e.target.value)} /><DateFieldError error={error} /></div>
                       <div className="fg"><label className="field-label" htmlFor="exp-category">Category</label>
                         {/* A native select, so it behaves on every device; the last option is the visually
                             distinct "+ Add Category" entry, which never becomes the value — it opens the dialog. */}

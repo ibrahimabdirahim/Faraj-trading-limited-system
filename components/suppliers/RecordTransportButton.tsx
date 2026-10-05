@@ -7,6 +7,7 @@ import { createTransport } from "@/app/actions";
 import { fmtDate, todayInZone } from "@/lib/format";
 import type { TransportSourceOption } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -97,7 +98,7 @@ export default function RecordTransportButton({ sources, tz }: { sources: Transp
                 <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select></div>
                 <div className="fg" style={{ maxWidth: 170 }}><label className="field-label">Transport date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Reference (optional)</label><input className="field" value={reference} onChange={(e) => setReference(e.target.value)} /></div>
               </div>
               <label className="field-label">Notes</label>

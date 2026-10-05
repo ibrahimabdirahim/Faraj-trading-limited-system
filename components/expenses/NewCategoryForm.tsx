@@ -34,7 +34,7 @@ const CURRENCIES = ["CDF", "USD"] as const;
 // viewed/edited; saving only ever touches that ONE row — the other currency's row, if any, is never
 // read, deleted or recreated, so it is preserved by construction, never by a special case here.
 export default function NewCategoryForm({ category, existing = [], openingBalances = [], tz, trigger }: {
-  category?: Category; existing?: { id: string; name: string }[]; openingBalances?: OpeningBalance[]; tz?: string; trigger?: React.ReactNode;
+  category?: Category; existing?: { id: string; name: string }[]; openingBalances?: OpeningBalance[]; tz: string; trigger?: React.ReactNode;
 }) {
   const router = useRouter();
   const editing = !!category;
@@ -106,7 +106,7 @@ export default function NewCategoryForm({ category, existing = [], openingBalanc
           const obRes = await saveExpenseOpeningBalance({
             id: existingOb?.id, categoryId: category!.id, branchId: "", currency: f.obCurrency,
             amount: obAmountValue,
-            effectiveDate: existingOb?.effectiveDate ?? todayInZone(tz ?? "UTC"),
+            effectiveDate: existingOb?.effectiveDate ?? todayInZone(tz),
             notes: existingOb?.notes ?? "",
           });
           if (!obRes.ok) {

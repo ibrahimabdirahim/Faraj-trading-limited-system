@@ -35,7 +35,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     // database is still down.
     if (!isDatabaseConnectionError(err)) throw err;
   }
-  const year = new Date().getFullYear();
+  const year = new Date().getFullYear(); // datetime-audit: reviewed — copyright year only, not a business date
   const sp = await searchParams;
   const reason = typeof sp.reason === "string" ? sp.reason : undefined;
   const notice = reason ? REASON_NOTICES[reason] : undefined;

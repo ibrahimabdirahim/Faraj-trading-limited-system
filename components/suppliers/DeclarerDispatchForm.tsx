@@ -13,6 +13,7 @@ import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type Exist
 import { transportInCurrency } from "./TransactionProductLines";
 import { lineTransportFromPerUnit, lineTransportPerUnit } from "@/lib/lineTransport";
 import { dispatchSummaryTotals } from "@/lib/dispatchSummary";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
@@ -242,7 +243,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
 
               <div className="field-row">
                 <div className="fg"><label className="field-label">Dispatch Date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Arrival Date (optional)</label>
                   <input type="date" className="field num" value={arrivalDate} onChange={(e) => setArrivalDate(e.target.value)} /></div>
               </div>

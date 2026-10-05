@@ -60,7 +60,7 @@ export default function SmartAlertsCompactControl({ summary, masked, smartAlerts
 
       {popoverOpen && (
         <div className="smart-alerts-popover" role="dialog" aria-label="Smart Alerts & Tasks">
-          <TasksRemindersPanel summary={summary} masked={masked} smartAlerts={smartAlerts} onOpen={() => { setDrawerOpen(true); setPopoverOpen(false); }} />
+          <TasksRemindersPanel summary={summary} masked={masked} smartAlerts={smartAlerts} tz={tz} onOpen={() => { setDrawerOpen(true); setPopoverOpen(false); }} />
         </div>
       )}
 

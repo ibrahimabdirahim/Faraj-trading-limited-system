@@ -7,7 +7,7 @@ import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, money, reportNumber, co
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
-import { getConfiguredTimezone } from "./timezone";
+import { getConfiguredTimezone, formatLocalDateStamp, civilTimeInZone } from "./timezone";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel } from "./balanceReportTables";
@@ -323,14 +323,10 @@ export type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod"
 // A short, readable per-generation document number — not stored, these are regenerated live
 // documents rather than persisted numbered records (same "compute, don't store" philosophy as
 // the rest of this file's derived figures).
-export function documentNumber(slug: string): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  return `FRJ-${slug.toUpperCase()}-${y}${m}${d}-${hh}${mm}`;
+// The stamp is the business date and time in `tz` — the same day the document's own "Generated"
+// line shows — never the server's clock (UTC on Render numbered a 00:30 CAT report with yesterday).
+export function documentNumber(slug: string, tz: string): string {
+  return `FRJ-${slug.toUpperCase()}-${formatLocalDateStamp(tz).replace(/-/g, "")}-${civilTimeInZone(new Date(), tz).replace(":", "")}`;
 }
 
 // Several builders (daily/monthly/annual/custom/finance) resolve a default date range
@@ -2189,7 +2185,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   }
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
   const [documentNo, reportingPeriod, summary, statusCounts] = await Promise.all([
-    Promise.resolve(documentNumber(slug)),
+    getConfiguredTimezone().then((tz) => documentNumber(slug, tz)),
     Promise.resolve(reportingPeriodFromSubtitle(table.subtitle)),
     getReportSummaryMetrics(summaryFilters),
     summaryFilters.from && summaryFilters.to ? getMissingReportsSummary(summaryFilters.from, summaryFilters.to, filters.branchId, filters.branchIds) : Promise.resolve(undefined),

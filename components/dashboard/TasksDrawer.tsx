@@ -3,8 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { fmtDate, fmtDateInput } from "@/lib/format";
-import { civilDateAndHourInZone } from "@/lib/timezone";
+import { civilDateAndHourInZone, formatLocalDate, businessDateOfInstant } from "@/lib/timezone";
 import {
   getTasksDrawerData, getTaskDetailAction, getTaskActivityLogAction, completeTask, snoozeReminder, deleteTask,
 } from "@/app/actions";
@@ -87,7 +86,8 @@ function TaskGroup({ title, rows, canComplete, onOpenTask, onCompleted }: { titl
 
 const SNOOZE_OPTIONS = [{ label: "1 hour", hours: 1 }, { label: "Tomorrow", hours: 24 }, { label: "Next week", hours: 24 * 7 }];
 
-function ReminderItem({ t, canEdit, canDelete, users, branches, suppliers, onChanged }: {
+function ReminderItem({ t, canEdit, canDelete, users, branches, suppliers, onChanged, tz }: {
+  tz: string;
   t: TaskRow; canEdit: boolean; canDelete: boolean;
   users: DrawerData["users"]; branches: DrawerData["branches"]; suppliers: DrawerData["suppliers"];
   onChanged: () => void;
@@ -115,7 +115,7 @@ function ReminderItem({ t, canEdit, canDelete, users, branches, suppliers, onCha
   const editingTask = {
     id: t.id, version: t.version, title: t.title, description: t.description, category: t.category, priority: t.priority,
     assignedToId: t.assignedToId ?? undefined, dueDate: "", dueTime: "",
-    reminderDate: t.reminderDate ? fmtDateInput(t.reminderDate) : "", reminderTime: t.reminderTime,
+    reminderDate: t.reminderDate ? businessDateOfInstant(t.reminderDate, tz) : "", reminderTime: t.reminderTime,
     reminderRepeat: t.reminderRepeat, reminderRepeatDays: t.reminderRepeatDays ?? undefined,
     branchId: t.branchId ?? undefined, supplierId: t.supplierId ?? undefined, goalId: t.goalId ?? undefined,
   };
@@ -126,7 +126,7 @@ function ReminderItem({ t, canEdit, canDelete, users, branches, suppliers, onCha
       <span className="tdw-reminder-main">
         <span className="tdw-reminder-title">{t.title}</span>
         <span className="tdw-reminder-meta">
-          {t.reminderDate ? fmtDate(t.reminderDate) : ""}{t.reminderTime ? `, ${t.reminderTime}` : ""}
+          {t.reminderDate ? formatLocalDate(t.reminderDate, tz) : ""}{t.reminderTime ? `, ${t.reminderTime}` : ""}
           {t.branchName ? ` · ${t.branchName}` : ""}
         </span>
       </span>
@@ -325,25 +325,25 @@ export default function TasksDrawer({ open, onClose, tz }: { open: boolean; onCl
                   {buckets.past.length > 0 && (
                     <div className="tdw-section">
                       <div className="tdw-section-head"><span>Past</span><span className="tdw-section-count">{buckets.past.length}</span></div>
-                      <div className="tdw-section-list">{buckets.past.map((r) => <ReminderItem key={r.id} t={r} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
+                      <div className="tdw-section-list">{buckets.past.map((r) => <ReminderItem key={r.id} t={r} tz={tz} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
                     </div>
                   )}
                   {buckets.today.length > 0 && (
                     <div className="tdw-section">
                       <div className="tdw-section-head"><span>Today</span><span className="tdw-section-count">{buckets.today.length}</span></div>
-                      <div className="tdw-section-list">{buckets.today.map((r) => <ReminderItem key={r.id} t={r} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
+                      <div className="tdw-section-list">{buckets.today.map((r) => <ReminderItem key={r.id} t={r} tz={tz} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
                     </div>
                   )}
                   {buckets.tomorrow.length > 0 && (
                     <div className="tdw-section">
                       <div className="tdw-section-head"><span>Tomorrow</span><span className="tdw-section-count">{buckets.tomorrow.length}</span></div>
-                      <div className="tdw-section-list">{buckets.tomorrow.map((r) => <ReminderItem key={r.id} t={r} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
+                      <div className="tdw-section-list">{buckets.tomorrow.map((r) => <ReminderItem key={r.id} t={r} tz={tz} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
                     </div>
                   )}
                   {buckets.later.length > 0 && (
                     <div className="tdw-section">
                       <div className="tdw-section-head"><span>Later</span><span className="tdw-section-count">{buckets.later.length}</span></div>
-                      <div className="tdw-section-list">{buckets.later.map((r) => <ReminderItem key={r.id} t={r} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
+                      <div className="tdw-section-list">{buckets.later.map((r) => <ReminderItem key={r.id} t={r} tz={tz} canEdit={data.canEdit} canDelete={data.canDelete} users={data.users} branches={data.branches} suppliers={data.suppliers} onChanged={refetchList} />)}</div>
                     </div>
                   )}
                 </>

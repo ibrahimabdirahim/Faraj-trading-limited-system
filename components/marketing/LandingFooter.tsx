@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 export default function LandingFooter() {
-  const year = new Date().getFullYear();
+  const year = new Date().getFullYear(); // datetime-audit: reviewed — copyright year only, not a business date
   return (
     <footer className="lp-footer">
       <div className="lp-footer-inner">

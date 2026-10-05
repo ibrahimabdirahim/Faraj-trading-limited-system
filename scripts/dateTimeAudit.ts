@@ -22,10 +22,11 @@ const KNOWN_EXCEPTIONS: Record<string, string> = {
   "lib/format.ts": "fmtTime()'s own deprecated-but-kept implementation body (zero production callers — see the regression test); and todayInZone()'s own Intl.DateTimeFormat construction (2026-09-16 'Trace One Wrong Date Against Audit Log') — the one client-bundle-safe place a second construction site is genuinely necessary, since lib/timezone.ts transitively imports Prisma and cannot be imported into client components at all. See that function's own comment.",
   "lib/businessDate.ts": "THE canonical business-date utility itself — parseBusinessDate's own UTC-anchored construction (Date.UTC(), UTC getters) is the safe replacement every other file is supposed to call instead of inlining its own.",
   "lib/aiAnalytics.ts": "Trend-bucket keys/labels are deliberately pinned to UTC so the grouping key and its label always agree — see that file's own comment.",
+  "components/layout/FarajAIPanel.tsx": "timeGreeting() picks Good morning / afternoon / evening from the viewer's own clock — a greeting, no business date is derived. (The file is pinned byte-identical by tests/farajAiComingSoon.test.ts while the chat is switched off, so the exception is recorded here, not inline.)",
   "components/tasksGoals/CreateTaskWizard.tsx": "A live, client-side, non-authoritative PREVIEW of a suggested reminder date/time offset — whatever the user actually submits is re-parsed authoritatively server-side via parseZonedDateTime (see createTask/updateTask, app/actions.ts). Documented, tracked follow-up in docs/DATE_TIME_ARCHITECTURE.md, not yet fixed — threading the company tz into this component's own preview math is lower priority than the two now-fixed authoritative write sites.",
 };
 
-type Hit = { file: string; line: number; pattern: string; snippet: string; reason: string; fix: string };
+type Hit = { file: string; line: number; pattern: string; snippet: string; reason: string; fix: string; reviewed?: boolean };
 
 function walk(dir: string, out: string[] = []): string[] {
   const abs = path.join(ROOT, dir);
@@ -105,7 +106,60 @@ const PATTERNS: { name: string; re: RegExp; reason: string; fix: string }[] = [
     reason: "A template-literal date+time string with no explicit UTC/offset suffix parses as the server's AMBIENT PROCESS-LOCAL time, not the company's configured timezone.",
     fix: "Use parseZonedDateTime(dateStr, timeStr, tz) (lib/timezone.ts) with tz = await getConfiguredTimezone().",
   },
+  // ---- 2026-10-05 "One canonical business date" — the leak classes a system-wide audit still
+  // found after the patterns above were clean. Each one is an INSTANT handled as though it were a
+  // business calendar date (or the reverse), which is right most of the day and wrong 00:00–01:59
+  // CAT, when the UTC calendar day is still yesterday.
+  {
+    name: "business-date formatter on a live instant: fmtDate/fmtDateInput(new Date())",
+    re: /\b(fmtDate|fmtDateInput|formatBusinessDate|formatBusinessDateInput)\(\s*new\s+Date\(\s*\)/,
+    reason: "These formatters read UTC getters — correct only for a UTC-midnight business-date column. On `new Date()` they give yesterday's date from 00:00 to 01:59 CAT. This is the original production bug.",
+    fix: "Today as a string: todayInZone(tz) (lib/format.ts). Today as a business-date Date: businessTodayInZone(tz) (lib/timezone.ts).",
+  },
+  {
+    name: "business-date formatter on a timestamp field: fmtDate(x.somethingAt / reminderDate)",
+    // lastPurchaseAt / lastPaymentAt are business-date values despite the name (the newest
+    // purchase / payment `date`, lib/metrics.ts) — the only two *At names that are not instants.
+    re: /\b(fmtDate|fmtDateInput|formatBusinessDate|formatBusinessDateInput)\(\s*[\w.?!]*\b(?!lastPurchaseAt\b|lastPaymentAt\b)(\w+At|reminderDate)\s*[,)]/,
+    reason: "A *At column (createdAt, deletedAt, effectiveAt…) and Task.reminderDate are real instants. A UTC-getter formatter shows the previous day for anything that happened 00:00–01:59 CAT.",
+    fix: "Display: formatLocalDate(x, tz). Date-input value: businessDateOfInstant(x, tz). Both in lib/timezone.ts.",
+  },
+  {
+    name: "timestamp column filtered with business-date bounds",
+    re: /\b\w+At\s*:\s*\{[^}]*\b(parseBusinessDate|endOfBusinessDate)\(/,
+    reason: "parseBusinessDate is UTC midnight. Filtering an instant with it makes each 'day' run 02:00 → 02:00 CAT, so events at 00:00–01:59 CAT land in the wrong day.",
+    fix: "startOfDayInZone(from, tz) / endOfDayInZone(to, tz) (lib/timezone.ts).",
+  },
+  {
+    name: "process-local calendar getter: .getFullYear()/.getMonth()/.getDate()/.getDay()/.getHours()/.getMinutes()",
+    re: /\.get(FullYear|Month|Date|Day|Hours|Minutes)\(\)/,
+    reason: "Reads the calendar from the server's clock (UTC on Render) or the viewer's device, not the business timezone. (The getUTC* forms are for UTC-midnight business-date values and are not flagged here.)",
+    fix: "todayInZone(tz) and slice it, or civilDateAndHourInZone(new Date(), tz) / civilTimeInZone(new Date(), tz).",
+  },
+  {
+    name: "calendar setter: .setMonth()/.setDate()/.setHours()/.setFullYear()",
+    re: /\.set(Month|Date|Hours|FullYear)\(/,
+    reason: "Calendar arithmetic in the process's own timezone — an instant near midnight CAT lands on the wrong day or month.",
+    fix: "Days: addDays() (lib/metrics.ts). Months on an instant: addMonthsInZone(d, n, tz) (lib/timezone.ts). Months on a business date: Date.UTC arithmetic.",
+  },
+  {
+    name: 'UTC used as the business timezone: todayInZone("UTC") / tz ?? "UTC"',
+    re: /todayInZone\(\s*["'`]UTC["'`]|\btz\s*(\?\?|\|\|)\s*["'`]UTC["'`]|\btz\s*=\s*["'`]UTC["'`]/,
+    reason: "A missing timezone must never fall back to UTC — that is the UTC calendar day, i.e. yesterday from 00:00 to 01:59 CAT. The business timezone is always passed in.",
+    fix: "Make `tz` a required prop/argument (resolved server-side with getConfiguredTimezone()).",
+  },
+  {
+    name: "business-date column written with an instant: `date: new Date()`",
+    re: /(^|[\s{,(])date\s*:\s*new\s+Date\(\s*\)/,
+    reason: "Every `date` column holds a UTC-midnight business date. Writing the current instant makes UTC-getter reads and midnight-anchored range filters put the row on the wrong day.",
+    fix: "businessTodayInZone(tz) (lib/timezone.ts), or parseBusinessDate(input.date) for a user-selected date.",
+  },
 ];
+
+// A single line can be marked as reviewed where it is written: a trailing
+// `// datetime-audit: reviewed — <why>` moves that hit to the exceptions list. Use it only for a
+// line whose instant-vs-business-date handling is deliberate and explained right there.
+const INLINE_REVIEWED = /\/\/\s*datetime-audit:\s*reviewed\b/;
 
 // `.toLocaleString()` alone is deliberately NOT in PATTERNS above (same reasoning as
 // eslint.config.mjs): also legitimate Number.prototype.toLocaleString formatting, used
@@ -150,7 +204,8 @@ function scanFile(rel: string): { hits: Hit[]; reviewItems: Hit[] } {
     if (!lineText) return;
     for (const p of PATTERNS) {
       if (p.re.test(lineText)) {
-        hits.push({ file: rel, line: i + 1, pattern: p.name, snippet: rawLine.trim().slice(0, 160), reason: p.reason, fix: p.fix });
+        const reviewed = INLINE_REVIEWED.test(rawLine);
+        hits.push({ file: rel, line: i + 1, pattern: p.name, snippet: rawLine.trim().slice(0, 160), reason: reviewed ? `[REVIEWED INLINE] ${p.reason}` : p.reason, fix: p.fix, reviewed });
       }
     }
     if (BARE_TOLOCALESTRING.test(lineText) && !NUMBER_HINT.test(lineText)) {
@@ -180,6 +235,7 @@ function main() {
     const { hits, reviewItems: fileReview } = scanFile(rel);
     for (const h of hits) {
       if (exceptionReason) exceptionHits.push({ ...h, reason: `[REVIEWED EXCEPTION] ${exceptionReason}` });
+      else if (h.reviewed) exceptionHits.push(h);
       else realHits.push(h);
     }
     reviewItems.push(...fileReview);

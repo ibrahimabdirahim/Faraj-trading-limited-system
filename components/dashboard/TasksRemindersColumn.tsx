@@ -18,7 +18,7 @@ export default function TasksRemindersColumn({ summary, masked, smartAlerts, tz 
   const [drawerOpen, setDrawerOpen] = useState(false);
   return (
     <>
-      <TasksRemindersPanel summary={summary} masked={masked} smartAlerts={smartAlerts} onOpen={() => setDrawerOpen(true)} />
+      <TasksRemindersPanel summary={summary} masked={masked} smartAlerts={smartAlerts} tz={tz} onOpen={() => setDrawerOpen(true)} />
       {!masked && <TasksDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} tz={tz} />}
     </>
   );

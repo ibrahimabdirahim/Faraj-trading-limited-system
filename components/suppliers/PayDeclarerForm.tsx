@@ -7,6 +7,7 @@ import { createDeclarerPayment, updateDeclarerPayment, getCurrentExchangeRateFor
 import { fmt, todayInZone, money } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type DeclarerOption = { id: string; name: string; balanceCdf: number; balanceUsd: number; openingCdf?: number; openingUsd?: number };
 type BranchOption = { id: string; name: string };
@@ -149,7 +150,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
                   </select>
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               {selectedDeclarer && (
                 <div className="notice" style={{ margin: "0 0 16px", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>

@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { saveTransportOpeningBalance } from "@/app/actions";
-import { fmtDateInput } from "@/lib/format";
+import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -14,7 +14,8 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // already-established opening balance's currency); absent = creating a brand-new row, currency
 // is the one open choice. "Amount owed to transporters" is stated explicitly as the plain-language
 // direction (§12) — never a signed/"+/-" convention, since this figure is always a debt amount.
-export default function TransportOpeningBalanceForm({ existing, defaultCurrency = "CDF" }: {
+export default function TransportOpeningBalanceForm({ existing, defaultCurrency = "CDF", tz }: {
+  tz: string;
   existing?: { currency: "CDF" | "USD"; amount: number; effectiveDate: string; notes: string };
   defaultCurrency?: "CDF" | "USD";
 }) {
@@ -24,7 +25,7 @@ export default function TransportOpeningBalanceForm({ existing, defaultCurrency 
   const [error, setError] = useState<string | null>(null);
   const [currency, setCurrency] = useState<"CDF" | "USD">(existing?.currency ?? defaultCurrency);
   const [amount, setAmount] = useState(existing ? String(existing.amount) : "");
-  const [effectiveDate, setEffectiveDate] = useState(existing?.effectiveDate ?? fmtDateInput(new Date()));
+  const [effectiveDate, setEffectiveDate] = useState(existing?.effectiveDate ?? todayInZone(tz));
   const [notes, setNotes] = useState(existing?.notes ?? "");
 
   async function save() {

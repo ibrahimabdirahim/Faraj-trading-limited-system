@@ -2,6 +2,7 @@ import Link from "next/link";
 import { checkPageAccess, canManageMonthlyProfit } from "@/lib/permissions";
 import { getDeletedMonthlyBranchProfits } from "@/app/actions";
 import Icon from "@/components/shared/Icon";
+import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
 import MonthlyBranchProfitTrashTable from "@/components/branchProfit/MonthlyBranchProfitTrashTable";
 
@@ -17,7 +18,7 @@ export default async function MonthlyBranchProfitTrashPage() {
   if (!allowed || !canManageMonthlyProfit(user.roleRef?.key)) {
     return <AccessDenied module="Monthly Branch Performance Trash" reason="Monthly Branch Performance is restricted to Super Administrator and General Administrator." />;
   }
-  const rows = await getDeletedMonthlyBranchProfits();
+  const [rows, tz] = await Promise.all([getDeletedMonthlyBranchProfits(), getConfiguredTimezone()]);
 
   return (
     <>
@@ -30,7 +31,7 @@ export default async function MonthlyBranchProfitTrashPage() {
           <Link href="/monthly-branch-profit" className="btn"><Icon name="trendUp" className="ico" size={15} />Back to Monthly Branch Performance</Link>
         </div>
       </div>
-      <MonthlyBranchProfitTrashTable rows={rows} />
+      <MonthlyBranchProfitTrashTable rows={rows} tz={tz} />
     </>
   );
 }

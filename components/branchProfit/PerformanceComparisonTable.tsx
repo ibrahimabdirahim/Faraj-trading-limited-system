@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { fmt } from "@/lib/format";
+import { fmt, todayInZone } from "@/lib/format";
 import type { BranchMonthlyPerformanceRow } from "@/lib/metrics";
 import type { AppSettings } from "@/lib/settings";
 import { MONTH_NAMES, buildBranchPerformanceReportModel, hasAdjustedFigure } from "@/lib/branchPerformanceReport";
@@ -94,7 +94,7 @@ export default function PerformanceComparisonTable({ initialMonth, initialYear, 
   }
   function onMonthChange(m: number) { setMonth(m); load(m, year); }
   function onYearChange(y: number) { setYear(y); load(month, y); }
-  const years = Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - 4 + i);
+  const years = Array.from({ length: 6 }, (_, i) => Number(todayInZone(tz).slice(0, 4)) - 4 + i);
 
   // Without this, editing/deleting a Monthly Profit entry elsewhere on this same page (via
   // ProfitEntryForm/ProfitTable, both of which call router.refresh()) leaves this table's

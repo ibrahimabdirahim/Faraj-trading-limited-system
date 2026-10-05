@@ -7,6 +7,7 @@ import { createBranchToBranchPayment, getBranchGoodsBalanceForForm } from "@/app
 import { fmt, todayInZone } from "@/lib/format";
 import { computeBranchToBranchEffect, convertOneWay } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Branch = { id: string; name: string };
 type Balance = { branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null };
@@ -139,7 +140,7 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
 
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment date <span style={{ color: "var(--crit)" }}>*</span></label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Reference number</label>
                   <input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="e.g. B2B-0001 (Optional)" /></div>
               </div>

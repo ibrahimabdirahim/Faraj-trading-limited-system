@@ -10,6 +10,7 @@ import { goodsReturnedValue, settlementEffectAmounts, additionalFromEffect, unit
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Branch = { id: string; name: string };
 type StockOption = {
@@ -230,7 +231,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
                   </select>
                 </div>
                 <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg" style={{ maxWidth: 200 }}><label className="field-label">Exchange Rate (FC per $1)</label>
                   <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
               </div>

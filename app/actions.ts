@@ -36,14 +36,15 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, endOfBusinessDate, warehouseDisplayName } from "@/lib/format";
-import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow } from "@/lib/timezone";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, warehouseDisplayName } from "@/lib/format";
+import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow, startOfDayInZone, endOfDayInZone, civilTimeInZone, businessDateOfInstant } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { isValidBusinessDate } from "@/lib/businessDate";
+import { futureTransactionDateError } from "@/lib/futureDatePolicy";
 import { normalizeBranchCategoryName, branchCategoryNameKey } from "@/lib/branchExpenseRecords";
 import { openingAmountsAsOf } from "@/lib/openingEligibility";
 import { revalidatePath } from "next/cache";
@@ -1328,6 +1329,8 @@ function lineFingerprint(lines: { productId: string; quantity: number }[]): stri
 
 export async function createGoodsReceipt(input: GoodsReceiptInput) {
   const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
   if (!input.supplierId || !input.branchId || lines.length === 0) return { ok: false, error: "Supplier, branch and at least one product/quantity line are required." };
   const date = parseBusinessDate(input.date);
@@ -1397,6 +1400,8 @@ export async function createGoodsReceipt(input: GoodsReceiptInput) {
 // to reconcile deltas, so the inventory ledger reflects exactly the corrected lines.
 export async function updateGoodsReceipt(input: GoodsReceiptInput & { id: string }) {
   const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "goodsReceipt", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const lines = input.lines.filter((l) => l.productId && l.quantity > 0);
   if (!input.supplierId || !input.branchId || lines.length === 0) return { ok: false, error: "Supplier, branch and at least one product/quantity line are required." };
   const existing = await prisma.goodsReceipt.findUnique({ where: { id: input.id }, include: { branch: true } });
@@ -1600,6 +1605,8 @@ function purchaseFingerprint(p: { invoiceNumber: string; declarerId: string | nu
 
 export async function createSupplierPurchase(input: SupplierPurchaseInput) {
   const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.supplierId || !input.totalAmount) return { ok: false, error: "Supplier and amount are required." };
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
@@ -1665,6 +1672,8 @@ export type SupplierPurchaseUpdateInput = SupplierPurchaseInput & { id: string; 
 
 export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "supplierPurchase", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.supplierId || !input.totalAmount) return { ok: false, error: "Supplier and amount are required." };
   if (!Number.isFinite(input.totalAmount) || input.totalAmount <= 0) return { ok: false, error: "Amount must be greater than zero." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
@@ -1760,6 +1769,8 @@ export type TransportInput = {
 
 export async function createTransport(input: TransportInput) {
   const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.purchaseId && !input.dispatchId) return { ok: false, error: "A Transport must be linked to a purchase or a dispatch." };
   if (input.purchaseId && input.dispatchId) return { ok: false, error: "A Transport can only be linked to one source — a purchase or a dispatch, not both." };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Transport amount must be greater than zero." };
@@ -1825,6 +1836,8 @@ async function transportRoomFor(tx: Prisma.TransactionClient, transportId: strin
 
 export async function createTransportPayment(input: TransportPaymentInput) {
   const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.transportId) return { ok: false, error: "Transport is required." };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Payment amount must be greater than zero." };
   const transport = await prisma.transport.findUnique({ where: { id: input.transportId }, include: { dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } });
@@ -1883,6 +1896,8 @@ export type TransportPaymentUpdateInput = { id: string; version: number; amount:
 // guarantees an edited amount is always re-approved. The obligation and currency never change.
 export async function updateTransportPayment(input: TransportPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "transportPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Payment amount must be greater than zero." };
   const existing = await prisma.transportPayment.findUnique({ where: { id: input.id }, include: { transport: { select: { id: true, amount: true, seq: true, transporterName: true } } } });
   if (!existing) return { ok: false, error: "Transport payment not found." };
@@ -1991,6 +2006,8 @@ export type BranchExpenseRecordInput = { date: string; categoryId: string; amoun
 
 export async function createBranchExpenseRecord(input: BranchExpenseRecordInput) {
   const user = await requirePermission("branches", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false as const, error: futureDateError };
   const branch = await getSingleAssignedBranch(user.id, user.roleRef?.key);
   if (!branch) return { ok: false as const, error: "Branch expenses are recorded for your own assigned branch — your account is not assigned to exactly one branch." };
   if (!input.date || !isValidBusinessDate(input.date)) return { ok: false as const, error: "Enter a valid date." };
@@ -2498,6 +2515,8 @@ async function validateDeclarerPaymentPurchase(declarerId: string, purchaseId: s
 
 export async function createDeclarerPayment(input: DeclarerPaymentInput) {
   const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -2550,6 +2569,8 @@ export type DeclarerPaymentUpdateInput = DeclarerPaymentInput & { id: string; ve
 
 export async function updateDeclarerPayment(input: DeclarerPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "declarerPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -2806,6 +2827,8 @@ async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { pro
 export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
   return withPerf("action:createDeclarerDispatch", async () => {
     const user = await requirePermission("inventory", "edit");
+    const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+    if (futureDateError) return { ok: false, error: futureDateError };
     const requestedLines = input.lines.filter((l) => l.productId && l.quantity > 0);
     if (!input.declarerId || requestedLines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity line are required." };
     const transportError = validateLineTransport(input.lines ?? [], input.transport);
@@ -2873,6 +2896,8 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
 // design would require.
 export async function updateDeclarerDispatch(input: DeclarerDispatchInput & { id: string }) {
   const user = await requirePermission("inventory", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "declarerDispatch", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const requestedLines = input.lines.filter((l) => l.productId && l.quantity > 0);
   if (!input.declarerId || requestedLines.length === 0) return { ok: false, error: "Declarer and at least one product/quantity are required." };
   const transportError = validateLineTransport(input.lines ?? [], input.transport);
@@ -3063,6 +3088,8 @@ function validatePaymentAmounts(amountUsd: number, amountCdf: number, exchangeRa
 export async function createSupplierPayment(input: SupplierPaymentInput) {
   return withPerf("action:createSupplierPayment", async () => {
     const user = await requirePermission("suppliers", "create");
+    const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+    if (futureDateError) return { ok: false, error: futureDateError };
     const amountUsd = Number(input.amountUsd) || 0;
     const amountCdf = Number(input.amountCdf) || 0;
     const exchangeRate = Number(input.exchangeRate) || 0;
@@ -3132,6 +3159,8 @@ export type SupplierPaymentUpdateInput = SupplierPaymentInput & { id: string; ve
 
 export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "supplierPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -3383,6 +3412,8 @@ async function centralOnHandByProductName(client: PrismaOrTx, productIds: string
 
 export async function createSupplierGoodsSettlement(input: SupplierGoodsSettlementInput) {
   const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const v = await validateGoodsSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   let s;
@@ -3415,6 +3446,8 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
 
 export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettlementInput & { id: string; version: number }) {
   const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "supplierGoodsSettlement", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected settlements can be edited." };
@@ -3744,6 +3777,9 @@ export async function getGoodsSettlementsExportData(filters: GoodsSettlementsExp
 export async function getBranchGoodsDispatchesPage(offset: number, filters: BranchGoodsDispatchExportFilters = {}) {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
+  // receivedAt is the instant the branch confirmed receipt — its calendar day is read in the
+  // business timezone (businessDateOfInstant), never with the UTC-getter business-date formatter.
+  const tz = await getConfiguredTimezone();
   const dispatches = await prisma.branchGoodsDispatch.findMany({
     where: branchGoodsDispatchesWhere(filters, access),
     orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, warehouse: true, lines: true, receivedBy: { select: { name: true } } },
@@ -3755,7 +3791,7 @@ export async function getBranchGoodsDispatchesPage(offset: number, filters: Bran
     warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
-    receivedAt: d.receivedAt ? fmtDateInput(d.receivedAt) : null, receivedByName: d.receivedBy?.name ?? null,
+    receivedAt: d.receivedAt ? businessDateOfInstant(d.receivedAt, tz) : null, receivedByName: d.receivedBy?.name ?? null,
   }));
   return { items, hasMore };
 }
@@ -4157,6 +4193,8 @@ function conversionSnapshot(row: { date: Date; type: ConversionType; amount: num
 
 export async function createCurrencyConversion(input: CurrencyConversionInput) {
   const user = await requirePermission("finance", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
 
   const type = input.type ?? DEFAULT_CONVERSION_TYPE;
   const amount = Number(input.amount);
@@ -4203,6 +4241,8 @@ export async function createCurrencyConversion(input: CurrencyConversionInput) {
 
 export async function updateCurrencyConversion(input: CurrencyConversionInput & { id: string; version: number }) {
   const user = await requirePermission("finance", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "currencyConversion", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const existing = await prisma.currencyConversion.findUnique({ where: { id: input.id } });
   if (!existing) return { ok: false, error: "Conversion record not found." };
   if (existing.locked) return { ok: false, error: "This conversion is approved and locked — unapprove it first to make changes." };
@@ -4828,7 +4868,7 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
       await tx.stockMovement.create({
         data: {
           branchId: input.branchId, productId: input.productId, type: "adjustment", quantity: input.quantity,
-          fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date(),
+          fromName: "Manual Adjustment", toName: branch.name, note: input.note || "", date: new Date(), // datetime-audit: reviewed — an adjustment stores the INSTANT it was made (the duplicate guard above needs it; StockMovement has no createdAt). Every reader converts it with storedDateToBusinessDate / a zoned range.
           value: input.value ?? null, currency: input.value !== undefined ? input.currency : null,
           exchangeRate: input.value !== undefined ? input.exchangeRate ?? null : null,
         },
@@ -5044,6 +5084,8 @@ function resolveCustomerSaleAmounts(currency: string, lines: { quantity: number;
 
 export async function createCustomerSale(input: CustomerSaleInput) {
   const user = await requirePermission("customers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.customerId) return { ok: false, error: "Customer is required." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   const rateError = validateOptionalExchangeRate(input.exchangeRate ?? null);
@@ -5084,6 +5126,8 @@ export type CustomerSaleUpdateInput = CustomerSaleInput & { id: string; version:
 
 export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
   const user = await requirePermission("customers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "customerSale", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.customerId) return { ok: false, error: "Customer is required." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
   const rateError = validateOptionalExchangeRate(input.exchangeRate ?? null);
@@ -5179,6 +5223,8 @@ async function validateCustomerPaymentSale(customerId: string, saleId: string | 
 
 export async function createCustomerPayment(input: CustomerPaymentInput) {
   const user = await requirePermission("customers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -5244,6 +5290,8 @@ export type CustomerPaymentUpdateInput = CustomerPaymentInput & { id: string; ve
 
 export async function updateCustomerPayment(input: CustomerPaymentUpdateInput) {
   const user = await requirePermission("customers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "customerPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -5774,6 +5822,8 @@ async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
 export async function createCompanyExpense(input: CompanyExpenseInput) {
   return withPerf("action:createCompanyExpense", async () => {
     const user = await requirePermission("expense-management", "create");
+    const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+    if (futureDateError) return { ok: false, error: futureDateError };
     // Authorize against the caller's OWN requested target — the branch for a settlement, or
     // company-wide (null) for a general expense — BEFORE any deeper validation runs. Validation
     // below can reveal a branch's existence/type (e.g. "not a regular branch"); that must never
@@ -5813,6 +5863,8 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
 
 export async function updateCompanyExpense(input: CompanyExpenseInput & { id: string; version: number }) {
   const user = await requirePermission("expense-management", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "companyExpense", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const existing = await prisma.companyExpense.findUnique({ where: { id: input.id }, include: { category: { select: { name: true } } } });
   if (!existing) return { ok: false, error: "Expense not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected expenses can be edited." };
@@ -6283,7 +6335,7 @@ export type MonthlyBranchProfitInput = {
 async function validateMonthlyBranchProfitInput(input: MonthlyBranchProfitInput) {
   if (!input.branchId) return { error: "Branch is required." };
   if (!Number.isInteger(input.month) || input.month < 1 || input.month > 12) return { error: "Enter a valid month." };
-  const thisYear = new Date().getFullYear();
+  const thisYear = new Date().getFullYear(); // datetime-audit: reviewed — a plausibility window (−15 / +1 years), not a business date; the +1 already covers any timezone.
   if (!Number.isInteger(input.year) || input.year < thisYear - 15 || input.year > thisYear + 1) return { error: "Enter a valid year." };
   // A month can be a genuine loss, not just a profit — negative is allowed (a real branch
   // result, not clamped or stored as an absolute value), same "may legitimately be negative"
@@ -6450,7 +6502,7 @@ function profitAdjustmentSnapshot(row: { branchId: string; month: number; year: 
 }
 function profitAdjustmentPeriodError(month: number, year: number): string | null {
   if (!Number.isInteger(month) || month < 1 || month > 12) return "Enter a valid month.";
-  const thisYear = new Date().getFullYear();
+  const thisYear = new Date().getFullYear(); // datetime-audit: reviewed — a plausibility window (−15 / +1 years), not a business date; the +1 already covers any timezone.
   if (!Number.isInteger(year) || year < thisYear - 15 || year > thisYear + 1) return "Enter a valid year.";
   return null;
 }
@@ -6947,6 +6999,8 @@ async function requireBranchDispatchRecorder(action: "view" | "create" | "edit")
 
 export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput) {
   const { user } = await requireBranchDispatchRecorder("create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const v = await validateBranchDispatchInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
@@ -6990,6 +7044,8 @@ function branchGoodsDispatchSnapshot(row: { branchId: string; warehouseId: strin
 
 export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput & { id: string; version: number }) {
   const { user, viaDailyReport } = await requireBranchDispatchRecorder("edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "branchGoodsDispatch", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected dispatches can be edited." };
@@ -7355,6 +7411,8 @@ function settlementLinesSignature(lines: { productId: string | null; quantity: n
 
 export async function createBranchGoodsSettlement(input: BranchGoodsSettlementInput) {
   const user = await requirePermission("branches", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const v = await validateBranchSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
@@ -7413,6 +7471,8 @@ function branchGoodsSettlementSnapshot(row: { branchId: string; date: Date; curr
 
 export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementInput & { id: string; version: number }) {
   const user = await requirePermission("branches", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "branchGoodsSettlement", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const existing = await prisma.branchGoodsSettlement.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Settlement not found." };
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected settlements can be edited." };
@@ -7699,6 +7759,8 @@ function describeBranchPaymentAmounts(amountCdf: number, amountUsd: number): str
 
 export async function createBranchPayment(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -7786,6 +7848,8 @@ export async function createBranchPayment(input: BranchPaymentInput) {
 // other delete of a live financial record.
 export async function createBranchCashGiven(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -7847,6 +7911,8 @@ function branchPaymentSnapshot(row: { branchId: string; date: Date; amountCdf: n
 
 export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   const user = await requirePermission("branches", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "branchPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
@@ -8091,12 +8157,16 @@ const AUDIT_LOG_PAGE_SIZE = 300;
 // approached (342 rows total as of this fix).
 const AUDIT_LOG_EXPORT_CAP = 50_000;
 
-function buildAuditLogWhere(filters: AuditLogFilters) {
+// `createdAt` is a real instant, so From/To are the picked calendar days AS LIVED in the business
+// timezone (startOfDayInZone / endOfDayInZone) — never parseBusinessDate's UTC midnights, which
+// would run each day 02:00 → 02:00 CAT and file an event at 00:30 CAT under the previous day
+// while the table shows it under the current one.
+function buildAuditLogWhere(filters: AuditLogFilters, tz: string) {
   return {
     ...(filters.userId ? { userId: filters.userId } : {}),
     ...(filters.action ? { action: filters.action } : {}),
     ...(filters.entity ? { entity: filters.entity } : {}),
-    ...(filters.from || filters.to ? { createdAt: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lt: endOfBusinessDate(filters.to) } : {}) } } : {}),
+    ...(filters.from || filters.to ? { createdAt: { ...(filters.from && isValidBusinessDate(filters.from) ? { gte: startOfDayInZone(filters.from, tz) } : {}), ...(filters.to && isValidBusinessDate(filters.to) ? { lte: endOfDayInZone(filters.to, tz) } : {}) } } : {}),
     ...(filters.search ? { OR: [{ detail: { contains: filters.search, mode: "insensitive" as const } }, { entity: { contains: filters.search, mode: "insensitive" as const } }] } : {}),
   };
 }
@@ -8139,7 +8209,7 @@ function auditLogRowsToItems(rows: Prisma.AuditLogGetPayload<{ include: { user: 
 // the Permission Matrix, same as any other restricted module.
 export async function getAuditLogPage(offset: number, filters: AuditLogFilters = {}, sort: AuditLogSort | null = null) {
   await requirePermission("audit-log", "view");
-  const where = buildAuditLogWhere(filters);
+  const where = buildAuditLogWhere(filters, await getConfiguredTimezone());
   const rows = await prisma.auditLog.findMany({
     where, orderBy: auditLogOrderBy(sort), skip: offset, take: AUDIT_LOG_PAGE_SIZE + 1,
     include: { user: true, targetUser: true },
@@ -8155,7 +8225,7 @@ export async function getAuditLogPage(offset: number, filters: AuditLogFilters =
 // always reflects every matching record, not just whatever the browser has paginated in so far.
 export async function getAuditLogExportRows(filters: AuditLogFilters = {}): Promise<AuditLogRow[]> {
   await requirePermission("audit-log", "view");
-  const where = buildAuditLogWhere(filters);
+  const where = buildAuditLogWhere(filters, await getConfiguredTimezone());
   const rows = await prisma.auditLog.findMany({
     where, orderBy: { createdAt: "desc" }, take: AUDIT_LOG_EXPORT_CAP,
     include: { user: true, targetUser: true },
@@ -8647,8 +8717,6 @@ export async function cancelTask(id: string, version: number, reason: string) {
   return { ok: true };
 }
 
-function pad2(n: number): string { return String(n).padStart(2, "0"); }
-
 // Pushes a reminder's date/time forward by a fixed amount, right now — a one-off, user-initiated
 // "not now, later" action, distinct from computeNextReminderDate (which advances a REPEATING
 // reminder to its next scheduled occurrence after it already fired). Bases the push off whichever
@@ -8667,7 +8735,9 @@ export async function snoozeReminder(id: string, version: number, hours: number)
   const next = new Date(base.getTime() + hours * 60 * 60 * 1000);
   const claim = await prisma.task.updateMany({
     where: { id, version },
-    data: { reminderDate: next, reminderTime: `${pad2(next.getHours())}:${pad2(next.getMinutes())}`, reminderNotifiedAt: null, version: { increment: 1 } },
+    // The HH:MM label is the new instant's wall-clock time in the business timezone — never the
+    // server's own clock (UTC on Render, which labelled a 15:00 CAT reminder "13:00").
+    data: { reminderDate: next, reminderTime: civilTimeInZone(next, await getConfiguredTimezone()), reminderNotifiedAt: null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "update", "Task", `${existing.title} — reminder snoozed ${hours}h`);
@@ -8754,7 +8824,7 @@ export async function checkTaskNotifications() {
       // findDueTaskNotifications' own projection doesn't carry them.
       const full = await prisma.task.findUnique({ where: { id: t.id }, select: { reminderDate: true, reminderRepeat: true, reminderRepeatDays: true } });
       if (full?.reminderDate && full.reminderRepeat !== "never") {
-        const next = computeNextReminderDate(full.reminderDate, full.reminderRepeat, full.reminderRepeatDays);
+        const next = computeNextReminderDate(full.reminderDate, full.reminderRepeat, full.reminderRepeatDays, await getConfiguredTimezone());
         if (next) await prisma.task.update({ where: { id: t.id }, data: { reminderDate: next, reminderNotifiedAt: null } });
       }
     } else {
@@ -9300,6 +9370,8 @@ export type BranchToBranchInput = {
 
 export async function createBranchToBranchPayment(input: BranchToBranchInput) {
   const user = await requirePermission("branches", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;

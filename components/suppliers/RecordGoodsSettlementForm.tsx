@@ -13,6 +13,7 @@ import SupplierSelect from "./SupplierSelect";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Supplier = { id: string; name: string };
 // Each line's financial value is Quantity × Unit Value — computed live here for display, but the
@@ -222,7 +223,7 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                   approved goods leave Central Stock only. */}
               <div className="field-row" style={{ marginTop: 14 }}>
                 <div className="fg" style={{ maxWidth: 180 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg">
                   <div className="notice" style={{ margin: "22px 0 0" }}><Icon name="info" className="ico" size={16} />
                     <div>Settled with the selected supplier. Once approved, the goods are deducted from <b>Central Stock</b> and the supplier&apos;s balance is updated — no branch stock or balance, and no Available Cash or Cash Flow, is affected.</div></div>

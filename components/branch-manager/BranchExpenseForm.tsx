@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { createBranchExpenseRecord, createBranchExpenseCategory } from "@/app/actions";
 import { fmtDate, todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -103,7 +104,7 @@ export default function BranchExpenseForm({ categories: initialCategories, tz, a
                 <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Expense Information</h4><p>When it was spent and which of your branch&apos;s categories it belongs to</p></div></div>
                 <div className="field-row">
                   <div className="fg"><label className="field-label" htmlFor="bxf-date">Date</label>
-                    <input id="bxf-date" type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /></div>
+                    <input id="bxf-date" type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                   <div className="fg"><label className="field-label" htmlFor="bxf-category">Expense Category</label>
                     {categories.length === 0 && !catOpen ? (
                       <div className="bx-cat-empty"><Icon name="info" size={15} /><span>Your branch has no expense categories yet.</span>

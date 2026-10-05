@@ -5,7 +5,7 @@ import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, fmtDateInput } from "@/lib/format";
-import { formatLocalDate } from "@/lib/timezone";
+import { formatLocalDate, businessDateOfInstant } from "@/lib/timezone";
 import { completeTask, reopenTask, cancelTask, deleteTask, reassignTask, addTaskComment, type TaskInput } from "@/app/actions";
 import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, TASK_REMINDER_REPEAT_LABELS, normalizeTaskCategory, type TaskRow } from "@/lib/taskTypes";
 import { TASK_CATEGORY_META } from "./taskCategoryMeta";
@@ -84,7 +84,7 @@ export default function TaskDetailView({
   const editingTask: { id: string; version: number } & TaskInput = {
     id: task.id, version: task.version, title: task.title, description: task.description, category: task.category, priority: task.priority,
     assignedToId: task.assignedToId ?? undefined, dueDate: task.dueDate ? fmtDateInput(task.dueDate) : "", dueTime: task.dueTime,
-    reminderDate: task.reminderDate ? fmtDateInput(task.reminderDate) : "", reminderTime: task.reminderTime,
+    reminderDate: task.reminderDate ? businessDateOfInstant(task.reminderDate, tz) : "", reminderTime: task.reminderTime,
     reminderRepeat: task.reminderRepeat, reminderRepeatDays: task.reminderRepeatDays ?? undefined,
     branchId: task.branchId ?? undefined, supplierId: task.supplierId ?? undefined, goalId: task.goalId ?? undefined,
     linkedRecordType: task.linkedRecordType ?? undefined, linkedRecordId: task.linkedRecordId ?? undefined, linkedRecordLabel: task.linkedRecordLabel,
@@ -129,7 +129,7 @@ export default function TaskDetailView({
           <div className="review-line"><span className="rl">Created</span><span className="rv">{formatLocalDate(task.createdAt, tz)}</span></div>
           {task.dueDate && <div className="review-line"><span className="rl">Due</span><span className="rv">{fmtDate(task.dueDate)}{task.dueTime ? ` at ${task.dueTime}` : ""}</span></div>}
           {task.reminderDate && (
-            <div className="review-line"><span className="rl">Reminder</span><span className="rv">{fmtDate(task.reminderDate)}{task.reminderTime ? ` at ${task.reminderTime}` : ""}{task.reminderRepeat !== "never" ? ` · Repeats ${TASK_REMINDER_REPEAT_LABELS[task.reminderRepeat as keyof typeof TASK_REMINDER_REPEAT_LABELS] ?? task.reminderRepeat}` : ""}</span></div>
+            <div className="review-line"><span className="rl">Reminder</span><span className="rv">{formatLocalDate(task.reminderDate, tz)}{task.reminderTime ? ` at ${task.reminderTime}` : ""}{task.reminderRepeat !== "never" ? ` · Repeats ${TASK_REMINDER_REPEAT_LABELS[task.reminderRepeat as keyof typeof TASK_REMINDER_REPEAT_LABELS] ?? task.reminderRepeat}` : ""}</span></div>
           )}
           {task.amount != null && <div className="review-line"><span className="rl">Amount</span><span className="rv num">{fmt(task.amount)} {task.currency}</span></div>}
           {task.goalName && <div className="review-line"><span className="rl">Related Goal</span><span className="rv"><Link href={`/tasks-goals/goals/${task.goalId}`}>{task.goalName}</Link></span></div>}

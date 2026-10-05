@@ -11,7 +11,6 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
 import { prisma } from "../lib/db";
 import {
   getTransportPayableRows, foldTransportTotals, foldTransportByDriver, splitSavedTransportPayments, isApprovedTransportPayment,
@@ -181,12 +180,37 @@ describe("6/7. accounting policy: only APPROVED payments move balances and cash;
     assert.match(sql, /ADD COLUMN "version" INTEGER NOT NULL DEFAULT 1/); assert.match(sql, /UPDATE "TransportPayment" SET "approvedAt" = "createdAt"/);
     assert.doesNotMatch(sql, /DROP |TRUNCATE|DELETE FROM/i);
   });
-  test("the Supplier Payments module is untouched by this change", () => {
-    let changed = "";
-    try { changed = execSync("git status --porcelain", { cwd: path.join(__dirname, ".."), encoding: "utf8" }); } catch { return; }
-    for (const f of ["components/suppliers/PaymentsTable.tsx", "components/suppliers/PaySupplierForm.tsx", "app/(app)/suppliers/payments/page.tsx", "components/suppliers/SupplierPaymentDetailModal.tsx"]) assert.ok(!changed.includes(f), `${f} must not be modified`);
+  // The requirement behind this test: giving Transport Payments an approval step must not have
+  // changed how SUPPLIER payments are recorded, listed or approved. It used to assert that four
+  // files had no uncommitted changes (`git status`) — a check of the developer's working tree, not
+  // of the application, which failed on any later legitimate edit to those files (2026-10-05: the
+  // future-date picker cap on Pay Supplier). It now pins the behaviour itself, from the source.
+  test("the Supplier Payments module still works the way it did: its own actions, its own approval, its own list — nothing routed through transport", () => {
+    const form = read("components/suppliers/PaySupplierForm.tsx");
+    assert.match(form, /import \{ createSupplierPayment, updateSupplierPayment, getCurrentExchangeRateForForm \} from "@\/app\/actions";/, "the form records through the supplier-payment actions only");
+    assert.match(form, /editing \? await updateSupplierPayment\(\{ id: payment\.id, version: payment\.version, \.\.\.input \}\) : await createSupplierPayment\(input\)/);
+    assert.match(form, /useState\(payment\?\.date \?\? todayInZone\(tz\)\)/, "an edit shows the stored date; a new payment defaults to the business date");
+    assert.match(form, /type="date" className="field num" value=\{date\} max=\{todayInZone\(tz\)\}/, "the payment date cannot be picked after the current business date");
+    const table = read("components/suppliers/PaymentsTable.tsx");
+    assert.match(table, /import \{ deleteSupplierPayment, approveSupplierPayment, unapproveSupplierPayment, getSupplierPaymentsPage,/);
+    assert.match(table, /const res = await approveSupplierPayment\(row\.id\);/); assert.match(table, /await unapproveSupplierPayment\(row\.id\);/);
+    const page = read("app/(app)/suppliers/payments/page.tsx");
+    assert.match(page, /import \{ supplierPaymentsWhere \} from "@\/lib\/listFilters";/); assert.match(page, /import PaySupplierForm from "@\/components\/suppliers\/PaySupplierForm";/);
+    assert.match(read("components/suppliers/SupplierPaymentDetailModal.tsx"), /row\.status === "approved" \? "Approved" : "Pending"/);
+    for (const src of [form, table, page, read("components/suppliers/SupplierPaymentDetailModal.tsx")]) assert.doesNotMatch(src, /approveTransportPayment|unapproveTransportPayment|transportPayment\./, "no transport-payment action or model in the supplier payment screens");
+
     const sup = fnSrc("approveSupplierPayment", "\n}\n");
-    assert.match(sup, /data: \{ status: "approved", locked: true, approvedAt: new Date\(\) \}/);
+    assert.match(sup, /requirePermission\("suppliers", "approve"\)/);
+    assert.match(sup, /checkBranchAccess\(user\.id, user\.roleRef\?\.key, existing\.branchId\)/, "the payment's own branch is checked");
+    assert.match(sup, /withAdvisoryLock\(LOCK\.SUPPLIER_BALANCE, existing\.supplierId/);
+    assert.match(sup, /tx\.supplierPayment\.updateMany\(\{ where: \{ id, status: "pending" \}, data: \{ status: "approved", locked: true, approvedAt: new Date\(\) \} \}\)/, "pending → approved, claimed once");
+    assert.doesNotMatch(sup, /transportPayment/);
+    // …and the server refuses a future-dated supplier payment whatever the client sends.
+    for (const [fn, call] of [["createSupplierPayment", "futureTransactionDateError(input.date)"], ["updateSupplierPayment", 'futureTransactionDateError(input.date, { model: "supplierPayment", id: input.id })']] as const) {
+      const body = fnSrc(fn, "\nexport async function ");
+      assert.ok(body.includes(`const futureDateError = await ${call};`), fn);
+      assert.ok(body.indexOf("requirePermission(") < body.indexOf("futureTransactionDateError("), `${fn}: after the permission check`);
+    }
   });
 
   async function fixture(fn: (c: { supplierId: string; transportId: string; mk: (amount: number, extra?: Record<string, unknown>) => Promise<{ id: string }> }) => Promise<void>) {

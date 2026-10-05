@@ -14,6 +14,7 @@ import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type Exist
 import { lineTransportPerUnit } from "@/lib/lineTransport";
 import TransactionProductLines, { type TransactionLine, EMPTY_TRANSACTION_LINE, transactionInventoryValue } from "./TransactionProductLines";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import DateFieldError from "@/components/shared/DateFieldError";
 
 type Supplier = { id: string; name: string };
 type Declarer = { id: string; name: string };
@@ -219,7 +220,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                   </select>
                 </div>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Purchase date</label>
-                  <input type="date" className="field num" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               <div style={{ fontSize: 11.5, color: "var(--muted)", margin: "-10px 0 16px" }}>
                 {hasDeclarer

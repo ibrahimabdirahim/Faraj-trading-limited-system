@@ -40,7 +40,7 @@ export function presetRange(preset: DateRangePreset, tz: string, customFrom?: st
   if (preset === "today") return { from: localIso(now), to: localIso(now) };
   if (preset === "yesterday") { const yst = new Date(y, m, d - 1); return { from: localIso(yst), to: localIso(yst) }; }
   if (preset === "week") {
-    const day = now.getDay();
+    const day = now.getDay(); // datetime-audit: reviewed — `now` is built from todayInZone(tz) with local-getter construction (the documented localIso pairing), so this is the business weekday
     const monday = new Date(y, m, d - (day === 0 ? 6 : day - 1));
     return { from: localIso(monday), to: localIso(now) };
   }

@@ -18,7 +18,8 @@ import "server-only";
 // turn.
 import { prisma } from "./db";
 import { resolveDateRange } from "./metrics";
-import { getConfiguredTimezone } from "./timezone";
+import { getConfiguredTimezone, startOfDayInZone } from "./timezone";
+import { formatBusinessDateInput } from "./businessDate";
 import { type BusinessContext } from "./aiContext";
 import { type BranchAccess } from "./branchAccess";
 import { applyCurrencySettlementDirection } from "./currencySettlementMath";
@@ -92,7 +93,12 @@ function formatBusinessDateLabel(d: Date): string {
 }
 
 export async function getTodaySummaryData(context: BusinessContext, access: BranchAccess, canViewProducts: boolean): Promise<TodaySummaryData> {
-  const { from, to } = resolveDateRange("today", await getConfiguredTimezone());
+  const tz = await getConfiguredTimezone();
+  const { from, to } = resolveDateRange("today", tz);
+  // A manual stock adjustment's `date` is the INSTANT it was made, not a UTC-midnight business
+  // date (see storedDateToBusinessDate, lib/timezone.ts) — so "today's adjustments" is the
+  // business day's real instant range in `tz`, never the UTC-midnight pair every other query uses.
+  const adjFrom = startOfDayInZone(formatBusinessDateInput(from), tz), adjTo = startOfDayInZone(formatBusinessDateInput(to), tz);
   const dateLabel = formatBusinessDateLabel(from);
   const branchIds = access.allBranches ? undefined : access.branchIds;
 
@@ -134,7 +140,7 @@ export async function getTodaySummaryData(context: BusinessContext, access: Bran
       : Promise.resolve([]),
     canViewInventory
       ? prisma.stockMovement.findMany({
-          where: { type: "adjustment", date: { gte: from, lt: to }, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
+          where: { type: "adjustment", date: { gte: adjFrom, lt: adjTo }, ...(branchIds ? { branchId: { in: branchIds } } : {}) },
           select: { quantity: true, note: true, product: { select: { name: true } }, branch: { select: { name: true } } },
         })
       : Promise.resolve([]),

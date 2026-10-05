@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import EntityFilter from "@/components/shared/EntityFilter";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import Icon from "@/components/shared/Icon";
-import { fmtDate, money } from "@/lib/format";
+import { fmtDate, money, todayInZone } from "@/lib/format";
 import { BRANCH_EXPENSE_CATEGORIES, foldBranchExpensesByBranch, branchExpenseGrandTotals, type BranchExpenseRow } from "@/lib/branchExpenses";
 
 type Branch = { id: string; name: string };
@@ -19,11 +19,12 @@ function monthKey(y: number, m: number): string {
 // query, no second record). `rows` is every BranchExpense the caller is authorized to see;
 // filtering to one month/year/branch/category is done here, client-side, exactly like the record
 // table does for its own filters.
-export default function BranchExpenseMonthlySummary({ rows, branches }: { rows: BranchExpenseRow[]; branches: Branch[] }) {
+export default function BranchExpenseMonthlySummary({ rows, branches, tz }: { rows: BranchExpenseRow[]; branches: Branch[]; tz: string }) {
   // Computed once, not on every render — a fresh `new Date()` reference on each render would
   // otherwise defeat the `years` memoization below.
-  const [currentMonth] = useState(() => new Date().getMonth() + 1);
-  const [currentYear] = useState(() => new Date().getFullYear());
+  // The business month/year (todayInZone), never the viewer's device clock.
+  const [currentMonth] = useState(() => Number(todayInZone(tz).slice(5, 7)));
+  const [currentYear] = useState(() => Number(todayInZone(tz).slice(0, 4)));
   const [month, setMonth] = useState(currentMonth);
   const [year, setYear] = useState(currentYear);
   const [branchId, setBranchId] = useState("all");

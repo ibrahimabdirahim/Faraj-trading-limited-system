@@ -187,7 +187,9 @@ describe("source: the Edit form's Opening Balance section (no session available 
   });
 
   test("the existing row's effectiveDate and notes are PRESERVED on edit — only amount/currency change from the user's input; a brand-new row defaults its date to today in the configured timezone", () => {
-    assert.match(form, /effectiveDate: existingOb\?\.effectiveDate \?\? todayInZone\(tz \?\? "UTC"\),/);
+    // 2026-10-05: no `?? "UTC"` fallback any more — UTC's calendar day is yesterday from 00:00 to
+    // 01:59 CAT, so a missing timezone must be a type error, not a silent wrong date. `tz` is required.
+    assert.match(form, /effectiveDate: existingOb\?\.effectiveDate \?\? todayInZone\(tz\),/);
     assert.match(form, /notes: existingOb\?\.notes \?\? "",/);
   });
 
