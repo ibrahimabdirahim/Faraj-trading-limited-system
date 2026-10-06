@@ -131,6 +131,6 @@ describe("scope discipline — what the 2026-09-27 redesign changed, and what it
 
   test("each line is shown in the ONE selected goods currency (no per-product currency mix on one table)", () => {
     assert.match(formSrc, /const currencyLabel = goodsCurrency === "USD" \? "\$" : "FC";/);
-    assert.match(formSrc, /<div>UNIT VALUE \(\{currencyLabel\}\)<\/div><div>TOTAL \(\{currencyLabel\}\)<\/div>/);
+    assert.match(formSrc, /<th className="num" style=\{\{ width: 170 \}\}>Unit Value \(\{currencyLabel\}\)<\/th>\s*<th className="num" style=\{\{ width: 140 \}\}>Total \(\{currencyLabel\}\)<\/th>/); // the lined product grid (2026-10-07 design pass)
   });
 });

@@ -15,8 +15,11 @@ import Icon from "@/components/shared/Icon";
 //
 // Presentation only: what a form submits, validates or authorizes is entirely its own.
 export default function FormWorkspace({
-  icon, title, subtitle, meta, header, onClose, onBack, footer, children, closeLabel = "Close",
+  icon, title, subtitle, meta, header, onClose, onBack, footer, children, closeLabel = "Close", bodyClassName,
 }: {
+  // Extra class on the scroll body — "txf" puts the body on the transaction-form design
+  // (section cards, compact fields, lined product grid — see the .txf block in app/globals.css).
+  bodyClassName?: string;
   icon?: string;
   title: React.ReactNode;
   // One line under the title — e.g. "Branch: Luilu 1".
@@ -34,17 +37,24 @@ export default function FormWorkspace({
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  // The latest onClose, read by the one Escape listener below. Callers pass an inline arrow
+  // (`onClose={() => setOpen(false)}`), so its identity changes on every render; keeping it in a
+  // ref lets the mount effect run ONCE instead of re-running — and re-focusing the close button,
+  // stealing the caret from whatever field the user was typing in — after every keystroke
+  // (2026-10-07 "numeric input focus" fix: that re-run was the root cause of the double-click).
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCloseRef.current(); };
     document.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     // Focus lands on the close control (always present, always first in tab order) so keyboard
-    // and screen-reader users start inside the workspace rather than behind it.
+    // and screen-reader users start inside the workspace rather than behind it — on OPEN only.
     closeRef.current?.focus();
     return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = prevOverflow; };
-  }, [onClose]);
+  }, []);
 
   return (
     <div className="overlay overlay-ws" data-ws-managed="" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }} role="presentation">
@@ -60,7 +70,7 @@ export default function FormWorkspace({
           <button ref={closeRef} type="button" className="close" onClick={onClose} aria-label={closeLabel}><Icon name="x" size={18} /></button>
         </div>
         {header}
-        <div className="modal-body">{children}</div>
+        <div className={bodyClassName ? `modal-body ${bodyClassName}` : "modal-body"}>{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
     </div>

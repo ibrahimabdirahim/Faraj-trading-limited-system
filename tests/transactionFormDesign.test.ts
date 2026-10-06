@@ -77,9 +77,9 @@ describe("3. nothing the forms do has changed", () => {
     assert.match(dispatch, /updateDeclarerDispatch\(|createDeclarerDispatch\(/);
     assert.doesNotMatch(dispatch, /value=\{arrivalDate\}[^>]*max=/, "arrival date stays free");
   });
-  test("the design is scoped: no other form's table or field is restyled", () => {
+  test("the design is scoped to the transaction forms: every rule is under .txf, and exactly these forms carry it (2026-10-07: every Branch and Customer form joined Purchase and Declarer)", () => {
     assert.doesNotMatch(txf.replace(/@media[^{]*\{/g, ""), /(^|\})\s*(table|td|th|\.field|\.cur-input|input|select)\s*[{,]/m, "every rule is under .txf / .txf-*");
-    const users = fs.readdirSync(path.join(__dirname, "..", "components"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && /txf-table|modal-body txf/.test(read(path.join("components", f))));
-    assert.deepEqual(users.sort(), ["suppliers/DeclarerDispatchForm.tsx", "suppliers/RecordPurchaseForm.tsx", "suppliers/TransactionProductLines.tsx"]);
+    const users = fs.readdirSync(path.join(__dirname, "..", "components"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && /txf-table|modal-body txf|bodyClassName="txf"/.test(read(path.join("components", f))));
+    assert.deepEqual(users.sort(), ["branch-manager/BranchExpenseForm.tsx", "branchProfit/BranchOpeningBalanceForm.tsx", "branchProfit/ProfitAdjustmentForm.tsx", "branchProfit/ProfitEntryForm.tsx", "branches/AddBranchForm.tsx", "branches/EditBranchForm.tsx", "branches/ValuationForm.tsx", "branches/accounts/BranchGoodsOpeningBalanceForm.tsx", "branches/accounts/RecordBranchDispatchForm.tsx", "branches/accounts/RecordBranchGoodsSettlementForm.tsx", "branches/accounts/RecordBranchPaymentForm.tsx", "branches/accounts/RecordBranchToBranchPaymentForm.tsx", "customers/CustomerForm.tsx", "customers/ReceiveCustomerPaymentForm.tsx", "customers/RecordSaleForm.tsx", "customers/SaleProductLines.tsx", "suppliers/DeclarerDispatchForm.tsx", "suppliers/RecordPurchaseForm.tsx", "suppliers/TransactionProductLines.tsx"]);
   });
 });

@@ -89,11 +89,10 @@ describe("2b. list and form wear the Admin expense design; what they read and su
   const table = code("components/branch-manager/BranchExpenseTable.tsx");
   const list = code("app/(app)/branch-manager/expense/page.tsx");
   const css = read("app/globals.css");
-  test("New Expense form: the same workspace sections, header and field classes as the Admin expense form", () => {
-    const admin = code("components/expenses/NewExpenseForm.tsx");
-    for (const cls of ['className="overlay overlay-ws"', 'className="modal modal-ws" role="dialog" aria-modal="true"', 'className="ws-title"', 'className="ws-subtitle"', 'className="ws-meta"', 'className="ws-section"', 'className="ws-section-head"', 'className="field-row"', 'className="cur-input"', 'className="modal-foot"']) {
-      assert.ok(form.includes(cls), `branch form: ${cls}`); assert.ok(admin.includes(cls), `admin form: ${cls}`);
-    }
+  test("New Expense form: the transaction-form design every Branch form shares (2026-10-07) — the shared workspace shell, section cards, the same field classes", () => {
+    // The shell (overlay / modal-ws / header title + subtitle + business-date chip / footer) comes from FormWorkspace.
+    assert.match(form, /<FormWorkspace\s/); assert.match(form, /bodyClassName="txf"/); assert.match(form, /meta=\{<><Icon name="history" size=\{18\} \/>/);
+    for (const cls of ['className="txf-section"', 'className="txf-section-head"', 'className="field-row txf-grid txf-grid-2"', 'className="field-row txf-amount"', 'className="cur-input"']) assert.ok(form.includes(cls), `branch form: ${cls}`);
     for (const h of ["<h4>Expense Information</h4>", "<h4>Amount</h4>", "<h4>Notes / Description</h4>"]) assert.ok(form.includes(h), h);
     assert.match(form, /<b>Business Date: \{date \? fmtDate\(date\) : "—"\}<\/b><span>\{tz\}<\/span>/);
     assert.match(form, /<label className="field-label" htmlFor="bxf-amount">Amount \(\{currency\}\)<\/label>/);
@@ -105,7 +104,8 @@ describe("2b. list and form wear the Admin expense design; what they read and su
     assert.match(form, /if \(!date\) \{ setError\("Choose a date\."\); return; \}\s*if \(!categoryId\) \{ setError\("Choose an expense category\."\); return; \}\s*if \(!\(amountNum > 0\)\) \{ setError\("Amount must be greater than zero\."\); return; \}/, "the same three checks");
     assert.match(form, /max=\{todayInZone\(tz\)\}/);
     assert.doesNotMatch(form, /branchId|exchangeRate|paymentMethod|createCompanyExpense|ExpenseCategoryDialog|opening/i);
-    assert.equal((form.match(/className="overlay/g) ?? []).length, 1, "the category panel is still inline — one overlay");
+    assert.equal((form.match(/className="overlay/g) ?? []).length, 0, "the category panel is still inline — the one overlay is FormWorkspace's, the form renders none of its own");
+    assert.equal((form.match(/<FormWorkspace\s/g) ?? []).length, 1);
   });
   test("list: breadcrumb, the same GET filter form (search / from / to / category) laid out as one compact row from 641px, Admin-style cells, a contained table", () => {
     assert.match(list, /<nav className="exr-crumbs" aria-label="Breadcrumb">\s*<Link href="\/branch-manager\/dashboard">Branch Manager<\/Link>/);

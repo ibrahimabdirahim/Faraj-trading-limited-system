@@ -206,7 +206,8 @@ describe("5. UI (source) — form keeps unsaved values while creating a category
     const fn = f.slice(f.indexOf("async function saveCategory()"), f.indexOf("async function save()"));
     assert.doesNotMatch(fn, /setDate\(|setAmount\(|setCurrency\(|setNotes\(|reset\(\)/, "creating a category never touches the expense fields");
     assert.match(fn, /setCategoryId\(res\.id\); setCatName\(""\); setCatOpen\(false\);/, "the new category is selected");
-    assert.equal((f.match(/className="overlay/g) ?? []).length, 1, "one workspace overlay only — the category panel is inline");
+    assert.equal((f.match(/className="overlay/g) ?? []).length, 0, "one workspace overlay only (FormWorkspace's) — the category panel is inline, never a second overlay");
+    assert.equal((f.match(/<FormWorkspace\s/g) ?? []).length, 1);
     assert.match(f, /Your branch has no expense categories yet\./); assert.match(f, /Create the first category/);
     assert.match(read("app/(app)/branch-manager/expense/page.tsx"), /const activeCategories = allCategories\.filter\(\(c\) => c\.status === "Active"\);[\s\S]*<BranchExpenseForm categories=\{activeCategories\.map/, "archived categories are never offered");
     for (const s of ['const [open, setOpen] = useState(autoOpen);', "disabled={saving}", "if (inFlight.current) return;", 'toast(res.duplicate ? "Already saved" : "Expense recorded"']) assert.ok(f.includes(s), s);

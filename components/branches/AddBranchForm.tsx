@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranch } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 const COLORS = ["#0E7C6B", "#DC2626", "#0EA5E9", "#C77300", "#DB2777", "#7C5CE0", "#0A5D50"];
 
@@ -40,29 +41,26 @@ export default function AddBranchForm() {
     <>
       <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Add branch</button>
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="branch" size={20} stroke={2} /><h3>Add Branch</h3>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Branch name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Kolwezi 1" /></div>
-              </div>
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Manager</label><input className="field" value={f.manager} onChange={(e) => set("manager", e.target.value)} placeholder="Manager name" /></div>
-                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Type</label><select className="field" value={f.type} onChange={(e) => set("type", e.target.value)}><option value="branch">Branch</option><option value="warehouse">Warehouse</option></select></div>
-              </div>
-              <label className="field-label">Colour</label>
-              <div style={{ display: "flex", gap: 8 }}>
-                {COLORS.map((c) => (
-                  <button key={c} onClick={() => set("color", c)} style={{ width: 26, height: 26, borderRadius: 8, background: c, border: f.color === c ? "2px solid var(--text)" : "2px solid transparent", cursor: "pointer" }} />
-                ))}
-              </div>
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+        <FormWorkspace icon="branch" title="Add Branch" subtitle="Create a branch account" onClose={() => setOpen(false)} bodyClassName="txf"
+          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Adding…" : "Add branch"}</button></>}>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Branch Information</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Branch name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Kolwezi 1" /></div>
+              <div className="fg"><label className="field-label">Manager</label><input className="field" value={f.manager} onChange={(e) => set("manager", e.target.value)} placeholder="Manager name" /></div>
+              <div className="fg"><label className="field-label">Type</label><select className="field" value={f.type} onChange={(e) => set("type", e.target.value)}><option value="branch">Branch</option><option value="warehouse">Warehouse</option></select></div>
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Adding…" : "Add branch"}</button></div>
-          </div>
-        </div>
+          </section>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Colour</h4></div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {COLORS.map((c) => (
+                <button key={c} type="button" aria-label={`Colour ${c}`} onClick={() => set("color", c)} style={{ width: 26, height: 26, borderRadius: 6, background: c, border: f.color === c ? "2px solid var(--text)" : "2px solid transparent", cursor: "pointer" }} />
+              ))}
+            </div>
+          </section>
+          {error && <p className="txf-error">{error}</p>}
+        </FormWorkspace>
       )}
     </>
   );

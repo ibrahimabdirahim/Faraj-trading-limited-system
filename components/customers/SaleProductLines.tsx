@@ -32,8 +32,11 @@ export function saleLineTotal(lines: SaleLine[]): number {
 }
 
 export default function SaleProductLines({
-  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null, onCurrencySuggested,
+  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null, onCurrencySuggested, onCurrencyChange,
 }: {
+  // The sale form's "Priced in" control, rendered in this section's head (2026-10-07 design pass)
+  // — the same place Declarer Dispatch keeps its own Currency select. Omitted = no control.
+  onCurrencyChange?: (currency: "CDF" | "USD") => void;
   lines: SaleLine[];
   onChange: (lines: SaleLine[]) => void;
   products: ProductOption[];
@@ -58,22 +61,31 @@ export default function SaleProductLines({
   const total = saleLineTotal(lines);
 
   return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <label className="field-label" style={{ margin: 0 }}>Products</label>
-        <button type="button" className="mini-btn" onClick={() => onChange([...lines, { ...EMPTY_SALE_LINE }])}>
-          <Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product
-        </button>
+    <section className="txf-section">
+      <div className="txf-section-head"><h4>Products</h4>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {onCurrencyChange && (
+            <>
+              <label className="field-label" style={{ margin: 0 }} htmlFor="sale-line-currency">Priced in</label>
+              <select id="sale-line-currency" className="field" style={{ width: "auto" }} value={currency} onChange={(e) => onCurrencyChange(e.target.value as "CDF" | "USD")} title="The currency every product on this sale is priced in">
+                <option value="CDF">CDF</option><option value="USD">USD</option>
+              </select>
+            </>
+          )}
+          <button type="button" className="mini-btn" onClick={() => onChange([...lines, { ...EMPTY_SALE_LINE }])}>
+            <Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product
+          </button>
+        </div>
       </div>
-      <div className="card table-wrap">
-        <table>
+      <div className="card table-wrap txf-table-wrap">
+        <table className="txf-table txf-table-sm">
           <thead>
             <tr>
               <th style={{ width: 30 }}>#</th>
               <th>Product</th>
-              <th className="num" style={{ width: 90 }}>Qty</th>
-              <th className="num" style={{ width: 100 }}>Unit Price</th>
-              <th className="num" style={{ width: 110 }}>Total</th>
+              <th className="num" style={{ width: 100 }}>Qty</th>
+              <th className="num" style={{ width: 150 }}>Unit Price ({currency === "USD" ? "$" : "FC"})</th>
+              <th className="num" style={{ width: 140 }}>Total</th>
               <th style={{ width: 36 }}></th>
             </tr>
           </thead>
@@ -137,6 +149,6 @@ export default function SaleProductLines({
           )}
         </table>
       </div>
-    </div>
+    </section>
   );
 }

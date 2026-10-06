@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { saveValuation } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import { todayInZone } from "@/lib/format";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
@@ -34,26 +35,28 @@ export default function ValuationForm({ branches, defaultPeriodType = "weekly", 
     <>
       {trigger ? trigger(() => setOpen(true)) : <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Enter inventory value</button>}
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="inventory" size={20} stroke={2} /><h3>Inventory Valuation</h3>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Branch</label><select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
-                <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Period</label><select className="field" value={f.periodType} onChange={(e) => set("periodType", e.target.value)}><option value="weekly">Weekly (Friday)</option><option value="monthly">Monthly</option></select></div>
-              </div>
-              <div className="field-row"><div className="fg"><label className="field-label">Period ending</label><input type="date" className="field num" value={f.periodEnding} onChange={(e) => set("periodEnding", e.target.value)} /></div></div>
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Value — CDF</label><div className="cur-input"><span className="pre">FC</span><input className="num" value={f.valueCdf} onChange={(e) => set("valueCdf", e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Value — USD</label><div className="cur-input"><span className="pre">$</span><input className="num" value={f.valueUsd} onChange={(e) => set("valueUsd", e.target.value)} placeholder="0" /></div></div>
-              </div>
-              <label className="field-label">Remarks</label>
-              <textarea className="field" rows={2} value={f.remarks} onChange={(e) => set("remarks", e.target.value)} placeholder="Stock count notes…" />
+        <FormWorkspace icon="inventory" title="Inventory Valuation" subtitle="Record a branch's periodic stock valuation" onClose={() => setOpen(false)} bodyClassName="txf"
+          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save valuation"}</button></>}>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Valuation Information</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Branch</label><select className="field" value={f.branchId} onChange={(e) => set("branchId", e.target.value)}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+              <div className="fg"><label className="field-label">Period</label><select className="field" value={f.periodType} onChange={(e) => set("periodType", e.target.value)}><option value="weekly">Weekly (Friday)</option><option value="monthly">Monthly</option></select></div>
+              <div className="fg"><label className="field-label">Period ending</label><input type="date" className="field num" value={f.periodEnding} onChange={(e) => set("periodEnding", e.target.value)} /></div>
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save valuation"}</button></div>
-          </div>
-        </div>
+          </section>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Value</h4></div>
+            <div className="field-row txf-grid txf-grid-2">
+              <div className="fg"><label className="field-label">Value — CDF</label><div className="cur-input"><span className="pre">FC</span><input className="num" value={f.valueCdf} onChange={(e) => set("valueCdf", e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Value — USD</label><div className="cur-input"><span className="pre">$</span><input className="num" value={f.valueUsd} onChange={(e) => set("valueUsd", e.target.value)} placeholder="0" /></div></div>
+            </div>
+          </section>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Remarks</h4></div>
+            <textarea className="field" rows={2} value={f.remarks} onChange={(e) => set("remarks", e.target.value)} placeholder="Stock count notes…" />
+          </section>
+        </FormWorkspace>
       )}
     </>
   );

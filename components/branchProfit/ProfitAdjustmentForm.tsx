@@ -151,6 +151,7 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
           subtitle="Management adjustment to recorded monthly branch profit — never a cash or ledger transaction"
           meta={<><Icon name="history" size={16} /><div><b>{MONTH_NAMES[f.month - 1]} {f.year}</b><span>{tz}</span></div></>}
           onClose={close}
+          bodyClassName="txf"
           onBack={step === "review" ? () => setStep("form") : undefined}
           footer={step === "review" ? (
             <>
@@ -167,14 +168,13 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
             </>
           )}
         >
-          {error && <div className="notice" style={{ marginBottom: 14 }}><Icon name="alert" className="ico" size={18} /><div>{error}</div></div>}
+          {error && <div className="notice" style={{ marginBottom: 20, borderRadius: 6 }}><Icon name="alert" className="ico" size={18} /><div>{error}</div></div>}
 
           {step === "form" ? (
             <>
-              <section className="ws-section">
-                <div className="ws-section-head">
-                  <span className="ws-section-ico tone-info"><Icon name="history" size={20} /></span>
-                  <div><h4>Reporting Month & Type</h4><p>The adjustment belongs to the month you choose here, whatever today&apos;s date is.</p></div>
+              <section className="txf-section">
+                <div className="txf-section-head">
+                  <h4>Reporting Month & Type</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>The adjustment belongs to the month you choose here, whatever today&apos;s date is.</div>
                 </div>
                 <div className="field-row">
                   <div className="fg"><label className="field-label">Month</label>
@@ -196,10 +196,9 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
                 </div>
               </section>
 
-              <section className="ws-section">
-                <div className="ws-section-head">
-                  <span className="ws-section-ico tone-good"><Icon name="coins" size={20} /></span>
-                  <div><h4>Amount</h4><p>Enter the amount per branch. A Deduction is stored as a negative adjustment; an Addition as positive.</p></div>
+              <section className="txf-section">
+                <div className="txf-section-head">
+                  <h4>Amount</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Enter the amount per branch. A Deduction is stored as a negative adjustment; an Addition as positive.</div>
                 </div>
                 <div className="field-row">
                   <div className="fg"><label className="field-label">Apply To</label>
@@ -219,10 +218,9 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
                 <input className="field" value={f.reason} maxLength={300} onChange={(e) => set("reason", e.target.value)} placeholder="Monthly Head Office Allocation" />
               </section>
 
-              <section className="ws-section">
-                <div className="ws-section-head">
-                  <span className="ws-section-ico tone-warn"><Icon name="branch" size={20} /></span>
-                  <div><h4>Branches</h4><p>Adjust any branch individually before applying. Recorded profit and existing adjustments for {MONTH_NAMES[f.month - 1]} {f.year} are shown for context only.</p></div>
+              <section className="txf-section">
+                <div className="txf-section-head">
+                  <h4>Branches</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Adjust any branch individually before applying. Recorded profit and existing adjustments for {MONTH_NAMES[f.month - 1]} {f.year} are shown for context only.</div>
                   <button type="button" className="btn" style={{ marginLeft: "auto" }} onClick={addAllSameAmount}><Icon name="plus" className="ico" size={14} />Add All Branches (Same Amount)</button>
                 </div>
                 <div className="table-wrap">
@@ -264,10 +262,9 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
             </>
           ) : (
             <>
-              <section className="ws-section">
-                <div className="ws-section-head">
-                  <span className="ws-section-ico tone-info"><Icon name="checkCircle" size={20} /></span>
-                  <div><h4>Confirmation Summary</h4><p>Review before applying. Recorded profits are never changed — only the management Adjusted Profit and Balance After.</p></div>
+              <section className="txf-section">
+                <div className="txf-section-head">
+                  <h4>Confirmation Summary</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Review before applying. Recorded profits are never changed — only the management Adjusted Profit and Balance After.</div>
                 </div>
                 <div className="review-block">
                   <div className="review-line"><span className="rl">Month</span><span className="rv">{MONTH_NAMES[f.month - 1]} {f.year}</span></div>
@@ -283,8 +280,8 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
                   </div>
                 )}
               </section>
-              <section className="ws-section">
-                <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="branch" size={20} /></span><div><h4>Per-branch effect</h4><p>Recorded → Adjustment → Adjusted, for {MONTH_NAMES[f.month - 1]} {f.year}.</p></div></div>
+              <section className="txf-section">
+                <div className="txf-section-head"><h4>Per-branch effect</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Recorded → Adjustment → Adjusted, for {MONTH_NAMES[f.month - 1]} {f.year}.</div></div>
                 <div className="table-wrap">
                   <table>
                     <thead><tr><th>Branch</th><th className="num">Recorded Profit/Loss</th><th className="num">This adjustment</th><th className="num">Adjusted Profit/Loss (after this)</th></tr></thead>

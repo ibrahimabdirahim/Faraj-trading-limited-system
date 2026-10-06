@@ -263,7 +263,7 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
     assert.match(form, /mode = "payment"/);
     // 2026-10-02: the non-Give-Cash label is the context's `submitLabel` (default "Receive Payment" — Admin unchanged; Branch Manager passes "Make Payment").
     assert.match(form, /submitLabel = "Receive Payment"/);
-    assert.match(form, /<h3>\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}<\/h3>/);
+    assert.match(form, /title=\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}/); // the workspace header (FormWorkspace) carries the title, 2026-10-07
     assert.match(form, /\{saving \? "Saving…" : giveCash \? "Give Cash" : editing \? "Save changes" : submitLabel\}/);
     assert.match(form, /giveCash \? "Balance After Give Cash \(CDF\)" : "Balance After Payment \(CDF\)"/);
     assert.match(form, /giveCash \? "Amount Given \(CDF\)" : "Amount Received \(CDF\)"/);

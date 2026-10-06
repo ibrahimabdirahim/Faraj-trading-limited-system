@@ -87,8 +87,11 @@ describe("the shared component", () => {
   test("FormWorkspace renders the design-system classes with header / scrollable body / pinned footer, Escape, focus, scroll lock and ARIA labelling", () => {
     assert.match(fw, /className="overlay overlay-ws" data-ws-managed=""[\s\S]*?role="presentation">/);
     assert.match(fw, /className="modal modal-ws" role="dialog" aria-modal="true" aria-labelledby=\{titleId\}/);
-    assert.match(fw, /if \(e\.key === "Escape"\) onClose\(\);/); assert.match(fw, /closeRef\.current\?\.focus\(\);/); assert.match(fw, /document\.body\.style\.overflow = "hidden";/);
-    assert.match(fw, /\{header\}\s*<div className="modal-body">\{children\}<\/div>\s*\{footer && <div className="modal-foot">\{footer\}<\/div>\}/);
+    assert.match(fw, /if \(e\.key === "Escape"\) onCloseRef\.current\(\);/); assert.match(fw, /closeRef\.current\?\.focus\(\);/); assert.match(fw, /document\.body\.style\.overflow = "hidden";/);
+    // 2026-10-07 focus fix: the mount effect runs once — a re-render (every keystroke in a controlled field) must never re-focus the close button.
+    assert.match(fw, /const onCloseRef = useRef\(onClose\);\s*useEffect\(\(\) => \{ onCloseRef\.current = onClose; \}, \[onClose\]\);/);
+    assert.match(fw, /closeRef\.current\?\.focus\(\);\s*return \(\) => \{[^}]*\};\s*\}, \[\]\);/, "focus on open only");
+    assert.match(fw, /\{header\}\s*<div className=\{bodyClassName \? `modal-body \$\{bodyClassName\}` : "modal-body"\}>\{children\}<\/div>\s*\{footer && <div className="modal-foot">\{footer\}<\/div>\}/);
     assert.match(fw, /onBack && <button type="button" className="btn ws-back"/);
     assert.doesNotMatch(code(fw), /prisma|fetch\(|@\/app\/actions/, "presentation only");
   });
@@ -105,6 +108,8 @@ describe("classification — substantial forms are workspaces, dialogs stay dial
   test("every substantial form carries overlay-ws + modal-ws with no inline max-width on its root", () => {
     for (const f of SUBSTANTIAL) {
       const src = read(f);
+      // Either the shared FormWorkspace (which renders overlay-ws + modal-ws itself) or the hand-rolled pair.
+      if (/<FormWorkspace\s/.test(src)) { assert.doesNotMatch(src, /className="overlay|className="modal modal-ws"/, `${f}: no second shell beside FormWorkspace`); continue; }
       assert.match(src, /className="overlay overlay-ws"/, `${f}: overlay`);
       assert.match(src, /className="modal modal-ws"/, `${f}: modal`);
       assert.doesNotMatch(src, /className="modal modal-ws" style=/, `${f}: no inline width on the workspace`);
@@ -153,11 +158,11 @@ describe("design language — the Receive Payment reference applied system-wide 
   });
   test("Receive Payment / Give Cash: header subtitle + business-date chip, sections Branch & Date → Outstanding Balance band → Payment Details → Notes; same actions and maths", () => {
     const f = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
-    assert.match(f, /<div className="ws-title"><h3>\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}<\/h3><div className="ws-subtitle">/); // submitLabel defaults to "Receive Payment" (2026-10-02)
-    assert.match(f, /<div className="ws-meta"><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/div>/);
+    assert.match(f, /title=\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}\s*subtitle=\{giveCash \? "Record cash given to a branch" : "Record payment received from branch"\}/); // submitLabel defaults to "Receive Payment" (2026-10-02)
+    assert.match(f, /meta=\{<><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/>\}/);
     const heads = [...f.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ["Branch &amp; Date", "Outstanding Balance", "Payment Details", "Notes"]);
-    assert.match(f, /<section className="ws-balance">[\s\S]*<b className="num">\{balanceLoading \? "…" : fmt\(balance\.balanceCdf\)\}<\/b>[\s\S]*<b className="num">\$\{balanceLoading \? "…" : fmt\(balance\.balanceUsd, 2\)\}<\/b>/);
+    assert.match(f, /<div className="txf-stats">[\s\S]*<b className="num">\{balanceLoading \? "…" : fmt\(balance\.balanceCdf\)\}<\/b>[\s\S]*<b className="num">\$\{balanceLoading \? "…" : fmt\(balance\.balanceUsd, 2\)\}<\/b>/);
     assert.match(f, /giveCash \? await createBranchCashGiven\(input\)/); assert.match(f, /await createBranchPayment\(input\)/); assert.match(f, /computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\)/);
     assert.doesNotMatch(code(f), /Math\.abs\(/);
   });
@@ -165,7 +170,7 @@ describe("design language — the Receive Payment reference applied system-wide 
     const f = read("components/branches/accounts/RecordBranchDispatchForm.tsx");
     const heads = [...f.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ["Branch &amp; Date", "CURRENT OUTSTANDING BALANCE", "Products", "Total Goods Dispatched &amp; New Outstanding Balance", "Notes"]);
-    assert.match(f, /<section className="ws-balance">[\s\S]*<b className="num">\{balanceLoading \? "…" : balance \? fmt\(balance\.balanceCdf\) : "—"\}<\/b>/);
+    assert.match(f, /<div className="txf-stats">[\s\S]*<b className="num">\{balanceLoading \? "…" : balance \? fmt\(balance\.balanceCdf\) : "—"\}<\/b>/);
     assert.match(f, /Total Goods Dispatched<\/span><span className="rv num">\{fmt\(totalValue\)\} \{currency\}/);
     assert.match(f, /const dispatchEffect = balance \? computeBranchDispatchEffect\(balance\.balanceCdf, balance\.balanceUsd, dispatchApplied\) : null;/);
     assert.equal(f.match(/\{body\}/g)?.length, 2, "the same body renders embedded (wizard) and standalone");
@@ -173,6 +178,7 @@ describe("design language — the Receive Payment reference applied system-wide 
   test("representative supplier and customer forms are workspaces on the same design system (header tile, inputs, footer come from the shared CSS)", () => {
     for (const f of ["components/suppliers/AddSupplierForm.tsx", "components/suppliers/RecordPurchaseForm.tsx", "components/customers/CustomerForm.tsx", "components/customers/RecordSaleForm.tsx"]) {
       const src = read(f);
+      if (/<FormWorkspace\s/.test(src)) { assert.match(src, /\sicon="/, `${f}: header icon → tile`); assert.match(src, /\sfooter=\{/, `${f}: footer`); continue; }
       assert.match(src, /className="modal modal-ws"/, f); assert.match(src, /<div className="modal-head"><Icon name=/, `${f}: header icon → tile`); assert.match(src, /<div className="modal-foot">/, `${f}: footer`);
     }
   });

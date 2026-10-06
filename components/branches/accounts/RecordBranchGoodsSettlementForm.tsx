@@ -4,13 +4,14 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createBranchGoodsSettlement, updateBranchGoodsSettlement, getBranchGoodsBalanceForSettlementForm, getBranchStockOptionsAction } from "@/app/actions";
-import { fmt, todayInZone } from "@/lib/format";
+import { fmt, todayInZone, fmtDate } from "@/lib/format";
 import { computeBranchGoodsSettlementEffect } from "@/lib/currencySettlementMath";
 import { goodsReturnedValue, settlementEffectAmounts, additionalFromEffect, unitCostInCurrency, goodsSettlementError } from "@/lib/goodsSettlementTotals";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 type Branch = { id: string; name: string };
 type StockOption = {
@@ -217,133 +218,155 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
         <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="truck" className="ico" size={16} />Goods Settlement</button>
       )}
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="truck" size={20} stroke={2} /><h3>{editing ? "Edit Goods Settlement" : "Goods Settlement"}</h3>
-              <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 6 }}>SETTLEMENT INFORMATION</div>
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => { setBranchId(e.target.value); setLines([{ ...EMPTY_LINE }]); }}>
-                    {branches.length === 0 && <option value="">No branches available</option>}
-                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
-                <div className="fg" style={{ maxWidth: 200 }}><label className="field-label">Exchange Rate (FC per $1)</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
+        <FormWorkspace
+          icon="truck"
+          title={editing ? "Edit Goods Settlement" : "Goods Settlement"}
+          subtitle="Goods returned by a branch to Central Stock, settling part of what it owes"
+          meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
+          onClose={() => setOpen(false)}
+          bodyClassName="txf"
+          footer={<><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as Draft"}</button></>}
+        >
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Settlement Information</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Branch</label>
+                <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => { setBranchId(e.target.value); setLines([{ ...EMPTY_LINE }]); }}>
+                  {branches.length === 0 && <option value="">No branches available</option>}
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
               </div>
+              <div className="fg"><label className="field-label">Date</label>
+                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
+              <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
+            </div>
+          </section>
 
-              <div style={{ marginTop: 10, marginBottom: 4 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em", marginBottom: 6 }}>CURRENT OUTSTANDING BALANCE</div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px" }}>
-                    <div style={{ fontSize: 10.5, color: "var(--muted)" }}>CDF</div>
-                    <div className="num" style={{ fontSize: 15, fontWeight: 700 }}>
-                      {balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}
-                    </div>
-                  </div>
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px" }}>
-                    <div style={{ fontSize: 10.5, color: "var(--muted)" }}>USD</div>
-                    <div className="num" style={{ fontSize: 15, fontWeight: 700 }}>
-                      {balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}
-                    </div>
-                  </div>
-                </div>
-              </div>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Current Outstanding Balance</h4></div>
+            <div className="txf-stats">
+              <div className="txf-stat"><span>CDF</span><b className="num">{balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}</b></div>
+              <div className="txf-stat"><span>USD</span><b className="num">{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</b></div>
+            </div>
+          </section>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 16, marginBottom: 6 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", letterSpacing: ".04em" }}>GOODS RETURNED — Branch → Central Stock</div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <label className="field-label" style={{ margin: 0 }} htmlFor="gs-goods-currency">Values in</label>
-                  <select id="gs-goods-currency" className="field" style={{ width: "auto" }} value={goodsCurrency} onChange={(e) => changeGoodsCurrency(e.target.value as "CDF" | "USD")}>
-                    <option value="CDF">CDF (FC)</option><option value="USD">USD ($)</option>
-                  </select>
-                </div>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Goods Returned — Branch → Central Stock</h4>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <label className="field-label" style={{ margin: 0 }} htmlFor="gs-goods-currency">Values in</label>
+                <select id="gs-goods-currency" className="field" style={{ width: "auto" }} value={goodsCurrency} onChange={(e) => changeGoodsCurrency(e.target.value as "CDF" | "USD")}>
+                  <option value="CDF">CDF (FC)</option><option value="USD">USD ($)</option>
+                </select>
+                <button type="button" className="mini-btn" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product</button>
               </div>
-              {legacyEdit && (
-                <div className="t-sub" style={{ marginBottom: 8 }}>This settlement was saved before returned goods were valued automatically. Their value is now part of the settlement — review the additional amount below (0 if the amount already was the goods).</div>
-              )}
-
-              {/* Same gs-line-row grid/columns as Supplier Goods Settlement's own "Goods Taken" table
-                  (PRODUCT/DESCRIPTION, QTY, UNIT VALUE, TOTAL). Unit Value is editable — prefilled with the
-                  real default (latest Supplier Purchase price, else the catalogue base cost, expressed in
-                  the chosen currency at this form's rate), and the user can type over it. Every unit
-                  value and total on this table is in ONE currency, the one selected above. */}
-              <div className="gs-line-row gs-line-head">
-                <div>PRODUCT / DESCRIPTION</div><div>RETURN QTY</div><div>UNIT VALUE ({currencyLabel})</div><div>TOTAL ({currencyLabel})</div><div />
-              </div>
-              <div className="gs-line-rows-scroll">
-                {lines.map((l, i) => {
-                  const rowTotal = parseNum(l.quantity) * parseNum(l.unitCost);
-                  return (
-                    <div key={i}>
-                      <div className="gs-line-row">
-                        <ProductQuickEntry
-                          products={(rows ?? []).map((r) => ({ id: r.productId, name: r.productName, unit: r.unit, barcode: null }))}
-                          value={{ productId: l.productId, productName: l.productName }}
-                          onChange={(v) => {
-                            const opt = (rows ?? []).find((r) => r.productId === v.productId);
-                            updateLine(i, { productId: v.productId, productName: v.productName, unitCost: v.productId ? defaultUnitValue(opt, goodsCurrency, rateVal) : "" });
-                          }}
-                          canCreateProduct={false}
-                          requireSelection
-                          placeholder="e.g. Bunga, Cement, Diesel…"
-                        />
-                        <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { updateLine(i, { quantity: e.target.value }); setError(null); }} />
-                        <div>
+            </div>
+            {legacyEdit && (
+              <div className="txf-help">This settlement was saved before returned goods were valued automatically. Their value is now part of the settlement — review the additional amount below (0 if the amount already was the goods).</div>
+            )}
+            {/* The same lined product grid as Record Purchase / Declarer Dispatch (PRODUCT, RETURN QTY,
+                UNIT VALUE, TOTAL). Unit Value is editable — prefilled with the real default (latest
+                Supplier Purchase price, else the catalogue base cost, expressed in the chosen currency
+                at this form's rate), and the user can type over it. Every unit value and total on
+                this table is in ONE currency, the one selected above. */}
+            <div className="card table-wrap txf-table-wrap">
+              <table className="txf-table txf-table-sm">
+                <thead>
+                  <tr>
+                    <th style={{ width: 30 }}>#</th>
+                    <th>Product / Description</th>
+                    <th className="num" style={{ width: 110 }}>Return Qty</th>
+                    <th className="num" style={{ width: 170 }}>Unit Value ({currencyLabel})</th>
+                    <th className="num" style={{ width: 140 }}>Total ({currencyLabel})</th>
+                    <th style={{ width: 36 }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((l, i) => {
+                    const rowTotal = parseNum(l.quantity) * parseNum(l.unitCost);
+                    return (
+                      <tr key={i}>
+                        <td className="t-sub">{i + 1}</td>
+                        <td style={{ minWidth: 220 }}>
+                          <ProductQuickEntry
+                            products={(rows ?? []).map((r) => ({ id: r.productId, name: r.productName, unit: r.unit, barcode: null }))}
+                            value={{ productId: l.productId, productName: l.productName }}
+                            onChange={(v) => {
+                              const opt = (rows ?? []).find((r) => r.productId === v.productId);
+                              updateLine(i, { productId: v.productId, productName: v.productName, unitCost: v.productId ? defaultUnitValue(opt, goodsCurrency, rateVal) : "" });
+                            }}
+                            canCreateProduct={false}
+                            requireSelection
+                            placeholder="e.g. Bunga, Cement, Diesel…"
+                          />
+                        </td>
+                        <td className="num"><input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { updateLine(i, { quantity: e.target.value }); setError(null); }} /></td>
+                        <td className="num">
                           <div className="cur-input">
                             <span className="pre">{currencyLabel}</span>
                             <input className="num" style={{ textAlign: "right" }} placeholder="0" value={l.unitCost} onChange={(e) => { updateLine(i, { unitCost: e.target.value }); setError(null); }} />
                           </div>
                           <UnitValueEquivalent amount={parseNum(l.unitCost)} currency={goodsCurrency} rate={rateVal} />
-                        </div>
-                        <div className="num gs-line-total" title="Return quantity × Unit value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal, rowTotal % 1 === 0 ? 0 : 2) : "—"}</div>
-                        <button type="button" className="rm-line" onClick={() => setLines((p) => (p.length > 1 ? p.filter((_, j) => j !== i) : [{ ...EMPTY_LINE }]))}><Icon name="x" size={15} /></button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <button type="button" className="add-line" onClick={() => setLines((p) => [...p, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
-
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginTop: 16, marginBottom: 6, letterSpacing: ".04em" }}>
-                ADDITIONAL SETTLEMENT AMOUNT (optional) — any amount settled on top of the returned goods
-              </div>
-              <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Additional (CDF)</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => { setAmountCdf(e.target.value); setError(null); }} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Additional (USD)</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => { setAmountUsd(e.target.value); setError(null); }} placeholder="0" /></div></div>
-              </div>
-
-              {/* SETTLEMENT SUMMARY — the goods' value is part of the accounting effect. Both currencies'
-                  balances are shown live, never combined into one blended number, never sign-flipped. A
-                  settlement greater than the outstanding balance is always allowed — the projected
-                  balance can and should cross zero to show that clearly. */}
-              <div className="review-block" style={{ margin: "0 0 16px" }}>
-                <div className="review-line"><span className="rl">Total goods returned ({goodsCurrency})</span><span className="rv num">{goodsValue > 0 ? `${goodsCurrency === "USD" ? "$" : ""}${fmt(goodsValue, goodsValue % 1 === 0 ? 0 : 2)}${goodsCurrency === "CDF" ? " FC" : ""}` : "—"}</span></div>
-                <div className="review-line"><span className="rl">Additional settlement</span><span className="rv num">{addCdf > 0 || addUsd > 0 ? [addCdf > 0 ? `${fmt(addCdf)} FC` : "", addUsd > 0 ? `$${fmt(addUsd, 2)}` : ""].filter(Boolean).join(" + ") : "—"}</span></div>
-                <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Total reduction to branch outstanding balance</span>
-                  <span className="rv num" style={{ fontWeight: 700 }}>{hasEffect ? [effectAmounts.amountCdf > 0 ? `${fmt(effectAmounts.amountCdf, effectAmounts.amountCdf % 1 === 0 ? 0 : 2)} FC` : "", effectAmounts.amountUsd > 0 ? `$${fmt(effectAmounts.amountUsd, 2)}` : ""].filter(Boolean).join(" + ") || "—" : "—"}</span></div>
-                {balance && hasEffect && rateVal > 0 && (
-                  <>
-                    <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
-                    <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
-                  </>
+                        </td>
+                        <td className="num" title="Return quantity × Unit value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal, rowTotal % 1 === 0 ? 0 : 2) : "—"}</td>
+                        <td><button type="button" className="rm-line" onClick={() => setLines((p) => (p.length > 1 ? p.filter((_, j) => j !== i) : [{ ...EMPTY_LINE }]))}><Icon name="x" size={15} /></button></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {goodsValue > 0 && (
+                  <tfoot>
+                    <tr className="report-totals-row">
+                      <td colSpan={2}>TOTAL</td>
+                      <td className="num">{fmt(validLines.reduce((a, l) => a + parseNum(l.quantity), 0))}</td>
+                      <td></td>
+                      <td className="num">{goodsCurrency === "USD" ? "$" : ""}{fmt(goodsValue, goodsValue % 1 === 0 ? 0 : 2)}{goodsCurrency === "CDF" ? " FC" : ""}</td>
+                      <td></td>
+                    </tr>
+                  </tfoot>
                 )}
-                <div className="t-sub" style={{ padding: "6px 0" }}>The returned goods&apos; value reduces what the branch owes, once, together with any additional amount; each currency&apos;s balance moves at this settlement&apos;s exchange rate. The quantities are added to Central Stock when the settlement is approved. A return isn&apos;t limited by the branch&apos;s calculated stock.</div>
-              </div>
-
-              <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+              </table>
             </div>
-            <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as Draft"}</button></div>
-          </div>
-        </div>
+          </section>
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Additional Settlement Amount</h4></div>
+            <div className="txf-help">Optional — any amount settled on top of the returned goods</div>
+            <div className="field-row txf-grid txf-grid-2">
+              <div className="fg"><label className="field-label">Additional (CDF)</label>
+                <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => { setAmountCdf(e.target.value); setError(null); }} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Additional (USD)</label>
+                <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => { setAmountUsd(e.target.value); setError(null); }} placeholder="0" /></div></div>
+            </div>
+          </section>
+
+          {/* SETTLEMENT SUMMARY — the goods' value is part of the accounting effect. Both currencies'
+              balances are shown live, never combined into one blended number, never sign-flipped. A
+              settlement greater than the outstanding balance is always allowed — the projected
+              balance can and should cross zero to show that clearly. */}
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Settlement Summary</h4></div>
+            <div className="review-block" style={{ margin: 0 }}>
+              <div className="review-line"><span className="rl">Total goods returned ({goodsCurrency})</span><span className="rv num">{goodsValue > 0 ? `${goodsCurrency === "USD" ? "$" : ""}${fmt(goodsValue, goodsValue % 1 === 0 ? 0 : 2)}${goodsCurrency === "CDF" ? " FC" : ""}` : "—"}</span></div>
+              <div className="review-line"><span className="rl">Additional settlement</span><span className="rv num">{addCdf > 0 || addUsd > 0 ? [addCdf > 0 ? `${fmt(addCdf)} FC` : "", addUsd > 0 ? `$${fmt(addUsd, 2)}` : ""].filter(Boolean).join(" + ") : "—"}</span></div>
+              <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Total reduction to branch outstanding balance</span>
+                <span className="rv num" style={{ fontWeight: 700 }}>{hasEffect ? [effectAmounts.amountCdf > 0 ? `${fmt(effectAmounts.amountCdf, effectAmounts.amountCdf % 1 === 0 ? 0 : 2)} FC` : "", effectAmounts.amountUsd > 0 ? `$${fmt(effectAmounts.amountUsd, 2)}` : ""].filter(Boolean).join(" + ") || "—" : "—"}</span></div>
+              {balance && hasEffect && rateVal > 0 && (
+                <>
+                  <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+                  <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
+                </>
+              )}
+              <div className="t-sub" style={{ padding: "6px 0" }}>The returned goods&apos; value reduces what the branch owes, once, together with any additional amount; each currency&apos;s balance moves at this settlement&apos;s exchange rate. The quantities are added to Central Stock when the settlement is approved. A return isn&apos;t limited by the branch&apos;s calculated stock.</div>
+            </div>
+          </section>
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Notes</h4></div>
+            <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+          </section>
+          {error && <p className="txf-error">{error}</p>}
+        </FormWorkspace>
       )}
     </>
   );

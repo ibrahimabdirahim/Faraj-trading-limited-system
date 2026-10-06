@@ -4,12 +4,13 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCustomerSale, updateCustomerSale, getCurrentExchangeRateForForm } from "@/app/actions";
-import { fmt, todayInZone } from "@/lib/format";
+import { fmt, todayInZone, fmtDate } from "@/lib/format";
 import { applyCurrencySettlementDirection, computeCustomerSaleEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import SaleProductLines, { type SaleLine, EMPTY_SALE_LINE, parseLineNum, saleLineTotal } from "./SaleProductLines";
 import DateFieldError from "@/components/shared/DateFieldError";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 type Customer = { id: string; name: string; balanceCdf: number; balanceUsd: number; openingCdf?: number; openingUsd?: number };
 type Sale = {
@@ -160,100 +161,87 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
         <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />New Sale</button>
       )}
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="finance" size={20} stroke={2} /><h3>{editing ? "Edit Sale" : "New Sale"}</h3>
-              <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Customer</label>
-                  <select className="field" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                    {customers.length === 0 && <option value="">No customers yet</option>}
-                    {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Sale date</label>
-                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
+        <FormWorkspace
+          icon="finance"
+          title={editing ? "Edit Sale" : "New Sale"}
+          subtitle="Record goods sold to a customer"
+          meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
+          onClose={() => setOpen(false)}
+          bodyClassName="txf"
+          footer={<><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || (cdfVal <= 0 && usdVal <= 0)} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record Sale"}</button></>}
+        >
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Customer &amp; Date</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Customer</label>
+                <select className="field" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+                  {customers.length === 0 && <option value="">No customers yet</option>}
+                  {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
               </div>
-
-              {/* CUSTOMER OUTSTANDING — always the canonical live balance, never a UI-only figure. */}
-              {selectedCustomer && (
-                <div className="notice" style={{ margin: "0 0 16px", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                    <Icon name="info" className="ico" size={18} />
-                    <div>Customer Outstanding: <b>${fmt(beforeUsd ?? 0, 2)}</b> · <b>{fmt(beforeCdf ?? 0)} FC</b></div>
-                  </div>
-                  {(!!selectedCustomer.openingCdf || !!selectedCustomer.openingUsd) && (
-                    <div style={{ fontSize: 12, color: "var(--muted)", marginLeft: 26 }}>
-                      Opening balance: ${fmt(selectedCustomer.openingUsd ?? 0)} · {fmt(selectedCustomer.openingCdf ?? 0)} FC
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Invoice / Reference</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "flex-end", margin: "0 0 6px" }}>
-                <div className="choice-row">
-                  <div className={`choice ${lineCurrency === "CDF" ? "sel" : ""}`} onClick={() => changeLineCurrency("CDF")}>Priced in CDF</div>
-                  <div className={`choice ${lineCurrency === "USD" ? "sel" : ""}`} onClick={() => changeLineCurrency("USD")}>Priced in USD</div>
-                </div>
-              </div>
-              <SaleProductLines
-                lines={lines}
-                onChange={updateLines}
-                products={productList}
-                onProductCreated={(p) => setProductList((prev) => [...prev, p])}
-                canCreateProduct={canCreateProduct}
-                currency={lineCurrency}
-                exchangeRate={rateVal || null}
-                onCurrencySuggested={editing ? undefined : (next, nextLines) => {
-                  setLines(nextLines); setError(null); setLineCurrency(next);
-                  const total = saleLineTotal(nextLines);
-                  if (next === "CDF") { setAmountCdf(String(total)); setAmountUsd("0"); } else { setAmountUsd(String(total)); setAmountCdf("0"); }
-                }}
-              />
-
-              {/* SALE AMOUNT — both currencies always visible, never a toggle that hides one
-                  (§1). The line-priced side auto-syncs from the products above; the other side
-                  is a genuinely independent amount, same as a Payment's own dual amounts. */}
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "16px 0 6px", letterSpacing: ".04em" }}>
-                SALE AMOUNT — auto-filled from products above in their own currency; enter the other currency too if this sale genuinely carries both
-              </div>
-              <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Amount CDF</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Amount USD</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
-              </div>
-              <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2900" /></div></div>
-                <div />
-              </div>
-
-              {/* BALANCE AFTER SALE — live, client-side, via the SAME canonical
-                  applyCurrencySettlementDirection the server uses; never saved just to preview. */}
-              {selectedCustomer && (
-                <div className="review-block" style={{ margin: "0 0 16px" }}>
-                  <div className="review-line"><span className="rl">Balance After Sale (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
-                  <div className="review-line"><span className="rl">Balance After Sale (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
-                </div>
-              )}
-
-              <label className="field-label">Notes</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+              <div className="fg"><label className="field-label">Sale date</label>
+                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
+              <div className="fg"><label className="field-label">Invoice / Reference</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Optional" /></div>
             </div>
-            <div className="modal-foot">
-              <button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button>
-              <div className="spacer" />
-              <button type="button" className="btn btn-primary" disabled={saving || (cdfVal <= 0 && usdVal <= 0)} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record Sale"}</button>
+          </section>
+
+          {/* CUSTOMER OUTSTANDING — always the canonical live balance, never a UI-only figure. */}
+          {selectedCustomer && (
+            <section className="txf-section">
+              <div className="txf-section-head"><h4>Customer Outstanding</h4></div>
+              <div className="txf-stats">
+                <div className="txf-stat"><span>USD</span><b className="num">${fmt(beforeUsd ?? 0, 2)}</b>{!!selectedCustomer.openingUsd && <small>Opening balance: ${fmt(selectedCustomer.openingUsd ?? 0)}</small>}</div>
+                <div className="txf-stat"><span>CDF</span><b className="num">{fmt(beforeCdf ?? 0)} FC</b>{!!selectedCustomer.openingCdf && <small>Opening balance: {fmt(selectedCustomer.openingCdf ?? 0)} FC</small>}</div>
+              </div>
+            </section>
+          )}
+
+          <SaleProductLines
+            lines={lines}
+            onChange={updateLines}
+            products={productList}
+            onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+            canCreateProduct={canCreateProduct}
+            currency={lineCurrency}
+            onCurrencyChange={changeLineCurrency}
+            exchangeRate={rateVal || null}
+            onCurrencySuggested={editing ? undefined : (next, nextLines) => {
+              setLines(nextLines); setError(null); setLineCurrency(next);
+              const total = saleLineTotal(nextLines);
+              if (next === "CDF") { setAmountCdf(String(total)); setAmountUsd("0"); } else { setAmountUsd(String(total)); setAmountCdf("0"); }
+            }}
+          />
+
+          {/* SALE AMOUNT — both currencies always visible, never a toggle that hides one
+              (§1). The line-priced side auto-syncs from the products above; the other side
+              is a genuinely independent amount, same as a Payment's own dual amounts. */}
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Sale Amount</h4></div>
+            <div className="txf-help">Auto-filled from the products above in their own currency; enter the other currency too if this sale genuinely carries both</div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Amount CDF</label>
+                <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Amount USD</label>
+                <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2900" /></div></div>
             </div>
-          </div>
-        </div>
+            {/* BALANCE AFTER SALE — live, client-side, via the SAME canonical
+                applyCurrencySettlementDirection the server uses; never saved just to preview. */}
+            {selectedCustomer && (
+              <div className="review-block">
+                <div className="review-line"><span className="rl">Balance After Sale (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
+                <div className="review-line"><span className="rl">Balance After Sale (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+              </div>
+            )}
+          </section>
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Notes</h4></div>
+            <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+          </section>
+          {error && <p className="txf-error">{error}</p>}
+        </FormWorkspace>
       )}
     </>
   );

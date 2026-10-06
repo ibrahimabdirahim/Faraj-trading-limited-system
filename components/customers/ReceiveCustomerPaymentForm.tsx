@@ -5,10 +5,11 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createCustomerPayment, updateCustomerPayment, getCurrentExchangeRateForForm, getCustomerSaleOptionsAction } from "@/app/actions";
-import { fmt, todayInZone, money } from "@/lib/format";
+import { fmt, todayInZone, money, fmtDate } from "@/lib/format";
 import { applyCurrencySettlementDirection, computeCustomerPaymentEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 type CustomerOption = { id: string; name: string; balanceCdf: number; balanceUsd: number; openingCdf?: number; openingUsd?: number };
 type BranchOption = { id: string; name: string };
@@ -121,47 +122,38 @@ export default function ReceiveCustomerPaymentForm({ customers, branches = [], p
         <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Receive Payment</button>
       )}
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{editing ? "Edit Payment" : "Receive Payment"}</h3>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Customer</label>
-                  <select
-                    className="field" value={customerId}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      // Only clear the Related Sale selection/list when the customer ACTUALLY
-                      // changes — mirrors PayDeclarerForm's own fix for a redundant reselect
-                      // silently wiping saleOptions with nothing left to re-trigger the fetch.
-                      if (next !== customerId) { setSaleId(""); setSaleOptions([]); }
-                      setCustomerId(next);
-                    }}
-                  >
-                    {customers.length === 0 && <option value="">No customers yet</option>}
-                    {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Payment date</label>
-                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
+        <FormWorkspace
+          icon="coins"
+          title={editing ? "Edit Payment" : "Receive Payment"}
+          subtitle="Record payment received from customer"
+          meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
+          onClose={() => setOpen(false)}
+          bodyClassName="txf"
+          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Receive Payment"}</button></>}
+        >
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Customer &amp; Date</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Customer</label>
+                <select
+                  className="field" value={customerId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    // Only clear the Related Sale selection/list when the customer ACTUALLY
+                    // changes — mirrors PayDeclarerForm's own fix for a redundant reselect
+                    // silently wiping saleOptions with nothing left to re-trigger the fetch.
+                    if (next !== customerId) { setSaleId(""); setSaleOptions([]); }
+                    setCustomerId(next);
+                  }}
+                >
+                  {customers.length === 0 && <option value="">No customers yet</option>}
+                  {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
               </div>
-              {selectedCustomer && (
-                <div className="notice" style={{ margin: "0 0 16px", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                    <Icon name="info" className="ico" size={18} />
-                    <div>Outstanding balance: <b>{fmt(selectedCustomer.balanceCdf)} FC</b>{selectedCustomer.balanceUsd ? <> · <b>${fmt(selectedCustomer.balanceUsd)}</b></> : ""}</div>
-                  </div>
-                  {(!!selectedCustomer.openingCdf || !!selectedCustomer.openingUsd) && (
-                    <div style={{ fontSize: 12, color: "var(--muted)", marginLeft: 26 }}>
-                      Opening balance: {fmt(selectedCustomer.openingCdf ?? 0)} FC · ${fmt(selectedCustomer.openingUsd ?? 0)}
-                    </div>
-                  )}
-                </div>
-              )}
-
+              <div className="fg"><label className="field-label">Payment date</label>
+                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               {selectedCustomer && saleOptions.length > 0 && (
-                <div className="fg" style={{ marginBottom: 12 }}>
+                <div className="fg">
                   <label className="field-label">Related Sale (optional)</label>
                   <select className="field" value={saleId} onChange={(e) => setSaleId(e.target.value)}>
                     <option value="">Not linked to a specific sale</option>
@@ -173,74 +165,86 @@ export default function ReceiveCustomerPaymentForm({ customers, branches = [], p
                   </select>
                 </div>
               )}
+            </div>
+          </section>
 
-              {selectedSale && (
-                <div style={{ marginBottom: 16 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>SALE DETAILS</div>
-                  <div className="card table-wrap">
-                    <table>
-                      <thead><tr><th>Product</th><th className="num">Qty</th><th className="num">Unit Price</th><th className="num">Sale Amount</th></tr></thead>
-                      <tbody>
-                        {selectedSale.lines.map((l, i) => (
-                          <tr key={i}>
-                            <td>{l.productName}</td>
-                            <td className="num">{fmt(l.quantity)}</td>
-                            <td className="num">{money(l.unitPrice, selectedSale.currency as "CDF" | "USD")}<UnitValueEquivalent amount={l.unitPrice} currency={selectedSale.currency as "CDF" | "USD"} rate={selectedSale.exchangeRate} /></td>
-                            <td className="num">{money(l.lineTotal, selectedSale.currency as "CDF" | "USD")}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot><tr className="report-totals-row">
-                        <td colSpan={3}>TOTAL</td>
-                        <td className="num">{money(selectedSale.currency === "USD" ? selectedSale.amountUsd : selectedSale.amountCdf, selectedSale.currency as "CDF" | "USD")}</td>
-                      </tr></tfoot>
-                    </table>
-                  </div>
-                </div>
-              )}
+          {selectedCustomer && (
+            <section className="txf-section">
+              <div className="txf-section-head"><h4>Outstanding Balance</h4></div>
+              <div className="txf-stats">
+                <div className="txf-stat"><span>CDF</span><b className="num">{fmt(selectedCustomer.balanceCdf)} FC</b>{!!selectedCustomer.openingCdf && <small>Opening balance: {fmt(selectedCustomer.openingCdf ?? 0)} FC</small>}</div>
+                <div className="txf-stat"><span>USD</span><b className="num">${fmt(selectedCustomer.balanceUsd)}</b>{!!selectedCustomer.openingUsd && <small>Opening balance: ${fmt(selectedCustomer.openingUsd ?? 0)}</small>}</div>
+              </div>
+            </section>
+          )}
 
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
-                AMOUNT RECEIVED — enter USD, CDF, or both in the same payment
+          {selectedSale && (
+            <section className="txf-section">
+              <div className="txf-section-head"><h4>Sale Details</h4></div>
+              <div className="card table-wrap txf-table-wrap">
+                <table className="txf-table txf-table-sm">
+                  <thead><tr><th>Product</th><th className="num">Qty</th><th className="num">Unit Price</th><th className="num">Sale Amount</th></tr></thead>
+                  <tbody>
+                    {selectedSale.lines.map((l, i) => (
+                      <tr key={i}>
+                        <td>{l.productName}</td>
+                        <td className="num">{fmt(l.quantity)}</td>
+                        <td className="num">{money(l.unitPrice, selectedSale.currency as "CDF" | "USD")}<UnitValueEquivalent amount={l.unitPrice} currency={selectedSale.currency as "CDF" | "USD"} rate={selectedSale.exchangeRate} /></td>
+                        <td className="num">{money(l.lineTotal, selectedSale.currency as "CDF" | "USD")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot><tr className="report-totals-row">
+                    <td colSpan={3}>TOTAL</td>
+                    <td className="num">{money(selectedSale.currency === "USD" ? selectedSale.amountUsd : selectedSale.amountCdf, selectedSale.currency as "CDF" | "USD")}</td>
+                  </tr></tfoot>
+                </table>
               </div>
-              <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">Amount Received (CDF)</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">Amount Received (USD)</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
-              </div>
-              <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2290" /></div></div>
-                <div />
-              </div>
+            </section>
+          )}
 
-              {selectedCustomer && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
-                <div className="review-block" style={{ margin: "0 0 16px" }}>
-                  <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
-                  <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
-                </div>
-              )}
-
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Payment method</label>
-                  <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
-                <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Amount Received</h4></div>
+            <div className="txf-help">Enter USD, CDF, or both in the same payment</div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Amount Received (CDF)</label>
+                <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Amount Received (USD)</label>
+                <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2290" /></div></div>
+            </div>
+            {selectedCustomer && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
+              <div className="review-block">
+                <div className="review-line"><span className="rl">Balance After Payment (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+                <div className="review-line"><span className="rl">Balance After Payment (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
               </div>
+            )}
+          </section>
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Payment Information</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Payment method</label>
+                <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
+              <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Optional" /></div>
               {branches.length > 0 && (
-                <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Branch (optional)</label>
+                <div className="fg"><label className="field-label">Branch (optional)</label>
                   <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
                     <option value="">No specific branch</option>
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
                 </div>
               )}
-              <label className="field-label">Notes</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Receive Payment"}</button></div>
-          </div>
-        </div>
+          </section>
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Notes</h4></div>
+            <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+          </section>
+          {error && <p className="txf-error">{error}</p>}
+        </FormWorkspace>
       )}
     </>
   );

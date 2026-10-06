@@ -140,7 +140,7 @@ describe("§2/§12/§19/§20: form, tabs and printed document are wired to the o
     assert.match(form, /getBranchGoodsBalanceForForm\(id\)/, "both balances come from the canonical fold's own form action");
     assert.match(form, /computeBranchToBranchEffect\(/); assert.doesNotMatch(form, /computeBranchPaymentEffect|computeBranchCashGivenEffect|createBranchPayment\(|createBranchCashGiven\(/, "does not reuse Receive Payment / Give Cash logic");
     assert.match(form, /The two branches must be different/);
-    assert.match(form, /Balance After Payment \(Preview\)/); assert.match(form, /Transfer Amount<\/span><span className="rv num" style=\{\{ color: "var\(--crit\)" \}\}>−/); assert.match(form, /style=\{\{ color: "var\(--good\)" \}\}>\+/);
+    assert.match(form, /<h4>Balance After Payment<\/h4>/); assert.match(form, /Transfer Amount<\/span><span className="rv num" style=\{\{ color: "var\(--crit\)" \}\}>−/); assert.match(form, /style=\{\{ color: "var\(--good\)" \}\}>\+/);
     assert.match(form, /Record Branch to Branch Payment/);
   });
   test("actions: create rejects same-branch and stores the rate; approve/unapprove/delete exist; no BranchPayment/BranchCashGiven write anywhere in the block", () => {

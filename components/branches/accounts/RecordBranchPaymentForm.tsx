@@ -8,6 +8,7 @@ import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { computeBranchPaymentEffect, computeBranchCashGivenEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 type Branch = { id: string; name: string };
 type Payment = {
@@ -136,76 +137,76 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
         <button className={giveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={giveCash ? "upload" : "plus"} className="ico" size={16} />{giveCash ? "Give Cash" : "Branch Payment"}</button>
       )}
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head"><Icon name={giveCash ? "upload" : "download"} size={20} stroke={2} />
-              <div className="ws-title"><h3>{giveCash ? "Give Cash" : editing ? "Edit Payment" : submitLabel}</h3><div className="ws-subtitle">{giveCash ? "Record cash given to a branch" : "Record payment received from branch"}</div></div>
-              <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></div>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Select the branch and {giveCash ? "give cash" : "payment"} date</p></div></div>
-              <div className="field-row">
-                <div className="fg"><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
-                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg"><label className="field-label">{giveCash ? "Give Cash date" : "Payment date"}</label>
-                  <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
+        <FormWorkspace
+          icon={giveCash ? "upload" : "download"}
+          title={giveCash ? "Give Cash" : editing ? "Edit Payment" : submitLabel}
+          subtitle={giveCash ? "Record cash given to a branch" : "Record payment received from branch"}
+          meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
+          onClose={() => setOpen(false)}
+          bodyClassName="txf"
+          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : submitLabel}</button></>}
+        >
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Branch &amp; Date</h4></div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">Branch</label>
+                <select className="field" value={branchId} disabled={branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
               </div>
-              </section>
-
-              {/* Same canonical values as before (getBranchGoodsBalanceForForm) in the design system's financial band. */}
-              {balance && (
-                <section className="ws-balance">
-                  <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Outstanding Balance</h4><p>Current outstanding balance for this branch (before this {giveCash ? "give cash" : "payment"})</p></div></div>
-                  <div className="ws-tile"><span>CDF</span><b className="num">{balanceLoading ? "…" : fmt(balance.balanceCdf)}</b></div>
-                  <div className="ws-tile"><span>USD</span><b className="num">${balanceLoading ? "…" : fmt(balance.balanceUsd, 2)}</b></div>
-                </section>
-              )}
-
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name={giveCash ? "upload" : "download"} size={18} /></span><div><h4>Payment Details</h4><p>Enter the amount {giveCash ? "given" : "received"} — CDF, USD, or both in the same {giveCash ? "transaction" : "payment"} — and the payment information</p></div></div>
-              <div className="field-row" style={{ marginBottom: 10 }}>
-                <div className="fg"><label className="field-label">{giveCash ? "Amount Given (CDF)" : "Amount Received (CDF)"}</label>
-                  <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
-                <div className="fg"><label className="field-label">{giveCash ? "Amount Given (USD)" : "Amount Received (USD)"}</label>
-                  <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
-              </div>
-              <div className="field-row" style={{ marginBottom: 16 }}>
-                <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2290" /></div></div>
-                <div />
-              </div>
-
-              {/* Both currencies' effects are shown live, always — never hidden, never combined
-                  into a single blended number (see §12/§13). A payment greater than the
-                  outstanding balance is always allowed (matches Supplier Payment's own rule) —
-                  the projected balance can and should go negative to show that clearly. */}
-              {balance && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
-                <div className="review-block" style={{ margin: "0 0 16px" }}>
-                  <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (CDF)" : "Balance After Payment (CDF)"}</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
-                  <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (USD)" : "Balance After Payment (USD)"}</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
-                </div>
-              )}
-
-              <div className="field-row" style={{ marginTop: 14 }}>
-                <div className="fg"><label className="field-label">Payment method</label>
-                  <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
-                <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Enter reference number (optional)" /></div>
-              </div>
-              </section>
-
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Add any notes about this {giveCash ? "transaction" : "payment"} (optional)</p></div></div>
-              <textarea className="field" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any comment about this payment…" />
-              </section>
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+              <div className="fg"><label className="field-label">{giveCash ? "Give Cash date" : "Payment date"}</label>
+                <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : submitLabel}</button></div>
-          </div>
-        </div>
+          </section>
+
+          {/* Same canonical values as before (getBranchGoodsBalanceForForm) — figure tiles on the transaction-form design. */}
+          {balance && (
+            <section className="txf-section">
+              <div className="txf-section-head"><h4>Outstanding Balance</h4></div>
+              <div className="txf-help">Current outstanding balance for this branch (before this {giveCash ? "give cash" : "payment"})</div>
+              <div className="txf-stats">
+                <div className="txf-stat"><span>CDF</span><b className="num">{balanceLoading ? "…" : fmt(balance.balanceCdf)}</b></div>
+                <div className="txf-stat"><span>USD</span><b className="num">${balanceLoading ? "…" : fmt(balance.balanceUsd, 2)}</b></div>
+              </div>
+            </section>
+          )}
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Payment Details</h4></div>
+            <div className="txf-help">Enter the amount {giveCash ? "given" : "received"} — CDF, USD, or both in the same {giveCash ? "transaction" : "payment"} — and the payment information</div>
+            <div className="field-row txf-grid">
+              <div className="fg"><label className="field-label">{giveCash ? "Amount Given (CDF)" : "Amount Received (CDF)"}</label>
+                <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">{giveCash ? "Amount Given (USD)" : "Amount Received (USD)"}</label>
+                <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
+              <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+                <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2290" /></div></div>
+            </div>
+
+            {/* Both currencies' effects are shown live, always — never hidden, never combined
+                into a single blended number (see §12/§13). A payment greater than the
+                outstanding balance is always allowed (matches Supplier Payment's own rule) —
+                the projected balance can and should go negative to show that clearly. */}
+            {balance && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
+              <div className="review-block">
+                <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (CDF)" : "Balance After Payment (CDF)"}</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>
+                <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (USD)" : "Balance After Payment (USD)"}</span><span className="rv num" style={{ fontWeight: 700 }}>${fmt(afterUsd ?? 0, 2)}</span></div>
+              </div>
+            )}
+
+            <div className="field-row txf-grid txf-grid-2">
+              <div className="fg"><label className="field-label">Payment method</label>
+                <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
+              <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="Enter reference number (optional)" /></div>
+            </div>
+          </section>
+
+          <section className="txf-section">
+            <div className="txf-section-head"><h4>Notes</h4></div>
+            <textarea className="field" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any comment about this payment…" />
+          </section>
+          {error && <p className="txf-error">{error}</p>}
+        </FormWorkspace>
       )}
     </>
   );

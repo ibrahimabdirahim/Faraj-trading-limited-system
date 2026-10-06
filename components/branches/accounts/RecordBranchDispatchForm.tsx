@@ -13,6 +13,7 @@ import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import FormWorkspace from "@/components/shared/FormWorkspace";
 
 type Branch = { id: string; name: string };
 // Each line's financial value is Quantity × Unit Price — computed live here for display, but the
@@ -259,167 +260,194 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
 
   useImperativeHandle(ref, () => ({ submit: save }));
 
-  const title = <><Icon name="truck" size={20} stroke={2} /><h3>{editing && !embedded ? "Edit Goods Dispatch" : "Goods Dispatched"}</h3></>;
+  const heading = editing && !embedded ? "Edit Goods Dispatch" : "Goods Dispatched";
+  const subheading = "Create and record goods dispatched to a branch";
+  const title = <><Icon name="truck" size={20} stroke={2} /><div className="ws-title"><h3>{heading}</h3><div className="ws-subtitle">{subheading}</div></div></>;
 
-  // The form itself — rendered unchanged in both places.
+  // The form itself — rendered unchanged in both places (the transaction-form design:
+  // section cards, compact fields, the lined product grid — see .txf in app/globals.css).
   const body = (
     <>
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="branch" size={18} /></span><div><h4>Branch &amp; Date</h4><p>Destination branch, business date and the dispatch currency</p></div></div>
-              <div className="field-row">
-                <div className="fg" style={{ flex: 1.4 }}><label className="field-label">Branch</label>
-                  <select className="field" value={branchId} disabled={!!embedded || branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
-                    {branches.length === 0 && <option value="">No branches available</option>}
-                    {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
-                </div>
-                <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Date</label>
-                  <input type="date" className="field num" value={date} max={todayInZone(tz)} disabled={!!embedded} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
-                <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label>
-                  <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
-              </div>
-              </section>
+      <section className="txf-section">
+        <div className="txf-section-head"><h4>Branch &amp; Date</h4></div>
+        <div className="field-row txf-grid">
+          <div className="fg"><label className="field-label">Branch</label>
+            <select className="field" value={branchId} disabled={!!embedded || branches.length <= 1} onChange={(e) => setBranchId(e.target.value)}>
+              {branches.length === 0 && <option value="">No branches available</option>}
+              {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </select>
+          </div>
+          <div className="fg"><label className="field-label">Date</label>
+            <input type="date" className="field num" value={date} max={todayInZone(tz)} disabled={!!embedded} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
+          <div className="fg"><label className="field-label">Currency</label>
+            <select className="field" value={currency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
+        </div>
+      </section>
 
-              {/* Same canonical values as before (getBranchGoodsBalanceForForm), in the design system's
-                  financial band — "…" while loading, "—" when unavailable, never a fabricated 0. */}
-              <section className="ws-balance">
-                <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>CURRENT OUTSTANDING BALANCE</h4><p>Current outstanding balance for this branch (before this dispatch)</p></div></div>
-                <div className="ws-tile"><span>CDF</span><b className="num">{balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}</b></div>
-                <div className="ws-tile"><span>USD</span><b className="num">{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</b></div>
-              </section>
+      {/* Same canonical values as before (getBranchGoodsBalanceForForm) — "…" while loading, "—" when
+          unavailable, never a fabricated 0. */}
+      <section className="txf-section">
+        <div className="txf-section-head"><h4>CURRENT OUTSTANDING BALANCE</h4></div>
+        <div className="txf-help">Current outstanding balance for this branch (before this dispatch)</div>
+        <div className="txf-stats">
+          <div className="txf-stat"><span>CDF</span><b className="num">{balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}</b></div>
+          <div className="txf-stat"><span>USD</span><b className="num">{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</b></div>
+        </div>
+      </section>
 
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-info"><Icon name="inventory" size={18} /></span><div><h4>Products</h4><p>Product / Description · Qty · Unit Price · Total</p></div></div>
-              <div style={{ marginTop: 4 }}>
-                <div className="bd-line-row bd-line-head">
-                  <div>PRODUCT / DESCRIPTION</div><div>QTY</div><div>UNIT PRICE ({currency})</div><div>TOTAL</div><div />
-                </div>
-                <div className="bd-line-rows-scroll">
-                  {lines.map((l, i) => {
-                    const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice));
-                    return (
-                      <div key={i} className="bd-line-row">
-                        <div>
-                        <ProductQuickEntry
-                          products={productList}
-                          value={{ productId: l.productId, productName: l.productName }}
-                          onChange={(v) => {
-                            // Saved-price auto-fill — prefers the product's own most recent,
-                            // non-voided Supplier Purchase price (lastPurchasePrice/
-                            // lastPurchaseCurrency, see the dispatch page's own query and
-                            // ProductOption's comment), the actual saved transaction data this
-                            // ticket requires — falling back to Product.baseCost only for a
-                            // product that has genuinely never been purchased from a supplier.
-                            const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
-                            const savedPrice = product?.lastPurchasePrice ?? product?.baseCost;
-                            const savedCurrency = product?.lastPurchasePrice != null ? product.lastPurchaseCurrency : product?.currency;
-                            // Currency is auto-populated too (per this ticket's own dispatch UI
-                            // requirement) — but ONLY the first time a product is picked in a
-                            // brand-new, otherwise still-blank dispatch. Once any other line has
-                            // real content, the dispatch's currency is already established and
-                            // must never be silently changed out from under it (a dispatch has
-                            // ONE currency for every line — see the schema's own comment) — a
-                            // later product saved in the other currency is EXPRESSED in the
-                            // dispatch's currency at this form's own rate (defaultUnitPriceIn —
-                            // the same convertOneWay rule the currency switch uses, 2026-10-07);
-                            // with no rate the field is left for manual entry, never the other
-                            // currency's bare number under this currency's symbol.
-                            const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
-                            const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : currency;
-                            if (effectiveCurrency !== currency) setCurrency(effectiveCurrency);
-                            const price = savedPrice && savedPrice > 0 ? defaultUnitPriceIn(product, effectiveCurrency as "CDF" | "USD", rateNum) : null;
-                            setLines(lines.map((x, j) => j === i ? {
-                              ...x, productId: v.productId, productName: v.productName,
-                              unitPrice: price != null ? String(price) : "",
-                              autoFilled: price != null,
-                            } : x));
-                            setError(null);
-                          }}
-                          onProductCreated={(p) => setProductList((prev) => [...prev, p])}
-                          canCreateProduct={canCreateProduct}
-                          placeholder="e.g. Bunga, Cement, Diesel…"
+      <section className="txf-section">
+        <div className="txf-section-head"><h4>Products</h4>
+          <button type="button" className="mini-btn" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={13} stroke={2.2} className="ico" />Add Product</button>
+        </div>
+        <div className="card table-wrap txf-table-wrap">
+          <table className="txf-table txf-table-sm">
+            <thead>
+              <tr>
+                <th style={{ width: 30 }}>#</th>
+                <th>Product / Description</th>
+                <th className="num" style={{ width: 100 }}>Qty</th>
+                <th className="num" style={{ width: 170 }}>Unit Price ({currency})</th>
+                <th className="num" style={{ width: 140 }}>Total</th>
+                <th style={{ width: 36 }}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => {
+                const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice));
+                return (
+                  <tr key={i}>
+                    <td className="t-sub">{i + 1}</td>
+                    <td style={{ minWidth: 220 }}>
+                      <ProductQuickEntry
+                        products={productList}
+                        value={{ productId: l.productId, productName: l.productName }}
+                        onChange={(v) => {
+                          // Saved-price auto-fill — prefers the product's own most recent,
+                          // non-voided Supplier Purchase price (lastPurchasePrice/
+                          // lastPurchaseCurrency, see the dispatch page's own query and
+                          // ProductOption's comment), the actual saved transaction data this
+                          // ticket requires — falling back to Product.baseCost only for a
+                          // product that has genuinely never been purchased from a supplier.
+                          const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
+                          const savedPrice = product?.lastPurchasePrice ?? product?.baseCost;
+                          const savedCurrency = product?.lastPurchasePrice != null ? product.lastPurchaseCurrency : product?.currency;
+                          // Currency is auto-populated too (per this ticket's own dispatch UI
+                          // requirement) — but ONLY the first time a product is picked in a
+                          // brand-new, otherwise still-blank dispatch. Once any other line has
+                          // real content, the dispatch's currency is already established and
+                          // must never be silently changed out from under it (a dispatch has
+                          // ONE currency for every line — see the schema's own comment) — a
+                          // later product saved in the other currency is EXPRESSED in the
+                          // dispatch's currency at this form's own rate (defaultUnitPriceIn —
+                          // the same convertOneWay rule the currency switch uses, 2026-10-07);
+                          // with no rate the field is left for manual entry, never the other
+                          // currency's bare number under this currency's symbol.
+                          const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
+                          const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : currency;
+                          if (effectiveCurrency !== currency) setCurrency(effectiveCurrency);
+                          const price = savedPrice && savedPrice > 0 ? defaultUnitPriceIn(product, effectiveCurrency as "CDF" | "USD", rateNum) : null;
+                          setLines(lines.map((x, j) => j === i ? {
+                            ...x, productId: v.productId, productName: v.productName,
+                            unitPrice: price != null ? String(price) : "",
+                            autoFilled: price != null,
+                          } : x));
+                          setError(null);
+                        }}
+                        onProductCreated={(p) => setProductList((prev) => [...prev, p])}
+                        canCreateProduct={canCreateProduct}
+                        placeholder="e.g. Bunga, Cement, Diesel…"
+                      />
+                      {(() => {
+                        const unit = l.productId ? productList.find((p) => p.id === l.productId)?.unit : undefined;
+                        const issue = centralStockLineIssue(stockLines[i], stockLines, central, unit);
+                        if (issue) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
+                        if (l.productId) return <div className="central-stock-hint">{availableText(central?.[l.productId], unit)}</div>;
+                        return null;
+                      })()}
+                    </td>
+                    <td className="num"><input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} /></td>
+                    <td className="num">
+                      <div className="cur-input">
+                        <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
+                        {/* User can always override — typing here immediately clears the
+                            "auto-filled" hint below, since the price is no longer just the
+                            product's saved one. The saved product price itself is never
+                            touched by this; only this dispatch line's own value changes.
+                            Raw passthrough, no live-formatting (2026-09-08 fix — matches
+                            RecordPurchaseForm's own unitCost field exactly): a unit price is
+                            a per-unit decimal value (0.50, 12.75, ...), unlike a thousands-
+                            grouped whole total, so it must never route through a digit-only
+                            stripping formatter — parseNum (which keeps the decimal point)
+                            reads this string on every calculation/submit. */}
+                        <input
+                          className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice}
+                          onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: e.target.value, autoFilled: false } : x)); setError(null); }}
+                          placeholder="Enter price manually"
                         />
-                        {(() => {
-                          const unit = l.productId ? productList.find((p) => p.id === l.productId)?.unit : undefined;
-                          const issue = centralStockLineIssue(stockLines[i], stockLines, central, unit);
-                          if (issue) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
-                          if (l.productId) return <div className="central-stock-hint">{availableText(central?.[l.productId], unit)}</div>;
-                          return null;
-                        })()}
-                        </div>
-                        <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
-                        <div>
-                          <div className="cur-input">
-                            <span className="pre">{currency === "USD" ? "$" : "FC"}</span>
-                            {/* User can always override — typing here immediately clears the
-                                "auto-filled" hint below, since the price is no longer just the
-                                product's saved one. The saved product price itself is never
-                                touched by this; only this dispatch line's own value changes.
-                                Raw passthrough, no live-formatting (2026-09-08 fix — matches
-                                RecordPurchaseForm's own unitCost field exactly): a unit price is
-                                a per-unit decimal value (0.50, 12.75, ...), unlike a thousands-
-                                grouped whole total, so it must never route through a digit-only
-                                stripping formatter — parseNum (which keeps the decimal point)
-                                reads this string on every calculation/submit. */}
-                            <input
-                              className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice}
-                              onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: e.target.value, autoFilled: false } : x)); setError(null); }}
-                              placeholder="Enter price manually"
-                            />
-                          </div>
-                          <UnitValueEquivalent amount={parseNum(l.unitPrice)} currency={currency as "CDF" | "USD"} rate={rateNum} />
-                          {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from product saved price</div>}
-                        </div>
-                        <div className="num bd-line-total" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
-                        <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
                       </div>
-                    );
-                  })}
-                </div>
-                <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add another product</button>
+                      <UnitValueEquivalent amount={parseNum(l.unitPrice)} currency={currency as "CDF" | "USD"} rate={rateNum} />
+                      {l.autoFilled && <div className="txf-cell-note">Auto-filled from product saved price</div>}
+                    </td>
+                    <td className="num" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</td>
+                    <td><button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            {validLines.length > 0 && (
+              <tfoot>
+                <tr className="report-totals-row">
+                  <td colSpan={2}>TOTAL</td>
+                  <td className="num">{fmt(validLines.reduce((a, l) => a + parseQty(l.quantity), 0))}</td>
+                  <td></td>
+                  <td className="num">{fmt(totalValue)} {currency}</td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </section>
+
+      <section className="txf-section">
+        <div className="txf-section-head"><h4>Total Goods Dispatched &amp; New Outstanding Balance</h4></div>
+        <div className="txf-help">Calculated live from the products above — Current Balance + this dispatch</div>
+        {totalValue > 0 && (
+          <div className="field-row txf-grid txf-grid-2">
+            <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
+              <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 3000" /></div></div>
+            <div className="fg"><label className="field-label">Converted Total ({currency === "USD" ? "CDF" : "USD"})</label>
+              <div className="cur-input" style={{ opacity: 0.75 }}>
+                <span className="pre">{currency === "USD" ? "FC" : "$"}</span>
+                <input className="num" value={convertedTotal ? fmt(convertedTotal, currency === "USD" ? 0 : 2) : "0"} readOnly disabled />
               </div>
-              </section>
+            </div>
+          </div>
+        )}
+        <div className="review-block" style={{ marginTop: totalValue > 0 ? 14 : 0 }}>
+          <div className="review-line"><span className="rl">Total Goods Dispatched</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>
+          {convertedTotal !== null && (
+            <div className="review-line">
+              <span className="rl">Converted Total ({currency === "USD" ? "CDF" : "USD"})</span>
+              <span className="rv num">{currency === "USD" ? "FC" : "$"}{fmt(convertedTotal, currency === "USD" ? 0 : 2)}</span>
+            </div>
+          )}
+          <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterCdf !== null ? fmt(balanceAfterCdf) : "—"}</span></div>
+          <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterUsd !== null ? `$${fmt(balanceAfterUsd, 2)}` : "—"}</span></div>
+        </div>
+      </section>
 
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="chart" size={18} /></span><div><h4>Total Goods Dispatched &amp; New Outstanding Balance</h4><p>Calculated live from the products above — Current Balance + this dispatch</p></div></div>
-              {totalValue > 0 && (
-                <div className="field-row" style={{ marginTop: 4 }}>
-                  <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                    <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 3000" /></div></div>
-                  <div className="fg"><label className="field-label">Converted Total ({currency === "USD" ? "CDF" : "USD"})</label>
-                    <div className="cur-input" style={{ opacity: 0.75 }}>
-                      <span className="pre">{currency === "USD" ? "FC" : "$"}</span>
-                      <input className="num" value={convertedTotal ? fmt(convertedTotal, currency === "USD" ? 0 : 2) : "0"} readOnly disabled />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="review-block" style={{ marginTop: 14 }}>
-                <div className="review-line"><span className="rl">Total Goods Dispatched</span><span className="rv num">{fmt(totalValue)} {currency}</span></div>
-                {convertedTotal !== null && (
-                  <div className="review-line">
-                    <span className="rl">Converted Total ({currency === "USD" ? "CDF" : "USD"})</span>
-                    <span className="rv num">{currency === "USD" ? "FC" : "$"}{fmt(convertedTotal, currency === "USD" ? 0 : 2)}</span>
-                  </div>
-                )}
-                <div className="review-line"><span className="rl">New Outstanding Balance (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterCdf !== null ? fmt(balanceAfterCdf) : "—"}</span></div>
-                <div className="review-line"><span className="rl">New Outstanding Balance (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{balanceAfterUsd !== null ? `$${fmt(balanceAfterUsd, 2)}` : "—"}</span></div>
-              </div>
-              </section>
-
-              <section className="ws-section">
-              <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="edit" size={18} /></span><div><h4>Notes</h4><p>Add any notes about this dispatch (optional)</p></div></div>
-              <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
-              <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-              </section>
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+      <section className="txf-section">
+        <div className="txf-section-head"><h4>Notes</h4></div>
+        <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any notes about this dispatch (optional)" />
+      </section>
+      {error && <p className="txf-error">{error}</p>}
     </>
   );
 
   if (embedded) {
     return (
-      <div className="embedded-dispatch">
+      <div className="embedded-dispatch txf">
         <div className="modal-head" style={{ padding: "0 0 12px", border: "none" }}>{title}</div>
         {body}
       </div>
@@ -434,17 +462,17 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
         <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Goods Dispatch</button>
       )}
       {open && (
-        <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
-          <div className="modal modal-ws">
-            <div className="modal-head">{title}
-              <div className="ws-meta"><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></div>
-              <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
-            <div className="modal-body">
-              {body}
-            </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !!stockIssue} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></div>
-          </div>
-        </div>
+        <FormWorkspace
+          icon="truck"
+          title={heading}
+          subtitle={subheading}
+          meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
+          onClose={() => setOpen(false)}
+          bodyClassName="txf"
+          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !!stockIssue} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></>}
+        >
+          {body}
+        </FormWorkspace>
       )}
     </>
   );
