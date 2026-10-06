@@ -12,14 +12,17 @@ import { fmt, unitMoney } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 type Option = { id: string; name: string };
-// stockValueCdf/stockValueUsd (2026-09-20 "all stocks must show prices in both currencies") — a
-// live-rate conversion of stockValue (Branch Stock's unitCost is always Product.baseCost, a
-// current-catalog figure with no historical purchase snapshot — see BranchStockRow's own comment,
-// lib/distribution.ts), never a fabricated/hardcoded rate.
+// unitCost/stockValue (2026-10-07 "Branch Stock valuation") are the INVENTORY CARRYING COST the goods
+// left Central Stock with — the snapshot on each approved Goods Dispatch line, averaged per product
+// (see BranchStockRow's own comment, lib/distribution.ts) — never Product.baseCost. uncostedQuantity:
+// units on hand whose cost was never captured (dispatches approved before the snapshot existed, stock
+// received straight at the branch); they are reported, not valued at an invented figure.
+// stockValueCdf/stockValueUsd: the same value in each currency via the current company rate.
 type StockRow = {
   productId: string; productName: string; unit: string; quantity: number;
   unitCost: number; costCurrency: string; stockValue: number;
   stockValueCdf: number; stockValueUsd: number;
+  costedQuantity: number; uncostedQuantity: number;
   sellingPrice: number | null; priceCurrency: string | null;
 };
 
@@ -118,7 +121,7 @@ export default function BranchStockTable({
   return (
     <div className="card">
       <div className="card-head">
-        <div><h3>Branch Stock</h3><div className="sub">{canViewPricing ? "Quantity, inventory cost, and this branch's own selling price" : "Quantity and inventory cost"}</div></div>
+        <div><h3>Branch Stock</h3><div className="sub">{canViewPricing ? "Quantity, inventory carrying cost (as dispatched from Central Stock), and this branch's own selling price" : "Quantity and inventory carrying cost (as dispatched from Central Stock)"}</div></div>
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
         <select className="field" style={{ width: "auto" }} value={branchId} onChange={(e) => setBranchId(e.target.value)}>
@@ -147,9 +150,12 @@ export default function BranchStockTable({
                 <tr key={r.productId}>
                   <td className="t-name">{r.productName}</td>
                   <td className="num">{fmt(r.quantity)} {r.unit}</td>
-                  {/* Catalog cost (Product.baseCost) in its own currency. No second currency: it belongs to no
-                      transaction, so there is no rate that would be truthful for it. */}
-                  <td className="num t-sub">{unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD")}</td>
+                  {/* The carrying unit cost the goods left Central with (see StockRow above). "—" when none of
+                      the units on hand carries a captured cost. */}
+                  <td className="num t-sub" title={r.uncostedQuantity > 0 ? `Historical branch dispatch cost unavailable for ${fmt(r.uncostedQuantity)} ${r.unit} — not included in the stock value` : undefined}>
+                    {r.costedQuantity > 0 ? unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD") : "—"}
+                    {r.uncostedQuantity > 0 && <div className="t-sub" style={{ fontSize: 10.5, color: "var(--warn)" }}>Cost unavailable: {fmt(r.uncostedQuantity)} {r.unit}</div>}
+                  </td>
                   <td className="num" style={{ fontWeight: 640 }}>
                     <div>{fmt(r.stockValueCdf)} FC</div>
                     <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>

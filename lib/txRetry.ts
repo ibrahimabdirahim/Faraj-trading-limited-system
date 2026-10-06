@@ -59,13 +59,12 @@ export const LOCK = {
   // code/logs referencing it.
   WAREHOUSE_STOCK: 8, // objId = hashtext(warehouseId) — per-warehouse, not global. Added
   // 2026-09-06 to guard approveBranchGoodsDispatch's own read-check-write against Central Stock
-  // going negative; that check was deliberately REMOVED 2026-09-07 (Goods Dispatch no longer
-  // checks or is blocked by stock availability at all — see approveBranchGoodsDispatch's own
-  // comment), so this lock's only remaining user is checkPurchaseStockReduction
-  // (updateSupplierPurchase/voidSupplierPurchase guarding a PURCHASE edit/void from being the
-  // direct cause of Central Stock going negative) — kept under the same id rather than
-  // renumbered, since it's still the same "guard Central Stock against a concurrent write" lock,
-  // just with one fewer caller. Two warehouses' stock never interact, so calls against different
+  // going negative; removed 2026-09-07, and REINSTATED 2026-10-07 (owner decision — the Central
+  // Stock availability gate, checkCentralStockAvailability in lib/distribution.ts): taken on the
+  // Central Branch's id by createBranchGoodsDispatch / updateBranchGoodsDispatch /
+  // approveBranchGoodsDispatch and createSupplierGoodsSettlement / updateSupplierGoodsSettlement /
+  // approveSupplierGoodsSettlement (always LAST when combined with another lock), and still by
+  // checkPurchaseStockReduction's callers (updateSupplierPurchase/voidSupplierPurchase). Two warehouses' stock never interact, so calls against different
   // warehouses at the same instant never block each other. A fresh id, not a reuse of the retired
   // 2/4 (see BRANCH_GOODS_BALANCE's comment) — this is a new, unrelated feature.
   DECLARER_STOCK: 9, // objId = hashtext(declarerId) — per-declarer, not global. Added

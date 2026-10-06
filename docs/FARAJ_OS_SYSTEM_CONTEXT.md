@@ -67,8 +67,29 @@ callers) rather than writing a new formula inline.
   stock is never double-counted.
 - Central Stock is one canonical location (`getCentralBranch`) — never a user-facing picker among
   multiple warehouse-type branches.
-- Dispatches may be recorded even when stock is technically unavailable — do not add
-  stock-blocking unless explicitly asked.
+- **Branch Stock carrying value (owner decision, 2026-10-07):** inventory value moves with the
+  goods. `approveBranchGoodsDispatch` snapshots the Central Stock carrying unit cost (the canonical
+  moving-average reader, `getCentralCarryingUnitCosts`) onto each line
+  (`BranchGoodsDispatchLine.inventoryUnitCost` / `inventoryCostCurrency`) inside the same
+  WAREHOUSE_STOCK-locked transaction as the availability gate; `getBranchStockRowsForBranches`
+  values branch stock at those snapshots through `lib/branchStockValuation.ts` (quantity-weighted
+  over the costed pool, per currency) — never `Product.baseCost` (kept on the row as `baseCost`
+  only for the Branch Goods Settlement default) and never the dispatch `unitPrice` (the branch's
+  receivable — Branch Balance unchanged). Units with no snapshot (every line approved before the
+  column existed, stock received straight at a branch, positive adjustments) are reported as
+  `uncostedQuantity`, never valued at an invented figure; historical rows are never backfilled.
+  Known separate historical inventory-cost issue — not changed: the 27-Sep "africa" Declarer
+  Dispatch snapshot (2,000 instead of 2,100) predates purchase transport in landed cost.
+- **Central Stock availability gate (owner decision, 2026-10-07):** a Branch Goods Dispatch
+  (Central → branch) or Supplier Goods Settlement (Central → supplier) is refused — on create,
+  edit AND approve — unless every product is a catalogue product with 0 < requested ≤ the
+  canonical Central Stock quantity (`checkCentralStockAvailability`, `lib/distribution.ts`,
+  over `centralStockQuantity`). The check runs inside the same transaction as the write, under
+  `LOCK.WAREHOUSE_STOCK` on the Central Branch, so concurrent requests cannot both consume the
+  same units and Central Stock can never go negative through these two workflows. Errors carry
+  the exact figures ("Insufficient central stock. Available: 10 bags. Requested: 15 bags."). The
+  forms show "Available: N" per line (`lib/centralStockLineCheck.ts`) — courtesy only. Declarer
+  Dispatch (Declarer Stock) and Branch Goods Settlement (Branch Stock → Central) are unchanged.
 - Non-declarer purchases value stock at the real purchase unit cost, not `Product.baseCost`,
   unless no purchase-level cost exists.
 

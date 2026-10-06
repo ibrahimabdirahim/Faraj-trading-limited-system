@@ -72,7 +72,8 @@ describe("3. nothing the forms do has changed", () => {
       ">Declarer</label>", "Products &amp; quantity", 'htmlFor="dd-currency">Currency</label>', ">Reference (optional)</label>", ">Notes</label>", "View full driver details", "Add driver", "Add Product",
       "Destination is always Central Stock — pure inventory movement, no supplier/declarer debt or payment is created here.", "Insufficient Declarer Stock.", "exceedingLine(l)", "dispatchSummaryTotals(", "lineTransportFromPerUnit(",
       "Total Amount (goods)", "Grand Total", "<DriverForm onCreated={setDriverId}", "<DriverDetailModal", "max={todayInZone(tz)}", "<DateFieldError error={error} />", "disabled={saving || hasExceedingLine}"]) assert.ok(dispatch.includes(s), s);
-    for (const s of ["<th>Product</th>", ">Qty</th>", ">Price</th>", "Transport / Unit ({sym(tCur)})", "Total Transport ({sym(tCur)})", ">Value FC</th>", ">Value $</th>"]) assert.ok(dispatch.includes(s), s);
+    // 2026-10-07 currency unification: every money column is headed with the selected currency's symbol — no Value FC / Value $ pair.
+    for (const s of ["<th>Product</th>", ">Qty</th>", ">Price ({S})</th>", "Transport / Unit ({S})", "Total Transport ({S})", ">Value ({S})</th>", ">Total ({S})</th>"]) assert.ok(dispatch.includes(s), s);
     assert.match(dispatch, /updateDeclarerDispatch\(|createDeclarerDispatch\(/);
     assert.doesNotMatch(dispatch, /value=\{arrivalDate\}[^>]*max=/, "arrival date stays free");
   });

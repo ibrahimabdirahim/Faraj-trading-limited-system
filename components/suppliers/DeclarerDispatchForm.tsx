@@ -8,11 +8,9 @@ import { fmt, todayInZone, unitMoney, money } from "@/lib/format";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import DriverForm from "@/components/inventory/DriverForm";
 import DriverDetailModal from "@/components/inventory/DriverDetailModal";
-import { convertOneWay } from "@/lib/currencySettlementMath";
 import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
-import { transportInCurrency } from "./TransactionProductLines";
 import { lineTransportFromPerUnit, lineTransportPerUnit } from "@/lib/lineTransport";
-import { dispatchSummaryTotals } from "@/lib/dispatchSummary";
+import { dispatchSummaryTotals, dispatchLineInCurrency } from "@/lib/dispatchSummary";
 import DateFieldError from "@/components/shared/DateFieldError";
 
 type Declarer = { id: string; name: string };
@@ -50,8 +48,9 @@ const perUnitOf = (transportCost: number | undefined, quantity: number) => (tran
 // other). Arrival Date is optional — no workflow gates on it, matching §7 of that spec.
 export default function DeclarerDispatchForm({ declarers, drivers, dispatch, trigger, canRecordTransport = false, currentRate = null, tz }: {
   declarers: Declarer[]; drivers: Driver[]; dispatch?: EditingDispatch; trigger?: React.ReactNode; canRecordTransport?: boolean;
-  // The company's current FC/$ rate (getCurrentExchangeRate) — display only, for the Value FC /
-  // Value $ columns. null = the other-currency column shows "—", never a guessed rate.
+  // The company's current FC/$ rate (getCurrentExchangeRate) — the ONE rate every dispatch value
+  // is expressed in the other currency at (see lib/dispatchSummary.ts). null = a line whose landed
+  // cost is in the other currency shows "—" and the total is withheld, never a guessed rate.
   currentRate?: number | null; tz: string;
 }) {
   const router = useRouter();
@@ -69,9 +68,9 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   // The TRANSACTION currency of this dispatch's monetary section (2026-09-25 "currency selection
   // must control all form numbers"): transport per unit, total transport and the grand total are
   // all in this one currency, and it is what the Transport obligation is saved in. Goods are
-  // valued in each line's own landed-cost currency (server-derived, never converted here) —
-  // when that differs from the selected currency, the line says so explicitly with its own
-  // symbol rather than silently mixing. New dispatch: follows the goods' currency once the
+  // COSTED in each line's own landed-cost currency (server-derived — what is stored and what
+  // Central Stock costing reads) but DISPLAYED and totalled here in the selected currency at the
+  // company rate (dispatchLineInCurrency, 2026-10-07 — never a mixed table). New dispatch: follows the goods' currency once the
   // declarer's stock loads (see txCurrency below) unless the user picks one; editing: the
   // dispatch's own recorded transport currency.
   const [transportDraft, setTransportDraft] = useState<TransportDraft>(transportDraftFrom(dispatch?.transports, "CDF"));
@@ -283,14 +282,12 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   const transportPerUnit = canRecordTransport && started ? parseNum(l.transportPerUnit) : 0;
                   // Line transport = quantity × per unit — the same canonical helper the server saves with.
                   const transport = lineTransportFromPerUnit(qty, transportPerUnit);
-                  const t = transportInCurrency(transport, tCur, cur, rate);
-                  const native = started && t != null ? goods + t : null;
-                  const other = native != null ? convertOneWay(native, cur, rate) : null;
-                  return { opt, qty, started, cur, goods, transportPerUnit, transport, valueCdf: cur === "CDF" ? native : other, valueUsd: cur === "USD" ? native : other };
+                  // Every figure of this line in the SELECTED currency (see dispatchLineInCurrency).
+                  const shown = dispatchLineInCurrency({ landedCost: opt?.landedCost ?? 0, currency: cur, quantity: qty, transport, transportCurrency: tCur }, tCur, rate);
+                  return { opt, qty, started, cur, goods, transportPerUnit, transport, shown };
                 });
                 const startedRows = computed.filter((c) => c.started);
-                const goodsByCurrency = new Map<string, number>();
-                for (const c of startedRows) goodsByCurrency.set(c.cur, (goodsByCurrency.get(c.cur) ?? 0) + c.goods);
+                const sourceCurrencies = [...new Set(startedRows.map((c) => c.cur))];
                 const transportTotal = startedRows.reduce((a, c) => a + c.transport, 0);
                 // Every total in ONE currency through the one rule dispatch values already use for
                 // the other currency (dispatchSummaryTotals: the company rate via convertOneWay) —
@@ -298,9 +295,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                 // so they can never disagree, and transport is added exactly once (per line, in its
                 // own currency, converted only if the target differs).
                 const summaryLines = startedRows.map((c) => ({ currency: c.cur, goods: c.goods, transportCurrency: tCur, transport: c.transport }));
-                const totalCdf = dispatchSummaryTotals(summaryLines, "CDF", rate).grandTotal;
-                const totalUsd = dispatchSummaryTotals(summaryLines, "USD", rate).grandTotal;
                 const summary = dispatchSummaryTotals(summaryLines, tCur, rate);
+                const S = sym(tCur);
                 return (
                   <section className="txf-section">
                     <div className="txf-section-head">
@@ -320,11 +316,11 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                             <th style={{ width: 30 }}>#</th>
                             <th>Product</th>
                             <th className="num" style={{ width: 90 }}>Qty</th>
-                            <th className="num" style={{ width: 110 }}>Price</th>
-                            {canRecordTransport && <th className="num" style={{ width: 120 }}>Transport / Unit ({sym(tCur)})</th>}
-                            {canRecordTransport && <th className="num" style={{ width: 120 }}>Total Transport ({sym(tCur)})</th>}
-                            <th className="num" style={{ width: 110 }}>Value FC</th>
-                            <th className="num" style={{ width: 110 }}>Value $</th>
+                            <th className="num" style={{ width: 110 }}>Price ({S})</th>
+                            {canRecordTransport && <th className="num" style={{ width: 120 }}>Transport / Unit ({S})</th>}
+                            {canRecordTransport && <th className="num" style={{ width: 120 }}>Total Transport ({S})</th>}
+                            <th className="num" style={{ width: 110 }}>Value ({S})</th>
+                            <th className="num" style={{ width: 110 }}>Total ({S})</th>
                             <th style={{ width: 36 }}></th>
                           </tr>
                         </thead>
@@ -349,11 +345,14 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                                   )}
                                 </td>
                                 <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} style={over ? { borderColor: "var(--crit)", color: "var(--crit)" } : undefined} /></td>
-                                <td className="num" title="Declarer Unit Cost = average landed purchase cost (supplier price + declaration fee + purchase transport); once approved, the goods enter Central Stock at this plus this line's own transport per unit — not editable here">{c.opt ? unitMoney(c.opt.landedCost, c.cur) : "—"}</td>
+                                {/* Price / Value / Total in the SELECTED currency. The source landed cost (its own
+                                    currency) is kept as the cell's tooltip — labelled source information, never
+                                    shown beside the active amount. */}
+                                <td className="num" title={c.opt ? `Declarer Unit Cost (source): ${unitMoney(c.opt.landedCost, c.cur)} = average landed purchase cost (supplier price + declaration fee + purchase transport)${c.shown.converted ? ` — shown in ${tCur} at the company rate` : ""}; once approved, the goods enter Central Stock at this plus this line's own transport per unit — not editable here` : undefined}>{c.opt && c.shown.price != null ? unitMoney(c.shown.price, tCur) : "—"}</td>
                                 {canRecordTransport && <td className="num"><div className="cur-input"><span className="pre">{sym(tCur)}</span><input className="num" inputMode="decimal" placeholder="0" value={l.transportPerUnit} onChange={(e) => updateLine(i, { transportPerUnit: e.target.value })} aria-label="Transport per unit" /></div></td>}
                                 {canRecordTransport && <td className="num" title={c.started ? `${fmt(c.qty)} × ${unitMoney(c.transportPerUnit, tCur)}` : undefined}>{c.started && c.transport > 0 ? money(c.transport, tCur) : "—"}</td>}
-                                <td className="num">{c.started && c.valueCdf != null ? fmt(c.valueCdf) : "—"}</td>
-                                <td className="num">{c.started && c.valueUsd != null ? fmt(c.valueUsd, 2) : "—"}</td>
+                                <td className="num" title={c.started && c.shown.converted ? `Goods: ${money(c.goods, c.cur)} (source), shown in ${tCur}` : undefined}>{c.started && c.shown.goods != null ? fmt(c.shown.goods, tCur === "USD" ? 2 : 0) : "—"}</td>
+                                <td className="num" title="Value + total transport, in the selected currency">{c.started && c.shown.total != null ? fmt(c.shown.total, tCur === "USD" ? 2 : 0) : "—"}</td>
                                 <td><button type="button" className="rm-line" onClick={() => setLines((p) => p.filter((_, j) => j !== i))}><Icon name="x" size={15} /></button></td>
                               </tr>
                             );
@@ -364,11 +363,11 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                             <tr className="report-totals-row">
                               <td colSpan={2}>TOTAL</td>
                               <td className="num">{fmt(startedRows.reduce((a, c) => a + c.qty, 0))}</td>
-                              <td className="num" title="Total goods value">{[...goodsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</td>
+                              <td></td>
                               {canRecordTransport && <td></td>}
                               {canRecordTransport && <td className="num">{money(transportTotal, tCur)}</td>}
-                              <td className="num">{totalCdf != null ? fmt(totalCdf) : "—"}</td>
-                              <td className="num">{totalUsd != null ? fmt(totalUsd, 2) : "—"}</td>
+                              <td className="num" title="Total goods value">{summary.goods != null ? money(summary.goods, tCur) : "—"}</td>
+                              <td className="num">{summary.grandTotal != null ? money(summary.grandTotal, tCur) : "—"}</td>
                               <td></td>
                             </tr>
                           </tfoot>
@@ -378,11 +377,11 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                     {startedRows.length > 0 && (
                       <div className="review-block" style={{ marginTop: 10 }}>
                         <div className="review-line"><span className="rl">Currency</span><span className="rv">{tCur}</span></div>
-                        <div className="review-line"><span className="rl">Total Amount (goods)</span><span className="rv num">{summary.goods != null ? money(summary.goods, tCur) : [...goodsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ")}</span></div>
+                        <div className="review-line"><span className="rl">Total Amount (goods)</span><span className="rv num">{summary.goods != null ? money(summary.goods, tCur) : "—"}</span></div>
                         {canRecordTransport && <div className="review-line"><span className="rl">Total Transport</span><span className="rv num">{money(transportTotal, tCur)}</span></div>}
                         <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Grand Total</span><span className="rv num" style={{ fontWeight: 700 }}>{summary.grandTotal != null ? money(summary.grandTotal, tCur) : "—"}</span></div>
                         {summary.converted && summary.rate != null && (
-                          <div className="t-sub" style={{ padding: "6px 0" }}>Goods valued in {[...goodsByCurrency.keys()].filter((c) => c !== tCur).join(", ")} are shown in {tCur} at the company rate of {fmt(summary.rate)} FC per $1 — the same rate Faraj OS applies to every dispatch value; the lines themselves keep their own landed-cost currency.</div>
+                          <div className="t-sub" style={{ padding: "6px 0" }}>Goods valued in {sourceCurrencies.filter((c) => c !== tCur).join(", ")} are shown in {tCur} at the company rate of {fmt(summary.rate)} FC per $1 — the same rate Faraj OS applies to every dispatch value; the lines themselves keep their own landed-cost currency.</div>
                         )}
                         {summary.grandTotal == null && (
                           <div className="t-sub" style={{ padding: "6px 0", color: "var(--crit)" }}>No company exchange rate is set, so goods valued in {summary.unconvertible.join(", ")} can&apos;t be expressed in {tCur} and the total can&apos;t be calculated. Set the rate in Settings, or select {summary.unconvertible[0]} to total in the goods&apos; own currency.</div>

@@ -123,9 +123,11 @@ describe("ONE formula, ONE engine, ONE reader — nothing else derives a Central
   const walk = (dir: string, out: string[] = []) => { for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) { const rel = `${dir}/${e.name}`; if (e.isDirectory()) walk(rel, out); else if (/\.(ts|tsx)$/.test(e.name)) out.push(rel); } return out; };
   const code = (f: string) => read(f).replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
-  test("the formula is written once; the engine and the goods-received lot price both call it", () => {
+  test("the formula is written once; the engine, the goods-received lot price and the Branch Stock carrying average all call it", () => {
     const users = [...walk("lib"), ...walk("app"), ...walk("components"), ...walk("scripts")].filter((f) => /calculateCentralStockPrice\(/.test(code(f))).sort();
-    assert.deepEqual(users, ["lib/centralStockPrice.ts", "lib/distribution.ts", "lib/stockCosting.ts"]);
+    // 2026-10-07: lib/branchStockValuation.ts reuses the same formula (Σ value ÷ Σ quantity) for a branch's costed pool — reuse, not a copy.
+    assert.deepEqual(users, ["lib/branchStockValuation.ts", "lib/centralStockPrice.ts", "lib/distribution.ts", "lib/stockCosting.ts"]);
+    assert.doesNotMatch(code("lib/branchStockValuation.ts"), /\) \/ \(|\/ chosen\.qty|value \/ qty/, "no copy of the division there either");
     assert.doesNotMatch(code("lib/stockCosting.ts"), /\/ total\b|\) \/ \(/, "the engine no longer carries its own copy of the division");
     assert.doesNotMatch(code("lib/distribution.ts"), /sum\.(native|cdf|usd) \/ qty/, "nor does the lot-price calculation");
   });

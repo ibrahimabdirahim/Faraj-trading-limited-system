@@ -602,6 +602,10 @@ tbody tr:hover td{background:var(--surface-2)}
    read-only computed Total (Quantity × Unit Price), calculated live client-side for display;
    the server independently recalculates and stores the authoritative total on submit. */
 .bd-line-row{display:grid;grid-template-columns:1fr 70px 120px 120px 30px;gap:8px;margin-bottom:8px;align-items:center}
+/* Central Stock availability under a dispatch / settlement line's product (2026-10-07):
+   "Available: 25 bags", or the exact shortfall in the error tone. */
+.central-stock-hint{font-size:11px;color:var(--muted);margin-top:3px;line-height:1.3}
+.central-stock-hint.is-short{color:var(--crit);font-weight:600}
 .bd-line-head{margin-bottom:4px;font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.03em}
 .bd-line-rows-scroll{max-height:260px;overflow-y:auto;padding-right:2px}
 .bd-line-total{text-align:right;color:var(--text-2);font-weight:600}

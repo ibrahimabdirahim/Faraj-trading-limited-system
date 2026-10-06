@@ -81,8 +81,10 @@ describe("no double counting, zero handling, and the pure primitives", () => {
   test("source: the form's summary AND its footer totals read dispatchSummaryTotals; the selector still only saves the Transport currency; no line cost is rewritten", () => {
     const form = code("components/suppliers/DeclarerDispatchForm.tsx");
     assert.match(form, /const summaryLines = startedRows\.map\(\(c\) => \(\{ currency: c\.cur, goods: c\.goods, transportCurrency: tCur, transport: c\.transport \}\)\);/);
-    assert.match(form, /const totalCdf = dispatchSummaryTotals\(summaryLines, "CDF", rate\)\.grandTotal;/);
+    // 2026-10-07: one currency per table — the footer reads the SAME summary as the review block (no per-currency pair).
     assert.match(form, /const summary = dispatchSummaryTotals\(summaryLines, tCur, rate\);/);
+    assert.match(form, /<td className="num" title="Total goods value">\{summary\.goods != null \? money\(summary\.goods, tCur\) : "—"\}<\/td>/);
+    assert.match(form, /const shown = dispatchLineInCurrency\(/, "each line's price / value / total are expressed in the selected currency through the same module");
     assert.match(form, /const rate = currentRate && currentRate > 0 \? currentRate : null;/, "the company rate the page passes in — never a live or invented rate");
     assert.match(form, /transport: canRecordTransport \? \{ transporterName: transportDraft\.transporterName\.trim\(\), currency: txCurrency \} : undefined,/, "the selector decides the Transport obligation's currency only");
     assert.match(form, /unitCost: opt\?\.landedCost \?\? 0, currency: opt\?\.currency \?\? "USD"/, "each line still carries its own server-derived landed cost and currency");

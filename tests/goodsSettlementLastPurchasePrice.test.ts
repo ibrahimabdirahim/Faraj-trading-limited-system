@@ -108,7 +108,7 @@ describe("getLatestPurchasePriceByProduct — the one canonical 'real last purch
 });
 
 describe("Branch Goods Settlement's own pricing — additive, never touching the shared baseCost figure", () => {
-  test("3: BranchStockRow keeps unitCost/costCurrency as Product.baseCost, unchanged — Inventory/Dashboard consumers are unaffected", async (t) => {
+  test("3: BranchStockRow carries Product.baseCost as baseCost/baseCostCurrency (the settlement default) — unitCost is now the inventory carrying cost (2026-10-07), 0 with no costed inflow", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const supplier = await makeSupplier("s3");
     const branch = await makeBranch("b3");
@@ -118,7 +118,8 @@ describe("Branch Goods Settlement's own pricing — additive, never touching the
       const rows = (await getBranchStockRowsForBranches([branch.id])).get(branch.id) ?? [];
       const row = rows.find((r) => r.productId === product.id);
       assert.ok(row);
-      assert.equal(row!.unitCost, 1000, "unitCost must stay Product.baseCost — Inventory/Dashboard read this field and must never see it change");
+      assert.equal(row!.baseCost, 1000, "the base cost is still carried, under its own name, for the settlement form's default");
+      assert.equal(row!.unitCost, 0, "no approved dispatch brought a carrying cost here — never the base cost in disguise");
       assert.equal(row!.lastPurchasePrice, 5000, "the new, additive field carries the real purchase price");
     } finally {
       await cleanupProduct(product.id);

@@ -23,12 +23,12 @@ import { getConfiguredTimezone, businessDateOfInstant } from "./timezone";
 import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { calculateLineTotal } from "./calc";
 import { fmt, fmtDateInput, parseBusinessDate, endOfBusinessDate, warehouseDisplayName, branchGoodsSettlementNumber, goodsSettlementNumber } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost } from "./stockCosting";
+import { branchStockValuation } from "./branchStockValuation";
 import { calculateCentralStockPrice } from "./centralStockPrice";
 import { transportInCurrency } from "./lineTransport";
 
@@ -218,13 +218,81 @@ export function centralStockQuantity(centralStockMap: Map<string, number>, produ
   return (centralStockMap.get(product.id) ?? 0) + product.openingQuantity;
 }
 
+// CENTRAL STOCK AVAILABILITY GATE (owner decision, 2026-10-07) for the two workflows that take
+// goods OUT of Central Stock — Branch Goods Dispatch (Central → branch) and Supplier Goods
+// Settlement (Central → supplier). A transaction may be created, edited or approved only when, for
+// every product it lists, 0 < requested ≤ what Central Stock holds right now, so Central Stock can
+// never be driven negative by either. Reads the ONE canonical figure every Central Stock screen
+// shows (getWarehouseStockMaps for the Central Branch + Product.openingQuantity =
+// centralStockQuantity) — never a stored or second quantity. Lines for the same product are
+// summed before the comparison. A line with no catalogue product (free text) has no Central Stock
+// at all and is refused the same way. Nothing is clamped and no sign is hidden: an exceeding
+// request is refused with the exact figures.
+// Concurrency: a check-then-act is only safe inside the SAME advisory-locked transaction the
+// caller writes with — callers pass `client: tx` from LOCK.WAREHOUSE_STOCK on the Central Branch
+// id (see withAdvisoryLock/withAdvisoryLocks in lib/txRetry.ts). Stock is consumed only when the
+// record is APPROVED (getWarehouseStockMaps counts approved dispatches / approved+goodsAccounted
+// settlements only), so the approval is the decisive, serialized check; create/edit run the same
+// check so a request that cannot possibly be approved is refused before anything is written.
+export const CENTRAL_STOCK_UNAVAILABLE = "Insufficient central stock. This product is not currently available in central stock.";
+export type CentralStockCheck = { ok: true; available: Map<string, number> } | { ok: false; error: string };
+export async function checkCentralStockAvailability(
+  lines: { productId?: string | null; productName?: string | null; quantity: number }[],
+  opts: { client?: PrismaOrTx } = {},
+): Promise<CentralStockCheck> {
+  const client = opts.client ?? prisma;
+  const requestedByProduct = new Map<string, number>();
+  for (const l of lines) {
+    const name = (l.productName ?? "").trim();
+    if (!l.productId) return { ok: false, error: `${CENTRAL_STOCK_UNAVAILABLE}${name ? ` (${name})` : ""}` };
+    if (!Number.isFinite(l.quantity) || l.quantity <= 0) return { ok: false, error: `Quantity must be greater than zero${name ? ` for ${name}` : ""}.` };
+    requestedByProduct.set(l.productId, (requestedByProduct.get(l.productId) ?? 0) + l.quantity);
+  }
+  if (requestedByProduct.size === 0) return { ok: true, available: new Map() };
+  const central = await getCentralBranch(client);
+  if (!central) return { ok: false, error: "No Central Stock location is configured yet — ask an administrator to set one up." };
+  const [maps, products] = await Promise.all([
+    getWarehouseStockMaps([central.id], client),
+    client.product.findMany({ where: { id: { in: [...requestedByProduct.keys()] } }, select: { id: true, name: true, unit: true, openingQuantity: true } }),
+  ]);
+  const map = maps.get(central.id) ?? new Map<string, number>();
+  const available = new Map<string, number>();
+  const qty = (n: number) => fmt(n, Number.isInteger(n) ? 0 : 2);
+  for (const [productId, requested] of requestedByProduct) {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return { ok: false, error: `${CENTRAL_STOCK_UNAVAILABLE} (product not found)` };
+    const onHand = centralStockQuantity(map, product);
+    available.set(productId, onHand);
+    // Exactly zero (or less) on hand = not available at all; otherwise the request must fit.
+    // The 1e-9 is IEEE float residue tolerance on decimal quantities only, never a business rounding.
+    if (onHand <= 1e-9) return { ok: false, error: `${CENTRAL_STOCK_UNAVAILABLE} (${product.name})` };
+    if (requested - onHand > 1e-9) return { ok: false, error: `Insufficient central stock. Available: ${qty(onHand)}${product.unit ? ` ${product.unit}` : ""}. Requested: ${qty(requested)}${product.unit ? ` ${product.unit}` : ""}. (${product.name})` };
+  }
+  return { ok: true, available };
+}
+
+// What the dispatch / settlement forms show next to each chosen product ("Available: 25") —
+// the SAME canonical figure the gate above enforces, for every product at once. Display only:
+// the server-side gate is the rule, this is the courtesy.
+export async function getCentralStockAvailability(): Promise<Record<string, number>> {
+  const central = await getCentralBranch();
+  if (!central) return {};
+  const [maps, products] = await Promise.all([
+    getWarehouseStockMaps([central.id]),
+    prisma.product.findMany({ select: { id: true, openingQuantity: true } }),
+  ]);
+  const map = maps.get(central.id) ?? new Map<string, number>();
+  const out: Record<string, number> = {};
+  for (const p of products) out[p.id] = centralStockQuantity(map, p);
+  return out;
+}
+
 // Checks whether editing or voiding a SupplierPurchase would drive any affected product's
 // Central Stock OR Declarer Stock negative (2026-09-11: extended to cover both — a purchase now
 // contributes to exactly one of the two, never both at once, see getWarehouseStockMaps' own
-// comment). Unrelated to Goods Dispatch/Declarer Dispatch, which are deliberately allowed to send
-// more than the source currently holds (2026-09-07 — see approveBranchGoodsDispatch's own
-// comment) — this only guards a PURCHASE edit/void from being the direct cause of stock going
-// negative (a dispatch can still take it negative on its own, same as always).
+// comment). This only guards a PURCHASE edit/void from being the direct cause of stock going
+// negative; Goods Dispatch and Supplier Goods Settlement have their own gate since 2026-10-07
+// (checkCentralStockAvailability above) and Declarer Dispatch its own (checkDeclarerDispatchStock).
 //
 // A purchase line only ever contributes to ONE regime at a time: Central Stock when it has no
 // linked GoodsReceipt AND no Declarer; Declarer Stock (under that one specific declarer) when it
@@ -566,6 +634,24 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
 }
 
 
+// THE Central Stock carrying unit cost of each product RIGHT NOW — read from the one canonical
+// Central Stock reader above (the moving weighted average, or Central's own base-cost rule for a
+// product with no costed history), in Central's valuation currency (the product's catalog currency).
+// What approveBranchGoodsDispatch snapshots onto each dispatch line (BranchGoodsDispatchLine.
+// inventoryUnitCost) at the moment the units leave Central — see that line's schema comment. Called
+// inside the dispatch approval's WAREHOUSE_STOCK-locked transaction, so no concurrent approval can
+// change Central between this read and the status flip (Central Stock itself is read from committed
+// rows; the dispatch being approved is still "submitted" and therefore not yet an outflow).
+export async function getCentralCarryingUnitCosts(productIds: string[]): Promise<Map<string, { unitCost: number; currency: string }>> {
+  const out = new Map<string, { unitCost: number; currency: string }>();
+  const central = await getCentralBranch();
+  if (!central || productIds.length === 0) return out;
+  const rows = (await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? [];
+  const wanted = new Set(productIds);
+  for (const r of rows) if (wanted.has(r.productId)) out.set(r.productId, { unitCost: r.unitCost, currency: r.costCurrency });
+  return out;
+}
+
 export type LatestPurchasePrice = { unitCost: number; currency: string };
 
 // The ONE canonical "what did we actually last pay for this product" lookup (2026-09-20) — every
@@ -626,10 +712,23 @@ export async function getDispatchProductOptions() {
   });
 }
 
+// BRANCH STOCK VALUE (2026-10-07): unitCost/costCurrency/stockValue are the INVENTORY CARRYING COST
+// of the branch's stock — the Central Stock carrying cost the goods left Central with, snapshotted on
+// each approved Branch Goods Dispatch line (BranchGoodsDispatchLine.inventoryUnitCost) and averaged
+// per product by lib/branchStockValuation.ts — so what leaves Central is what arrives here. NOT
+// Product.baseCost any more (that is `baseCost`/`baseCostCurrency` below, kept only for the Branch
+// Goods Settlement form's unit-value default, exactly as that form has always read it).
+// costedQuantity/uncostedQuantity: how many of `quantity` carry a captured cost and how many never
+// had one (dispatches approved before the snapshot existed, stock received straight at the branch,
+// positive adjustments) — those are reported, never valued at an invented figure, so stockValue
+// covers costedQuantity only. stockValueCdf/stockValueUsd: the same value in each currency, the
+// other one via the current company rate (the pre-existing display convention), 0 when none.
 export type BranchStockRow = {
   productId: string; productName: string; unit: string; quantity: number;
   unitCost: number; costCurrency: string; stockValue: number;
   stockValueCdf: number; stockValueUsd: number;
+  costedQuantity: number; uncostedQuantity: number;
+  baseCost: number; baseCostCurrency: string;
   sellingPrice: number | null; priceCurrency: string | null;
   lastPurchasePrice?: number; lastPurchaseCurrency?: string;
 };
@@ -685,7 +784,7 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
     // been calculated: zero on this new bucket, no retroactive change to real historical figures.
     client.branchGoodsDispatchLine.findMany({
       where: { productId: { not: null }, dispatch: { branchId: { in: branchIds }, status: "approved", warehouseId: { not: null } } },
-      select: { productId: true, quantity: true, dispatch: { select: { branchId: true } } },
+      select: { productId: true, quantity: true, inventoryUnitCost: true, inventoryCostCurrency: true, dispatch: { select: { branchId: true } } },
     }),
     // Branch Goods Settlement's own stock-out effect (2026-09-13) — a RETURN of goods back to
     // Central Stock, the exact mirror-image of dispatchesIn above. `type: "settlement"` rows are
@@ -713,11 +812,22 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
     map.set(productId, (map.get(productId) ?? 0) + qty);
     qtyByBranch.set(branchId, map);
   };
-  for (const r of approvedReceipts) add(r.branchId, r.productId, r._sum.quantity);
-  for (const r of directReceipts) add(r.branchId, r.productId, r._sum.quantity);
-  for (const a of adjustments) add(a.branchId, a.productId, a._sum.quantity);
-  for (const r of dispatchesIn) add(r.dispatch.branchId, r.productId, r.quantity);
-  for (const r of settlementsOut) add(r.branchId, r.productId, r._sum.quantity);
+  // The valuation inputs per branch/product (see lib/branchStockValuation.ts): every approved dispatch
+  // line with its snapshot (or NULL — uncosted), the units that arrived with no cost at all, and the
+  // units that left. Quantity itself is still the plain sum above — valuation never changes a quantity.
+  const valuationByBranch = new Map<string, Map<string, { inflows: { quantity: number; unitCost: number | null; currency: string | null }[]; uncostedIn: number; out: number }>>();
+  const val = (branchId: string, productId: string | null) => {
+    const map = valuationByBranch.get(branchId) ?? new Map();
+    const v = map.get(productId!) ?? { inflows: [], uncostedIn: 0, out: 0 };
+    map.set(productId!, v); valuationByBranch.set(branchId, map);
+    return v as { inflows: { quantity: number; unitCost: number | null; currency: string | null }[]; uncostedIn: number; out: number };
+  };
+  const addUncostedIn = (branchId: string, productId: string | null, qty: number | null | undefined) => { if (productId && qty) { if (qty > 0) val(branchId, productId).uncostedIn += qty; else val(branchId, productId).out += -qty; } };
+  for (const r of approvedReceipts) { add(r.branchId, r.productId, r._sum.quantity); addUncostedIn(r.branchId, r.productId, r._sum.quantity); }
+  for (const r of directReceipts) { add(r.branchId, r.productId, r._sum.quantity); addUncostedIn(r.branchId, r.productId, r._sum.quantity); }
+  for (const a of adjustments) { add(a.branchId, a.productId, a._sum.quantity); addUncostedIn(a.branchId, a.productId, a._sum.quantity); }
+  for (const r of dispatchesIn) { add(r.dispatch.branchId, r.productId, r.quantity); if (r.productId && r.quantity > 0) val(r.dispatch.branchId, r.productId).inflows.push({ quantity: r.quantity, unitCost: r.inventoryUnitCost, currency: r.inventoryCostCurrency }); }
+  for (const r of settlementsOut) { add(r.branchId, r.productId, r._sum.quantity); addUncostedIn(r.branchId, r.productId, r._sum.quantity); }
 
   const priceByBranch = new Map<string, Map<string, { sellingPrice: number; currency: string }>>();
   for (const p of prices) {
@@ -729,23 +839,24 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
   for (const branchId of branchIds) {
     const qtyByProduct = qtyByBranch.get(branchId) ?? new Map();
     const priceByProduct = priceByBranch.get(branchId) ?? new Map();
+    const valuationByProduct = valuationByBranch.get(branchId) ?? new Map();
     result.set(branchId, products.map((p) => {
       const quantity = qtyByProduct.get(p.id) ?? 0;
       const price = priceByProduct.get(p.id);
-      const nativeValue = calculateLineTotal(quantity, p.baseCost);
-      // Live-rate conversion only (2026-09-20 "all stocks must show prices in both currencies") —
-      // unlike Central/Declarer Stock's own purchase-sourced buckets, Branch Stock's unitCost is
-      // ALWAYS Product.baseCost, a live current-catalog figure with no historical purchase-time
-      // snapshot to preserve (see this type's own comment) — so converting via today's company
-      // rate is the correct, non-fabricated choice here, exactly the same "no historical basis"
-      // formula getWarehouseStockRowsForWarehouses already applies to its own baseCost-only rows.
-      // 0 when no rate is configured yet, never fabricated.
-      const stockValueCdf = p.currency === "CDF" ? nativeValue : (convertOneWay(nativeValue, "USD", rate) ?? 0);
-      const stockValueUsd = p.currency === "USD" ? nativeValue : (convertOneWay(nativeValue, "CDF", rate) ?? 0);
+      // The carrying value the goods brought from Central (lib/branchStockValuation.ts) — never
+      // Product.baseCost. The other currency via the current company rate (the pre-existing display
+      // convention for a figure with no rate of its own), 0 when none is configured, never fabricated.
+      const v = valuationByProduct.get(p.id);
+      const valuation = branchStockValuation(v?.inflows ?? [], v?.uncostedIn ?? 0, v?.out ?? 0, p.currency);
+      const nativeValue = valuation.value;
+      const stockValueCdf = valuation.currency === "CDF" ? nativeValue : (convertOneWay(nativeValue, "USD", rate) ?? 0);
+      const stockValueUsd = valuation.currency === "USD" ? nativeValue : (convertOneWay(nativeValue, "CDF", rate) ?? 0);
       return {
         productId: p.id, productName: p.name, unit: p.unit, quantity,
-        unitCost: p.baseCost, costCurrency: p.currency, stockValue: nativeValue,
+        unitCost: valuation.unitCost, costCurrency: valuation.currency, stockValue: nativeValue,
         stockValueCdf, stockValueUsd,
+        costedQuantity: valuation.costedQuantity, uncostedQuantity: valuation.uncostedQuantity,
+        baseCost: p.baseCost, baseCostCurrency: p.currency,
         sellingPrice: price?.sellingPrice ?? null, priceCurrency: price?.currency ?? null,
         lastPurchasePrice: latestPurchasePriceByProduct.get(p.id)?.unitCost,
         lastPurchaseCurrency: latestPurchasePriceByProduct.get(p.id)?.currency,
@@ -783,8 +894,11 @@ export type BranchStockOption = {
 // baseCost" convention — every other unitCost/currency consumer of this type is untouched.
 export async function getBranchStockOptions(branchId: string): Promise<BranchStockOption[]> {
   const rows = await getBranchStockRows(branchId);
+  // unitCost/currency here are the catalogue base cost — the Branch Goods Settlement form's default
+  // unit value, exactly as it has always been (2026-10-07: the row's own unitCost became the inventory
+  // carrying cost; this option deliberately keeps reading the base cost so settlement pricing is unchanged).
   return rows.map((r) => ({
-    productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.unitCost, currency: r.costCurrency,
+    productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.baseCost, currency: r.baseCostCurrency,
     lastPurchasePrice: r.lastPurchasePrice, lastPurchaseCurrency: r.lastPurchaseCurrency,
   }));
 }

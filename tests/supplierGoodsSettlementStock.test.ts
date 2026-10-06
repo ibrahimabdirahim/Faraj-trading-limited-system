@@ -295,14 +295,15 @@ describe("source: create/update/approve/unapprove and the shared stock reader", 
   });
   test("create/update persist goodsAccounted with the server-computed amounts; create's duplicate guard is line-aware; one transaction under the dedup lock", () => {
     for (const f of [create, update]) { assert.match(f, /goodsAccounted: v\.accounted/); assert.match(f, /amountCdf: v\.amountCdf, amountUsd: v\.amountUsd/); assert.doesNotMatch(f, /input\.amountCdf/); }
-    assert.match(create, /withAdvisoryLock\(LOCK\.CREATE_DEDUP, input\.supplierId/);
+    // 2026-10-07: the dedup lock is now taken together with the Central Branch's stock lock (Central Stock availability gate).
+    assert.match(create, /\[LOCK\.CREATE_DEDUP, input\.supplierId\]/); assert.match(create, /withAdvisoryLocks\(locks, async \(tx\) =>/);
     assert.match(create, /settlementLinesSignature\(v\.lines\)/); assert.match(create, /DUPLICATE_SUBMIT_ERROR/);
     assert.match(update, /where: \{ id: input\.id, version: input\.version, status: \{ in: \["draft", "rejected"\] \} \}/, "approved settlements are still not editable");
     assert.match(update, /STALE_VERSION_ERROR/);
   });
   test("approval: one locked transaction with a status compare-and-swap, validating the STORED lines; audit records the stock movement; nothing else writes stock", () => {
     const a = strip(approve);
-    assert.match(a, /withAdvisoryLock\(LOCK\.SUPPLIER_BALANCE, existing\.supplierId/);
+    assert.match(a, /\[LOCK\.SUPPLIER_BALANCE, existing\.supplierId\]/); assert.match(a, /withAdvisoryLocks\(locks, async \(tx\) =>/);
     assert.match(a, /current\.status !== "submitted"/); assert.match(a, /updateMany\(\{ where: \{ id, status: "submitted" \}/);
     assert.match(a, /goodsReturnedValue\(current\.lines/); assert.match(a, /some\(\(l\) => !l\.productId\)/);
     assert.match(a, /Central Stock: /);

@@ -1363,6 +1363,20 @@ model BranchGoodsDispatchLine {
   quantity    Float
   unitPrice   Float               @default(0)
   lineTotal   Float
+  // INVENTORY CARRYING COST (2026-10-07 "Branch Stock valuation"): the Central Stock carrying unit
+  // cost of this product — the moving weighted-average price getWarehouseStockRowsForWarehouses
+  // (lib/distribution.ts) shows — captured by approveBranchGoodsDispatch at the moment the dispatch
+  // is APPROVED (the moment the units actually leave Central Stock), in Central Stock's own
+  // valuation currency (inventoryCostCurrency = the product's catalog currency). Branch Stock values
+  // the units this line brought in at quantity × inventoryUnitCost (getBranchStockRowsForBranches),
+  // so the value that leaves Central is exactly the value that arrives at the branch. A SEPARATE
+  // concept from unitPrice/lineTotal (the transfer value the branch owes — Branch Balance, unchanged)
+  // and from Product.baseCost (a catalog reference, never read for this). NULL on every line approved
+  // before this column existed: a historical cost that was never captured is reported as unavailable
+  // by the Branch Stock reader, never invented and never silently replaced by the base cost. Never
+  // rewritten afterwards — a later change in Central's average does not touch an earlier snapshot.
+  inventoryUnitCost     Float?
+  inventoryCostCurrency String?
 
   @@index([dispatchId])
   @@index([productId])

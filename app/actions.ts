@@ -23,7 +23,7 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
+import { getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -3332,9 +3332,9 @@ function settlementLineData(l: SupplierGoodsSettlementLineInput) {
   return { productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitValue: l.value, lineTotal: calculateLineTotal(l.quantity, l.value) };
 }
 
-// Shape/field validation plus the server-side value computation. No balance/stock sufficiency check
-// (a settlement is allowed regardless of the supplier's balance, and Central Stock stock-outs are
-// never blocked by on-hand — see the section comment above). The goods' value, the settlement's
+// Shape/field validation plus the server-side value computation. No balance sufficiency check (a
+// settlement is allowed regardless of the supplier's balance); the Central Stock sufficiency check
+// runs inside each write's stock-locked transaction (checkCentralStockAvailability, 2026-10-07). The goods' value, the settlement's
 // effect and each line's product name are all derived HERE from the Products table and the
 // submitted quantities/values — never a client-supplied total.
 async function validateGoodsSettlementInput(input: SupplierGoodsSettlementInput) {
@@ -3386,6 +3386,16 @@ function describeSettlementLines(lines: unknown[]): string {
 // Powers the form's live "Current Outstanding Balance" display — fetched the moment a supplier
 // is selected/changed, from the exact same canonical balance function every other Supplier
 // screen reads (getSupplierBalanceOnly), never a separate calculation.
+// The "Available: N" figure the Goods Dispatch and Goods Settlement forms show beside each chosen
+// product — the canonical Central Stock quantity for every product (getCentralStockAvailability).
+// Courtesy only: the server-side gate in each write is the rule.
+export async function getCentralStockAvailabilityAction(): Promise<Record<string, number>> {
+  const user = await getCurrentUser();
+  if (!user) redirect("/os");
+  if (!(await hasPermission(user.id, "branches", "view")) && !(await hasPermission(user.id, "suppliers", "view")) && !(await hasPermission(user.id, "daily-reports", "create"))) throw new Error("You do not have permission to do this.");
+  return getCentralStockAvailability();
+}
+
 export async function getSupplierBalanceForSettlement(supplierId: string) {
   await requirePermission("suppliers", "view");
   // currentRate is a convenience default for this form's own Exchange Rate field (editable,
@@ -3416,9 +3426,20 @@ export async function createSupplierGoodsSettlement(input: SupplierGoodsSettleme
   if (futureDateError) return { ok: false, error: futureDateError };
   const v = await validateGoodsSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
+  // CENTRAL STOCK GATE (2026-10-07): goods taken by the supplier leave Central Stock, so the
+  // lines must fit what Central Stock holds — checked inside the same transaction that writes
+  // them, under the Central Branch's stock lock (lock order: CREATE_DEDUP, then WAREHOUSE_STOCK).
+  // A settlement with no goods lines (an amount-only settlement) touches no stock and takes no lock.
+  const central = v.accounted ? await getCentralBranch() : null;
+  if (v.accounted && !central) return { ok: false, error: "No Central Stock location is configured yet — ask an administrator to set one up." };
+  const locks: [number, string][] = [[LOCK.CREATE_DEDUP, input.supplierId], ...(central ? [[LOCK.WAREHOUSE_STOCK, central.id] as [number, string]] : [])];
   let s;
   try {
-    s = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.supplierId, async (tx) => {
+    s = await withAdvisoryLocks(locks, async (tx) => {
+      if (v.accounted) {
+        const stock = await checkCentralStockAvailability(v.lines, { client: tx });
+        if (!stock.ok) throw new RejectedError(stock.error);
+      }
       // Two submissions are the same submission only when the header AND the goods match.
       const candidates = await tx.supplierGoodsSettlement.findMany({
         where: { supplierId: input.supplierId, date: v.date, amountCdf: v.amountCdf, amountUsd: v.amountUsd, createdAt: { gte: recentSubmitWindow() } },
@@ -3456,9 +3477,15 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
   const v = await validateGoodsSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
 
-  let s;
-  try {
-    s = await prisma.$transaction(async (tx) => {
+  // CENTRAL STOCK GATE (2026-10-07) — same as createSupplierGoodsSettlement: the edited lines must
+  // fit Central Stock, checked inside the same stock-locked transaction that rewrites them.
+  const central = v.accounted ? await getCentralBranch() : null;
+  if (v.accounted && !central) return { ok: false, error: "No Central Stock location is configured yet — ask an administrator to set one up." };
+  const runUpdate = async (tx: PrismaOrTx) => {
+      if (v.accounted) {
+        const stock = await checkCentralStockAvailability(v.lines, { client: tx });
+        if (!stock.ok) throw new RejectedError(stock.error);
+      }
       // The version check must be the WHERE clause of the actual write, not a separate read
       // beforehand — otherwise two concurrent saves can both pass a prior check before either
       // commits (see STALE_VERSION_ERROR's comment for the bug this closes).
@@ -3477,7 +3504,10 @@ export async function updateSupplierGoodsSettlement(input: SupplierGoodsSettleme
       await tx.supplierGoodsSettlementLine.deleteMany({ where: { settlementId: input.id } });
       if (v.lines.length > 0) await tx.supplierGoodsSettlementLine.createMany({ data: v.lines.map((l) => ({ settlementId: input.id, ...settlementLineData(l) })) });
       return tx.supplierGoodsSettlement.findUniqueOrThrow({ where: { id: input.id } });
-    });
+  };
+  let s;
+  try {
+    s = central ? await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, central.id, runUpdate) : await prisma.$transaction(runUpdate);
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
@@ -3508,10 +3538,13 @@ export async function submitSupplierGoodsSettlement(id: string) {
 // approval loses the compare-and-swap and changes nothing. A settlement is always allowed
 // regardless of the supplier's current balance — settling more than what's owed (or settling while
 // already in credit) is a valid overpayment, never blocked, clamped, or silently adjusted (same
-// rule as Supplier/Branch Payments) — and, like Goods Dispatch, a Central Stock stock-out is never
-// blocked by the current on-hand figure. What IS validated, inside the transaction, is that the
-// stored settlement still matches its lines: every line a registered product and the stored goods
-// value equal to Σ quantity × unit value.
+// rule as Supplier/Branch Payments). Since 2026-10-07 (owner decision) the Central Stock stock-out
+// IS gated: approval is where supplierSettlementOut starts counting, so the lines are checked
+// against Central Stock inside the same transaction, under the Central Branch's stock lock as well
+// as the supplier's (fixed order SUPPLIER_BALANCE then WAREHOUSE_STOCK) — two approvals racing
+// for the same units serialize and the second is refused (checkCentralStockAvailability). Also
+// validated inside the transaction: the stored settlement still matches its lines — every line a
+// registered product and the stored goods value equal to Σ quantity × unit value.
 export async function approveSupplierGoodsSettlement(id: string) {
   const user = await requirePermission("suppliers", "approve");
   const existing = await prisma.supplierGoodsSettlement.findUnique({ where: { id }, include: { supplier: true, lines: true } });
@@ -3521,8 +3554,11 @@ export async function approveSupplierGoodsSettlement(id: string) {
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   let stockBefore = new Map<string, number>();
+  const central = existing.goodsAccounted ? await getCentralBranch() : null;
+  if (existing.goodsAccounted && !central) return { ok: false, error: "No Central Branch is configured, so the settled goods can't be deducted from Central Stock." };
+  const locks: [number, string][] = [[LOCK.SUPPLIER_BALANCE, existing.supplierId], ...(central ? [[LOCK.WAREHOUSE_STOCK, central.id] as [number, string]] : [])];
   try {
-    await withAdvisoryLock(LOCK.SUPPLIER_BALANCE, existing.supplierId, async (tx) => {
+    await withAdvisoryLocks(locks, async (tx) => {
       const current = await tx.supplierGoodsSettlement.findUnique({ where: { id }, include: { lines: true } });
       if (!current) throw new RejectedError("Settlement not found.");
       if (current.status !== "submitted") throw new RejectedError("Only submitted settlements can be approved.");
@@ -3533,6 +3569,9 @@ export async function approveSupplierGoodsSettlement(id: string) {
         const linesValue = goodsReturnedValue(current.lines.map((l) => ({ quantity: l.quantity, unitCost: l.unitValue })));
         if (linesValue - current.totalValue > 1e-6 || current.totalValue - linesValue > 1e-6) throw new RejectedError("This settlement's goods value doesn't match its lines — edit and save it again before approving.");
         if (!(await getCentralBranch(tx))) throw new RejectedError("No Central Branch is configured, so the settled goods can't be deducted from Central Stock.");
+        // CENTRAL STOCK GATE — the decisive, serialized check (see this function's comment).
+        const stock = await checkCentralStockAvailability(current.lines, { client: tx });
+        if (!stock.ok) throw new RejectedError(stock.error);
         stockBefore = await centralOnHandByProductName(tx, current.lines.map((l) => l.productId!));
       }
 
@@ -7012,7 +7051,13 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
   if (branchError) return branchError;
   let d;
   try {
-    d = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+    // CENTRAL STOCK GATE (2026-10-07): the dedup lock as before, plus the Central Branch's stock
+    // lock, so the availability check and the write happen in one serialized transaction — see
+    // checkCentralStockAvailability (lib/distribution.ts). Lock order: CREATE_DEDUP, then
+    // WAREHOUSE_STOCK — the same order every other caller that takes both uses.
+    d = await withAdvisoryLocks([[LOCK.CREATE_DEDUP, input.branchId], [LOCK.WAREHOUSE_STOCK, v.warehouse.id]], async (tx) => {
+      const stock = await checkCentralStockAvailability(v.lines, { client: tx });
+      if (!stock.ok) throw new RejectedError(stock.error);
       const dup = await tx.branchGoodsDispatch.findFirst({
         where: { branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -7064,7 +7109,11 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
 
   let d;
   try {
-    d = await prisma.$transaction(async (tx) => {
+    // CENTRAL STOCK GATE (2026-10-07) — the edited lines must fit Central Stock, checked inside
+    // the same stock-locked transaction that rewrites them (see checkCentralStockAvailability).
+    d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, v.warehouse.id, async (tx) => {
+      const stock = await checkCentralStockAvailability(v.lines, { client: tx });
+      if (!stock.ok) throw new RejectedError(stock.error);
       const claim = await tx.branchGoodsDispatch.updateMany({
         where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
         data: {
@@ -7111,10 +7160,10 @@ export async function submitBranchGoodsDispatch(id: string) {
   return { ok: true };
 }
 
-// The real balance commitment point — a submitted dispatch has no effect on the branch's
-// outstanding balance until this runs. Purely financial: never checks or touches inventory/stock
-// — only the status compare-and-swap needs to succeed (no balance sufficiency check either,
-// since a dispatch only ever INCREASES what a branch owes, unlike a payment).
+// The real commitment point — a submitted dispatch has no effect on the branch's outstanding
+// balance, and its stock-out rows do not count toward Central Stock, until this runs. No balance
+// sufficiency check (a dispatch only ever INCREASES what a branch owes, unlike a payment), but
+// since 2026-10-07 a CENTRAL STOCK sufficiency check: see below.
 export async function approveBranchGoodsDispatch(id: string) {
   const user = await requirePermission("branches", "approve");
   const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true, lines: true } });
@@ -7124,19 +7173,39 @@ export async function approveBranchGoodsDispatch(id: string) {
 
   let balanceBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
-    // 2026-09-07: Central Stock availability is deliberately NEVER checked here — Goods Dispatch
-    // is allowed to send more than Central Stock currently holds, same as any other stock-out
-    // event in this app, and Central Stock is allowed to go negative as a result (see
-    // getWarehouseStockMaps in lib/distribution.ts, which nets it straight from StockMovement with
-    // no floor). This dispatch's own stock-out StockMovement rows already exist (created at
-    // dispatch-creation time — see branchDispatchStockMovementData) and only start counting toward
-    // Central/Branch Stock once this approval flips status to "approved"; approving never re-reads
-    // or re-writes stock itself, so only the branch's financial Outstanding Balance needs guarding
-    // here — same single-lock pattern as approveBranchPayment/unapproveBranchGoodsDispatch.
-    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
-      const current = await tx.branchGoodsDispatch.findUnique({ where: { id } });
+    // CENTRAL STOCK GATE (2026-10-07, owner decision — replaces the 2026-09-07 "never blocked"
+    // rule): this dispatch's stock-out rows (created at dispatch-creation time, see
+    // branchDispatchStockMovementData) start counting toward Central Stock the moment status flips
+    // to "approved", so THIS is where Central Stock is actually consumed and where the check must
+    // be decisive. Both the branch's financial Outstanding Balance and the Central Branch's stock
+    // are guarded in ONE transaction (withAdvisoryLocks, fixed order BRANCH_GOODS_BALANCE then
+    // WAREHOUSE_STOCK): two approvals racing for the same units serialize on the stock lock, the
+    // second re-reads Central Stock with the first already approved and is refused — Central
+    // Stock can never go negative through a dispatch (checkCentralStockAvailability, lib/distribution.ts).
+    const central = await getCentralBranch();
+    if (!central) return { ok: false, error: "No Central Stock location is configured yet — ask an administrator to set one up." };
+    await withAdvisoryLocks([[LOCK.BRANCH_GOODS_BALANCE, existing.branchId], [LOCK.WAREHOUSE_STOCK, central.id]], async (tx) => {
+      const current = await tx.branchGoodsDispatch.findUnique({ where: { id }, include: { lines: true } });
       if (!current) throw new RejectedError("Dispatch not found.");
       if (current.status !== "submitted") throw new RejectedError("Only submitted dispatches can be approved.");
+      const stock = await checkCentralStockAvailability(current.lines, { client: tx });
+      if (!stock.ok) throw new RejectedError(stock.error);
+      // INVENTORY CARRYING COST SNAPSHOT (2026-10-07 "Branch Stock valuation"): the Central Stock
+      // carrying unit cost of each product at THIS moment — read through the one canonical Central
+      // Stock reader (getCentralCarryingUnitCosts), under the same stock lock as the availability
+      // check above — is written onto the dispatch's lines, so Branch Stock values these units at
+      // exactly what leaves Central (getBranchStockRowsForBranches). Separate from unitPrice/lineTotal
+      // (the transfer value the branch owes — Branch Balance below is untouched) and from
+      // Product.baseCost. Never derived from anything the client sent. Note: Central's moving average
+      // walks in BUSINESS-DATE order while this snapshot is Central's price at the moment of approval —
+      // the two agree exactly whenever the dispatch is dated on/after Central's latest costed inflow
+      // (the normal case: approve what was dispatched after the goods were bought).
+      const carrying = await getCentralCarryingUnitCosts(current.lines.flatMap((l) => (l.productId ? [l.productId] : [])));
+      for (const l of current.lines) {
+        const c = l.productId ? carrying.get(l.productId) : undefined;
+        if (!c) throw new RejectedError("Central Stock carrying cost could not be determined for every product — nothing was approved.");
+        await tx.branchGoodsDispatchLine.update({ where: { id: l.id }, data: { inventoryUnitCost: c.unitCost, inventoryCostCurrency: c.currency } });
+      }
       balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
       const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
       if (claim.count === 0) throw new RejectedError("This dispatch was already processed by someone else.");

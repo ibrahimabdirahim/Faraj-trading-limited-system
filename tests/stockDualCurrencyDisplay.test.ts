@@ -72,13 +72,10 @@ describe("1 & 3: Branch Stock — new stockValueCdf/stockValueUsd fields, live-r
       const rows = (await getBranchStockRowsForBranches([branch.id])).get(branch.id) ?? [];
       const row = rows.find((r) => r.productId === product.id);
       assert.ok(row);
-      // Native: 10 * 1000 = 10,000 CDF. unitCost/stockValue must stay exactly this — Inventory/
-      // Dashboard consumers read these and must see zero change.
-      assert.equal(row!.unitCost, 1000);
-      assert.equal(row!.stockValue, 10_000);
-      assert.equal(row!.costCurrency, "CDF");
-      assert.equal(row!.stockValueCdf, 10_000, "native-currency side must equal the native value exactly");
-      assert.equal(row!.stockValueUsd, 10_000 / 2500, "USD side must be a real conversion via the current rate, never fabricated");
+      // 2026-10-07 Branch Stock valuation: stock that arrived straight at the branch (a StockReceipt) carries
+      // no Central carrying cost, so it is UNCOSTED — reported as such, never valued at the 1,000 base cost.
+      assert.deepEqual([row!.unitCost, row!.stockValue, row!.costCurrency, row!.costedQuantity, row!.uncostedQuantity, row!.baseCost], [0, 0, "CDF", 0, 10, 1000]);
+      assert.equal(row!.stockValueCdf, 0); assert.equal(row!.stockValueUsd, 0, "nothing to convert — and the conversion path is the same convertOneWay/current-rate pair (see the source check below)");
     } finally {
       await prisma.stockReceipt.deleteMany({ where: { branchId: branch.id } });
       await prisma.exchangeRate.delete({ where: { id: rateRow.id } });
@@ -106,8 +103,8 @@ describe("2: Central Stock — already-computed historically-correct dual curren
 describe("7: no exchange rate -> 0, never fabricated (source inspection — avoids mutating shared global ExchangeRate state)", () => {
   test("Branch Stock's own live-rate conversion falls back to 0 via '?? 0', the same convention getWarehouseStockRowsForWarehouses' own baseCost-only branch already uses", () => {
     const src = fs.readFileSync(path.join(__dirname, "../lib/distribution.ts"), "utf8");
-    assert.match(src, /const stockValueCdf = p\.currency === "CDF" \? nativeValue : \(convertOneWay\(nativeValue, "USD", rate\) \?\? 0\);/);
-    assert.match(src, /const stockValueUsd = p\.currency === "USD" \? nativeValue : \(convertOneWay\(nativeValue, "CDF", rate\) \?\? 0\);/);
+    assert.match(src, /const stockValueCdf = valuation\.currency === "CDF" \? nativeValue : \(convertOneWay\(nativeValue, "USD", rate\) \?\? 0\);/);
+    assert.match(src, /const stockValueUsd = valuation\.currency === "USD" \? nativeValue : \(convertOneWay\(nativeValue, "CDF", rate\) \?\? 0\);/);
   });
 });
 

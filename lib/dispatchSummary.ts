@@ -56,3 +56,27 @@ export function dispatchSummaryTotals(lines: DispatchSummaryLine[], currency: Cu
     converted, unconvertible: [...unconvertible], rate: r,
   };
 }
+
+// ONE line of the Declarer Dispatch form, every monetary figure expressed in the SELECTED
+// transaction currency (owner rule, 2026-10-07: the selected currency is the single source of
+// truth for what the form shows and totals — a line's own landed-cost currency is source
+// information only and never leaks into the display). Price and goods value come from the line's
+// landed cost at the same company rate dispatchSummaryTotals uses; transport is entered in the
+// selected currency already (`transportCurrency`), converted only if it ever differs. null = the
+// conversion is impossible (no valid rate) — the cell shows "—" and the summary withholds the
+// total with a reason, never a bare foreign amount under the wrong symbol.
+export type DispatchLineInCurrency = { price: number | null; goods: number | null; transport: number | null; total: number | null; converted: boolean };
+export function dispatchLineInCurrency(
+  line: { landedCost: number; currency: Currency; quantity: number; transport: number; transportCurrency: Currency },
+  currency: Currency, rate: number | null,
+): DispatchLineInCurrency {
+  const r = validRate(rate);
+  const price = amountInCurrency(line.landedCost, line.currency, currency, r);
+  const goods = amountInCurrency(line.quantity * line.landedCost, line.currency, currency, r);
+  const transport = amountInCurrency(line.transport, line.transportCurrency, currency, r);
+  return {
+    price, goods, transport,
+    total: goods != null && transport != null ? goods + transport : null,
+    converted: (line.landedCost !== 0 && line.currency !== currency) || (line.transport !== 0 && line.transportCurrency !== currency),
+  };
+}

@@ -161,8 +161,8 @@ describe("T3 / T4 — Declarer Dispatch transport = quantity × per-unit, derive
     assert.match(form, /const transport = lineTransportFromPerUnit\(qty, transportPerUnit\);/, "the preview uses the SAME helper the server saves with");
     assert.match(form, /transportPerUnit: canRecordTransport \? parseNum\(l\.transportPerUnit\) : undefined/);
     assert.doesNotMatch(form, /transportCost: canRecordTransport/, "no client-computed total in the payload");
-    assert.match(form, /Transport \/ Unit \(\{sym\(tCur\)\}\)/);
-    assert.match(form, /Total Transport \(\{sym\(tCur\)\}\)/);
+    assert.match(form, /Transport \/ Unit \(\{S\}\)/);
+    assert.match(form, /Total Transport \(\{S\}\)/);
     assert.doesNotMatch(form, /Math\.abs\(/);
   });
 });
@@ -176,8 +176,8 @@ describe("T5 — currency consistency", () => {
     // the company rate through convertOneWay, the SAME rule the Value FC / Value $ columns and Central
     // Stock's cross-currency dispatch cost already use; the footer totals read the same helper.
     assert.match(form, /const summary = dispatchSummaryTotals\(summaryLines, tCur, rate\);/);
-    assert.match(form, /const totalCdf = dispatchSummaryTotals\(summaryLines, "CDF", rate\)\.grandTotal;/);
-    assert.match(form, /const totalUsd = dispatchSummaryTotals\(summaryLines, "USD", rate\)\.grandTotal;/);
+    // 2026-10-07: the footer no longer carries a CDF/USD pair — every column is in the selected currency (dispatchLineInCurrency).
+    assert.match(form, /summary\.goods != null \? money\(summary\.goods, tCur\) : "—"/); assert.match(form, /dispatchLineInCurrency\(/);
     assert.match(form, /summary\.grandTotal != null \? money\(summary\.grandTotal, tCur\) : "—"/);
     assert.match(form, /No company exchange rate is set, so goods valued in/, "an impossible total is explained, never a misleading amount");
     for (const label of ["Currency", "Total Amount \\(goods\\)", "Total Transport", "Grand Total"]) assert.match(form, new RegExp(`<span className="rl"[^>]*>${label}</span>`));

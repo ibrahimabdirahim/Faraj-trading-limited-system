@@ -3,9 +3,11 @@ import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm } from "@/app/actions";
+import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBalanceForForm, getCentralStockAvailabilityAction } from "@/app/actions";
+import { centralStockLineIssue, centralStockLinesIssue, availableText } from "@/lib/centralStockLineCheck";
 import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
+import { defaultUnitPriceIn } from "@/lib/productDefaultPrice";
 import { convertOneWay, applyCurrencySettlementDirection, computeBranchDispatchEffect } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -104,6 +106,19 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
   // created in one line row is immediately selectable in every other row without a page refetch.
   const [productList, setProductList] = useState<ProductOption[]>(products);
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number } | null>(null);
+  // CENTRAL STOCK AVAILABILITY (2026-10-07): the canonical per-product Central Stock quantity,
+  // fetched when the form opens (and again after a save), so each line can show "Available: N"
+  // and an exact shortfall before submitting. The server enforces the same rule inside its
+  // locked transaction — this is the courtesy, never the protection.
+  const [central, setCentral] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getCentralStockAvailabilityAction().then((m) => { if (!cancelled) setCentral(m); }).catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+  }, [open]);
+  const stockLines = lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: parseQty(l.quantity) }));
+  const stockIssue = centralStockLinesIssue(stockLines, central);
 
   useEffect(() => {
     if (!open || !branchId) return;
@@ -185,7 +200,8 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
       if (!hasQtyText || parseQty(l.quantity) <= 0) return "Quantity must be greater than zero for every product.";
       if (!hasPriceText || parseNum(l.unitPrice) <= 0) return "Unit price must be greater than zero for every product.";
     }
-    return null;
+    // Central Stock availability — the same rule the server enforces (checkCentralStockAvailability).
+    return centralStockLinesIssue(stockLines, central);
   }
 
   // Returns true once the dispatch is safely recorded (or, embedded only, there was nothing to
@@ -283,6 +299,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                     const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.unitPrice));
                     return (
                       <div key={i} className="bd-line-row">
+                        <div>
                         <ProductQuickEntry
                           products={productList}
                           value={{ productId: l.productId, productName: l.productName }}
@@ -302,16 +319,19 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                             // real content, the dispatch's currency is already established and
                             // must never be silently changed out from under it (a dispatch has
                             // ONE currency for every line — see the schema's own comment) — a
-                            // later product saved in the other currency still falls back to
-                            // manual entry, exactly as before.
+                            // later product saved in the other currency is EXPRESSED in the
+                            // dispatch's currency at this form's own rate (defaultUnitPriceIn —
+                            // the same convertOneWay rule the currency switch uses, 2026-10-07);
+                            // with no rate the field is left for manual entry, never the other
+                            // currency's bare number under this currency's symbol.
                             const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
                             const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : currency;
                             if (effectiveCurrency !== currency) setCurrency(effectiveCurrency);
-                            const hasSavedPrice = !!savedPrice && savedPrice > 0 && savedCurrency === effectiveCurrency;
+                            const price = savedPrice && savedPrice > 0 ? defaultUnitPriceIn(product, effectiveCurrency as "CDF" | "USD", rateNum) : null;
                             setLines(lines.map((x, j) => j === i ? {
                               ...x, productId: v.productId, productName: v.productName,
-                              unitPrice: hasSavedPrice ? String(savedPrice) : "",
-                              autoFilled: hasSavedPrice,
+                              unitPrice: price != null ? String(price) : "",
+                              autoFilled: price != null,
                             } : x));
                             setError(null);
                           }}
@@ -319,6 +339,14 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                           canCreateProduct={canCreateProduct}
                           placeholder="e.g. Bunga, Cement, Diesel…"
                         />
+                        {(() => {
+                          const unit = l.productId ? productList.find((p) => p.id === l.productId)?.unit : undefined;
+                          const issue = centralStockLineIssue(stockLines[i], stockLines, central, unit);
+                          if (issue) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
+                          if (l.productId) return <div className="central-stock-hint">{availableText(central?.[l.productId], unit)}</div>;
+                          return null;
+                        })()}
+                        </div>
                         <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
                         <div>
                           <div className="cur-input">
@@ -414,7 +442,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
             <div className="modal-body">
               {body}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !!stockIssue} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></div>
           </div>
         </div>
       )}

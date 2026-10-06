@@ -171,7 +171,7 @@ describe("4. Branch Reports — Full/Summary, CDF/USD, dates, Generate; the ledg
 describe("5. UX states and double-submit guards on every Branch Manager form", () => {
   test("each form disables its submit while saving, shows validation/server errors, and the pages carry empty / permission / no-branch states", () => {
     for (const f of ["components/branch-manager/BranchExpenseForm.tsx", "components/branches/accounts/RecordBranchPaymentForm.tsx", "components/branches/accounts/RecordBranchGoodsSettlementForm.tsx", "components/branches/accounts/RecordBranchDispatchForm.tsx"]) {
-      assert.match(read(f), /disabled=\{saving\}/, `${f} blocks a second submit`);
+      assert.match(read(f), /disabled=\{saving(?: \|\| !!stockIssue)?\}/, `${f} blocks a second submit`);
     }
     assert.match(read("components/branch-manager/BranchExpenseForm.tsx"), /\{error && <p role="alert"/);
     for (const p of ["expense", "expense/categories", "payments", "goods-settlement", "receive-goods", "reports"]) {

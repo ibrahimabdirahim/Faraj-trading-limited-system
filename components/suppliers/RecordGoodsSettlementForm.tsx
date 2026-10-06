@@ -4,9 +4,12 @@ import { supplierGoodsSettlementAccountSign } from "@/lib/accountSigns";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createSupplierGoodsSettlement, updateSupplierGoodsSettlement, getSupplierBalanceForSettlement } from "@/app/actions";
+import { createSupplierGoodsSettlement, updateSupplierGoodsSettlement, getSupplierBalanceForSettlement, getCentralStockAvailabilityAction } from "@/app/actions";
+import { centralStockLineIssue, centralStockLinesIssue, availableText } from "@/lib/centralStockLineCheck";
 import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
+import { defaultUnitPriceIn } from "@/lib/productDefaultPrice";
+import { convertOneWay } from "@/lib/currencySettlementMath";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { goodsReturnedValue, settlementEffectAmounts, additionalFromEffect, goodsSettlementError } from "@/lib/goodsSettlementTotals";
 import SupplierSelect from "./SupplierSelect";
@@ -91,6 +94,19 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
   // `loading` derivation, to avoid setting state synchronously inside the effect body).
   const [balanceData, setBalanceData] = useState<{ supplierId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
 
+  // CENTRAL STOCK AVAILABILITY (2026-10-07) — see RecordBranchDispatchForm's identical block: the
+  // canonical per-product figure, so each line shows "Available: N" and an exact shortfall before
+  // submitting. The server enforces the same rule inside its locked transaction.
+  const [central, setCentral] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getCentralStockAvailabilityAction().then((m) => { if (!cancelled) setCentral(m); }).catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+  }, [open]);
+  const stockLines = lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: parseQty(l.quantity) }));
+  const stockIssue = centralStockLinesIssue(stockLines, central);
+
   useEffect(() => {
     if (!open || !supplierId) return;
     let cancelled = false;
@@ -138,6 +154,23 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
     setError(null);
   }
 
+  // Switching the goods currency re-expresses every typed Unit Value in the new currency through
+  // the SAME convertOneWay rule the Purchase and Goods Dispatch forms use (2026-10-07) — the real
+  // value is preserved, only its currency changes; nothing to convert by (no rate) → values stay
+  // as typed for the user to re-enter. Only the live draft is touched, never a saved settlement.
+  function handleCurrencyChange(newCurrency: string) {
+    if (newCurrency === lineCurrency) return;
+    if (rateVal > 0) {
+      setLines(lines.map((l) => {
+        const n = parseNum(l.value);
+        if (n <= 0) return l;
+        const converted = convertOneWay(n, lineCurrency as "CDF" | "USD", rateVal);
+        return converted != null ? { ...l, value: String(newCurrency === "USD" ? Math.round(converted * 100) / 100 : Math.round(converted)), autoFilled: false } : l;
+      }));
+    }
+    setLineCurrency(newCurrency); setError(null);
+  }
+
   // A row counts as "started" the moment any field has content — a fully blank trailing row
   // (the ever-present "type here to add another") is never an error. Every started row must be a
   // registered product: its quantity leaves Central Stock on approval.
@@ -151,7 +184,8 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
       if (!hasQtyText || parseQty(l.quantity) <= 0) return "Quantity must be greater than zero for every product.";
       if (!hasValueText || parseNum(l.value) <= 0) return "Unit value must be greater than zero for every product.";
     }
-    return null;
+    // Central Stock availability — the same rule the server enforces (checkCentralStockAvailability).
+    return centralStockLinesIssue(stockLines, central);
   }
 
   async function save() {
@@ -235,7 +269,7 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
               </div>
                   <div className="field-row">
                     <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Goods Currency</label>
-                      <select className="field" value={lineCurrency} onChange={(e) => setLineCurrency(e.target.value)}><option>CDF</option><option>USD</option></select></div>
+                      <select className="field" value={lineCurrency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
                   </div>
                   <div style={{ marginTop: 4 }}>
                     <div className="gs-line-row gs-line-head">
@@ -246,6 +280,7 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                         const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.value));
                         return (
                         <div key={i} className="gs-line-row">
+                          <div>
                           <ProductQuickEntry
                             products={productList}
                             value={{ productId: l.productId, productName: l.productName }}
@@ -270,11 +305,14 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                               const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.value.trim()));
                               const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : lineCurrency;
                               if (effectiveCurrency !== lineCurrency) setLineCurrency(effectiveCurrency);
-                              const hasSavedPrice = !!savedPrice && savedPrice > 0 && savedCurrency === effectiveCurrency;
+                              // A product saved in the other currency is EXPRESSED in the goods
+                              // currency at this form's own rate (defaultUnitPriceIn, 2026-10-07);
+                              // with no rate the field is left for manual entry.
+                              const price = savedPrice && savedPrice > 0 ? defaultUnitPriceIn(product, effectiveCurrency as "CDF" | "USD", rateVal) : null;
                               setLines(lines.map((x, j) => j === i ? {
                                 ...x, productId: v.productId, productName: v.productName,
-                                value: hasSavedPrice ? String(savedPrice) : "",
-                                autoFilled: hasSavedPrice,
+                                value: price != null ? String(price) : "",
+                                autoFilled: price != null,
                               } : x));
                               setError(null);
                             }}
@@ -282,6 +320,14 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                             canCreateProduct={canCreateProduct}
                             placeholder="e.g. Bunga, Cement, Diesel…"
                           />
+                          {(() => {
+                            const unit = l.productId ? productList.find((p) => p.id === l.productId)?.unit : undefined;
+                            const issue = centralStockLineIssue(stockLines[i], stockLines, central, unit);
+                            if (issue) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
+                            if (l.productId) return <div className="central-stock-hint">{availableText(central?.[l.productId], unit)}</div>;
+                            return null;
+                          })()}
+                          </div>
                           <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
                           <div>
                             <div className="cur-input">
@@ -338,7 +384,7 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
             </div>
-            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></div>
+            <div className="modal-foot"><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !!stockIssue} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Save as draft"}</button></div>
           </div>
         </div>
       )}

@@ -59,10 +59,16 @@ after(async () => {
   if (fx) {
     const ids = [fx.mine.id, fx.other.id];
     if (expenseTable) await prisma.branchExpenseRecord.deleteMany({ where: { branchId: { in: ids } } });
+    // The branch's own expense categories (BranchExpenseCategory_branchId_fkey) — without this the branch delete below fails and the fixture leaks.
+    if (expenseTable) await prisma.branchExpenseCategory.deleteMany({ where: { branchId: { in: ids } } }).catch(() => undefined);
     await prisma.branchPayment.deleteMany({ where: { branchId: { in: ids } } });
     // createBranchPayment links/creates the day's Daily Report for the branch (existing "Via Daily Report" behaviour) — remove it too.
     await prisma.dailyReport.deleteMany({ where: { branchId: { in: ids } } });
     await prisma.branchGoodsDispatch.deleteMany({ where: { branchId: { in: ids } } });
+    const products = await prisma.product.findMany({ where: { name: { startsWith: tag } }, select: { id: true } });
+    await prisma.stockMovement.deleteMany({ where: { productId: { in: products.map((p) => p.id) } } });
+    await prisma.stockReceipt.deleteMany({ where: { productId: { in: products.map((p) => p.id) } } });
+    await prisma.product.deleteMany({ where: { id: { in: products.map((p) => p.id) } } });
     await prisma.auditLog.deleteMany({ where: { userId: { in: [fx.managerId, fx.adminId] } } });
     await prisma.notification.deleteMany({ where: { createdAt: { gte: started }, OR: [{ userId: fx.managerId }, { userId: fx.adminId }] } });
     await prisma.session.deleteMany({ where: { userId: { in: [fx.managerId, fx.adminId] } } });
@@ -187,7 +193,16 @@ describe("4. Receive Goods = the existing Goods Dispatch action and rows (real d
     asManager();
     const before = await prisma.branchGoodsDispatch.count();
     const balanceBefore = (await getBranchGoodsBalanceOnly(fx!.mine.id)).balanceCdf;
-    const ok = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productName: `${tag} maize`, quantity: 10, unitPrice: 1_000 }] });
+    // 2026-10-07 Central Stock availability gate: a dispatch must name a catalogue product that Central
+    // Stock actually holds. A typed-only product (no Central Stock) is refused, and so is more than on hand.
+    const typed = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productName: `${tag} maize`, quantity: 10, unitPrice: 1_000 }] });
+    assert.equal(typed.ok, false); assert.match((typed as { error: string }).error, /^Insufficient central stock\. This product is not currently available in central stock\./);
+    const central = (await prisma.branch.findFirstOrThrow({ where: { type: "warehouse", active: true }, orderBy: { sortOrder: "asc" } }));
+    const maize = await prisma.product.create({ data: { name: `${tag} maize`, baseCost: 1_000, currency: "CDF", unit: "bags", status: "Active" } });
+    await prisma.stockReceipt.create({ data: { branchId: central.id, productId: maize.id, quantity: 12, date: new Date("2026-09-20T00:00:00.000Z") } });
+    const tooMany = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 13, unitPrice: 1_000 }] });
+    assert.equal(tooMany.ok, false); assert.equal((tooMany as { error: string }).error, `Insufficient central stock. Available: 12 bags. Requested: 13 bags. (${maize.name})`);
+    const ok = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 10, unitPrice: 1_000 }] });
     assert.equal(ok.ok, true, (ok as { error?: string }).error);
     const denied = await A().createBranchGoodsDispatch({ branchId: fx!.other.id, date: "2026-09-23", currency: "CDF", notes: "", lines: [{ productName: "x", quantity: 1, unitPrice: 1 }] });
     assert.equal(denied.ok, false); assert.match((denied as { error: string }).error, /not assigned/);
