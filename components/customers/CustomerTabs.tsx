@@ -7,11 +7,12 @@ const TABS = [
   { href: "/customers/sales", label: "Sales" },
   { href: "/customers/payments", label: "Payments" },
   { href: "/customers/statements", label: "Statements" },
-  { href: "/customers/reports", label: "Reports" },
 ];
 
 // Mirrors SupplierTabs exactly — the same grouped-operation tab-bar pattern (§2/§29 of the
-// Customers feature spec: "[ Customers ] [ Sales ] [ Payments ] [ Statements ]").
+// Customers feature spec: "[ Customers ] [ Sales ] [ Payments ] [ Statements ]"). The "Reports"
+// tab was removed from this bar on 2026-10-07 (owner request); the /customers/reports page itself
+// is untouched and still reachable from the Reports Center / its own URL.
 export default function CustomerTabs() {
   const path = usePathname();
   return (
