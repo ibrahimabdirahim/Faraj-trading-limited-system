@@ -5,6 +5,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
 import { defaultUnitPriceIn, savedProductPrice } from "@/lib/productDefaultPrice";
+import { centralStockLineIssue, availableText } from "@/lib/centralStockLineCheck";
 
 // Product-line editor for a Customer Sale (§7 of the Customers feature spec: Product, Quantity,
 // Unit Price, Total — Quantity × Unit Price = Line Total). Deliberately its OWN small component
@@ -32,8 +33,14 @@ export function saleLineTotal(lines: SaleLine[]): number {
 }
 
 export default function SaleProductLines({
-  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null, onCurrencySuggested, onCurrencyChange,
+  lines, onChange, products, onProductCreated, canCreateProduct, currency, exchangeRate = null, onCurrencySuggested, onCurrencyChange, centralStock,
 }: {
+  // CENTRAL STOCK AVAILABILITY (2026-10-07): productId → the canonical Central Stock quantity the
+  // sale will be checked against (null while loading; omitted = this editor shows no stock
+  // information). Each catalogue line shows "Available: N" under the product, or the exact
+  // shortfall — the same mirror Branch Goods Dispatch / Supplier Goods Settlement use
+  // (lib/centralStockLineCheck.ts). A courtesy only; the server's gate is the rule.
+  centralStock?: Record<string, number> | null;
   // The sale form's "Priced in" control, rendered in this section's head (2026-10-07 design pass)
   // — the same place Declarer Dispatch keeps its own Currency select. Omitted = no control.
   onCurrencyChange?: (currency: "CDF" | "USD") => void;
@@ -59,6 +66,7 @@ export default function SaleProductLines({
 
   const anyStarted = lines.some(isLineStarted);
   const total = saleLineTotal(lines);
+  const stockLines = lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: parseLineNum(l.quantity) }));
 
   return (
     <section className="txf-section">
@@ -129,6 +137,13 @@ export default function SaleProductLines({
                       requireSelection={false}
                       placeholder="e.g. FROMA, AFRICA…"
                     />
+                    {centralStock !== undefined && (() => {
+                      const unit = l.productId ? products.find((p) => p.id === l.productId)?.unit : undefined;
+                      const issue = centralStockLineIssue(stockLines[i], stockLines, centralStock, unit);
+                      if (issue) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
+                      if (l.productId) return <div className="central-stock-hint">{availableText(centralStock?.[l.productId], unit)}</div>;
+                      return null;
+                    })()}
                   </td>
                   <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} /></td>
                   <td className="num"><input className="field num" placeholder="0" value={l.unitPrice} onChange={(e) => updateLine(i, { unitPrice: e.target.value })} /><UnitValueEquivalent amount={price} currency={currency} rate={exchangeRate} /></td>

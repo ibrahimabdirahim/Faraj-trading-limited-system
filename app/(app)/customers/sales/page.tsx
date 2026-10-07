@@ -44,6 +44,7 @@ export default async function CustomerSalesPage() {
     id: s.id, version: s.version, seq: s.seq, customerId: s.customerId, customerName: s.customer.name, date: fmtDateInput(s.date),
     referenceNumber: s.referenceNumber, amountCdf: s.amountCdf, amountUsd: s.amountUsd, currency: s.currency, exchangeRate: s.exchangeRate, notes: s.notes,
     createdByName: s.createdBy?.name ?? "—",
+    stockAccounted: s.stockAccounted,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
     voided: !!s.voidedAt, voidReason: s.voidReason,
   }));

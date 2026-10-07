@@ -46,6 +46,12 @@ async function main() {
     steps.forEach((s, i) => {
       const total = s.availableStockValue.native + s.newStockValue.native, qty = s.availableQuantity + s.newQuantity;
       console.log(`  #${i + 1} ${when(s.at)}  ${s.source}`);
+      // Set New Price (2026-10-07): a deliberate valuation event — the price is SET, not averaged.
+      if (s.source === "set new price") {
+        console.log(`     Available Quantity    = ${n(s.availableQuantity)}   (carried at the new price from here)`);
+        console.log(`     Central Stock Price   = SET TO ${n(pick(s.price))} ${p.currency}   (was ${n(s.availableQuantity ? pick(s.availableStockValue) / s.availableQuantity : 0)})`);
+        return;
+      }
       console.log(`     Available Quantity    = ${n(s.availableQuantity)}`);
       console.log(`     Available Stock Value = ${n(pick(s.availableStockValue))} ${p.currency}   (= ${n(s.availableQuantity)} × ${n(s.availableQuantity ? pick(s.availableStockValue) / s.availableQuantity : 0)})`);
       console.log(`     New Quantity          = ${n(s.newQuantity)}`);

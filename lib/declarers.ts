@@ -318,6 +318,9 @@ export type DeclarerStockRow = {
   // exact; the other is converted at the CURRENT company rate (declarerStockValue), 0 when no rate
   // exists — never fabricated. Nothing from a minority-currency pool is blended in.
   stockValueCdf: number; stockValueUsd: number;
+  // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product, when one
+  // exists — the pool restarted at it (see StockPriceChange's schema comment). Display only.
+  priceSet: { unitCost: number; currency: string; date: string; quantity: number } | null;
 };
 
 // Per-product Declarer Stock — THE one seam every Declarer Unit Cost consumer reads: the Declarer
@@ -333,7 +336,7 @@ export type DeclarerStockRow = {
 // INPUT to the Central Stock Price when a Declarer Dispatch brings the goods into Central Stock,
 // where the landed unitCost snapshotted on its lines is the new stock's price.
 export async function getDeclarerStockRows(declarerId: string): Promise<DeclarerStockRow[]> {
-  const [stockMaps, lines, opening, currentRate] = await Promise.all([
+  const [stockMaps, lines, opening, currentRate, priceChanges] = await Promise.all([
     getDeclarerStockMap([declarerId]),
     // Every non-voided purchase line routed through this declarer (SupplierPurchase has no
     // approval status; `voidedAt` is the only exclusion) — the helper's documented input.
@@ -341,13 +344,15 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId } },
       select: {
         productId: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true,
-        purchase: { select: { currency: true, exchangeRate: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+        purchase: { select: { currency: true, exchangeRate: true, date: true, createdAt: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
       },
     }),
     // Opening Goods joins the SAME pool a purchase line would — its unitCost is already a full
     // landed cost (it never passed through a customs declaration), so its declaration fee is 0.
     prisma.declarerOpeningStock.findMany({ where: { declarerId }, select: { productId: true, quantity: true, unitCost: true, currency: true } }),
     getCurrentExchangeRate(),
+    // Set New Price (2026-10-07): this declarer's own price changes, newest first per product.
+    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, createdAt: true } }),
   ]);
   const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
   const rate = currentRate?.rate ?? null;
@@ -355,10 +360,24 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   // for a cost.
   const productById = new Map((await prisma.product.findMany({ where: { id: { in: [...stockMap.keys()] } }, select: { id: true, name: true, unit: true, currency: true } })).map((p) => [p.id, p]));
 
+  // Set New Price: the LATEST change per product restarts that product's pool — the stock on hand
+  // at that moment re-enters at the new price (exactly like an Opening Goods line), and only
+  // purchases recorded after it (business date, then creation time — the same order the Central
+  // Stock walk uses) join the average. Opening Goods and earlier purchases are already inside the
+  // repriced quantity, so they are not counted again. The formula itself is untouched.
+  const latestChange = new Map<string, (typeof priceChanges)[number]>();
+  for (const c of priceChanges) if (!latestChange.has(c.productId)) latestChange.set(c.productId, c);
+  const afterChange = (productId: string, date: Date, createdAt: Date): boolean => {
+    const c = latestChange.get(productId);
+    if (!c) return true;
+    return date.getTime() > c.date.getTime() || (date.getTime() === c.date.getTime() && createdAt.getTime() > c.createdAt.getTime());
+  };
   const linesByProduct = new Map<string, LandedCostLine[]>();
   const push = (productId: string, line: LandedCostLine) => linesByProduct.set(productId, [...(linesByProduct.get(productId) ?? []), line]);
+  for (const c of latestChange.values()) push(c.productId, { quantity: c.quantity, unitCost: c.unitCost, declarationFee: 0, transportCost: 0, currency: c.currency });
   for (const l of lines) {
     if (!l.productId) continue;
+    if (!afterChange(l.productId, l.purchase.date, l.purchase.createdAt)) continue;
     // The line's transport is recorded in the purchase's ONE lineAllocated Transport row's own
     // currency (see Transport/SupplierPurchaseLine.transportCost's schema comments), which can
     // differ from the purchase's own currency — expressed into that currency at the purchase's own
@@ -368,7 +387,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     const transportCost = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
     push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency });
   }
-  for (const o of opening) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency });
+  for (const o of opening) if (!latestChange.has(o.productId)) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency });
 
   const rows: DeclarerStockRow[] = [];
   for (const [productId, quantity] of stockMap) {
@@ -382,6 +401,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
       quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
       stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd,
       supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, transportCost: landed.transportCost, landedCost: landed.landedCost, landedCurrency: landed.currency,
+      priceSet: (() => { const c = latestChange.get(productId); return c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null; })(),
     });
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
@@ -571,6 +591,8 @@ export type DeclarerProductStockDetail = {
   // unitCost/stockValue/currency = the Declarer Unit Cost (the Average Landed Purchase Cost);
   // landedCost/landedCurrency are that same figure's components' sum, kept for the audit trail.
   quantity: number; unitCost: number; unitCostSource: DeclarerUnitCostSource; landedCost: number; landedCurrency: string; stockValue: number; currency: string;
+  // Set New Price (2026-10-07): the latest price change this pool restarted at, if any (display only).
+  priceSet: DeclarerStockRow["priceSet"];
 };
 
 // The full audit trail behind ONE Declarer's ONE product's current stock figure (2026-09-14
@@ -628,6 +650,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     })),
     purchasedQuantity: purchaseLines.reduce((a, l) => a + l.quantity, 0), approvedDispatchedQuantity,
     quantity: row?.quantity ?? 0, unitCost: row?.unitCost ?? 0, unitCostSource: row?.unitCostSource ?? "no-purchase-history", landedCost: row?.landedCost ?? 0, landedCurrency: row?.landedCurrency ?? product.currency,
+    priceSet: row?.priceSet ?? null,
     stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,
   };
 }
@@ -779,6 +802,9 @@ export type DeclarerDispatchDetail = {
   // the dispatch's own line-allocated Transport record (null when none was recorded).
   lines: { productName: string; quantity: number; unitCost: number; currency: string; value: number; transportCost: number }[];
   transportCurrency: string | null;
+  // The company rate captured at approval (null before approval / for legacy dispatches) — what Central
+  // Stock converts this dispatch's transport at; the print document shows its Total at the same rate.
+  exchangeRate: number | null;
 };
 
 export async function getDeclarerDispatchDetail(id: string): Promise<DeclarerDispatchDetail | null> {
@@ -794,5 +820,6 @@ export async function getDeclarerDispatchDetail(id: string): Promise<DeclarerDis
     advanceAmount: d.advanceAmount, advanceCurrency: d.advanceCurrency,
     lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, value: l.quantity * l.unitCost, transportCost: l.transportCost })),
     transportCurrency: d.transports.find((t) => t.lineAllocated)?.currency ?? d.transports[0]?.currency ?? null,
+    exchangeRate: d.exchangeRate,
   };
 }

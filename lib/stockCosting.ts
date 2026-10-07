@@ -31,6 +31,11 @@ export type StockCostEvent = {
   quantity: number;
   // Per-unit cost of an inflow. Ignored for outflows.
   cost?: StockUnitCost;
+  // SET NEW PRICE (2026-10-07): a quantity-0 valuation event — the running price becomes exactly
+  // this (the stock on hand is carried at it from here on; the next receipt blends against it
+  // through the same formula; outflows leave at it). Walked in the same date/creation order as
+  // every other event. Never an inflow or outflow: `quantity` is 0 and ignored.
+  reprice?: StockUnitCost;
   // Where the event came from ("purchase", "declarer dispatch", …) — label only, for the trace.
   source?: string;
 };
@@ -55,6 +60,20 @@ function walkMovingAverage(events: StockCostEvent[], onInflow?: (productId: stri
     Math.floor(a.at / DAY_MS) - Math.floor(b.at / DAY_MS) || a.order - b.order || b.quantity - a.quantity);
   const result = new Map<string, MovingAverageCost>();
   for (const e of sorted) {
+    if (e.reprice) {
+      // A deliberate price change: the price is SET, not averaged — reported to the trace as a
+      // step whose inputs are the stock on hand at that moment and whose result is the new price.
+      const s = result.get(e.productId) ?? { quantity: 0, unitCost: { native: 0, cdf: 0, usd: 0 } };
+      const onHand = Math.max(0, s.quantity);
+      onInflow?.(e.productId, {
+        at: e.at, order: e.order, source: e.source ?? "set new price",
+        availableQuantity: onHand, availableStockValue: { native: onHand * s.unitCost.native, cdf: onHand * s.unitCost.cdf, usd: onHand * s.unitCost.usd },
+        newQuantity: 0, newUnitCost: e.reprice, newStockValue: { native: 0, cdf: 0, usd: 0 }, price: e.reprice,
+      });
+      s.unitCost = e.reprice;
+      result.set(e.productId, s);
+      continue;
+    }
     if (!e.quantity) continue;
     const s = result.get(e.productId) ?? { quantity: 0, unitCost: { native: 0, cdf: 0, usd: 0 } };
     if (e.quantity > 0) {

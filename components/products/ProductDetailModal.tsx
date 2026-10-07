@@ -146,8 +146,12 @@ export default function ProductDetailModal({ productId, productName, supplierPri
                             <td className="t-sub">{fmtDate(row.date)}</td>
                             <td className="t-name">{row.label}</td>
                             <td className="dot-unit">{row.branchName ?? "—"}</td>
-                            <td className="num">{fmt(row.quantity)}</td>
-                            <td className="num">{row.value != null && row.currency ? `${money(row.value, row.currency as "CDF" | "USD")}${row.exchangeRate ? ` @ ${row.exchangeRate}` : ""}` : "—"}</td>
+                            {/* Set New Price (2026-10-07): a valuation event — nothing moved, so the quantity cell says so and
+                                shows the units it applied to; the Value cell shows previous → new in the event's own stored currency. */}
+                            <td className="num">{row.priceChange ? <span className="t-sub">{fmt(row.priceChange.quantity)} on hand</span> : fmt(row.quantity)}</td>
+                            <td className="num">{row.priceChange
+                              ? <>{unitMoney(row.priceChange.previousUnitCost, row.priceChange.currency as "CDF" | "USD")} → <b>{unitMoney(row.priceChange.unitCost, row.priceChange.currency as "CDF" | "USD")}</b></>
+                              : row.value != null && row.currency ? `${money(row.value, row.currency as "CDF" | "USD")}${row.exchangeRate ? ` @ ${row.exchangeRate}` : ""}` : "—"}</td>
                             <td className="dot-unit">{row.reference}</td>
                             <td className="dot-unit">{row.notes || "—"}</td>
                             <td className="dot-unit">{row.recordedByName ?? "—"}</td>

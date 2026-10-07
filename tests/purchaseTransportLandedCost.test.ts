@@ -244,8 +244,9 @@ describe("source inspection — one canonical formula, reused, never a second ca
     // purchase transport is never folded in a second time there. What IS added on top, since
     // 2026-10-01, is the DISPATCH's own separate transport leg (DeclarerDispatchLine.transportCost)
     // — a different cost, counted once; see tests/dispatchTransportLandedCost.test.ts.
-    assert.match(src, /for \(const l of declarerLines\) \{\n\s+const productCurrency = productById\.get\(l\.productId\)\?\.currency;\n\s+if \(productCurrency\) \{[\s\S]*?costFrom\(unitWithTransport, l\.currency, productCurrency\)/);
-    assert.doesNotMatch(src, /for \(const l of declarerLines\)[\s\S]{0,600}transportPerUnit\(l, l\.currency, transportCurrency, l\.dispatch\.exchangeRate/, "a dispatch has no stored rate — never read one");
+    assert.match(src, /for \(const l of declarerLines\) \{\n\s+const productCurrency = productById\.get\(l\.productId\)\?\.currency;\n\s+if \(productCurrency\) \{[\s\S]*?costFrom\(unitWithTransport, l\.currency, productCurrency, historical\)/);
+    // 2026-10-07: a dispatch DOES carry the rate captured at approval (DeclarerDispatch.exchangeRate); a legacy dispatch without one falls back to the current company rate.
+    assert.match(src, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;\s*const transportCurrency = l\.dispatch\.transports\[0\]\?\.currency \?\? l\.currency;\s*const dispatchShare = transportPerUnit\(l, l\.currency, transportCurrency, dispatchRate\);/);
   });
 
   test("transport is never read when computing a Declarer's own fee-based balance (DECLARER_PURCHASE_FOLD_SELECT) — that stays declaration fees only, a separate ledger from Transport/TransportPayment", () => {

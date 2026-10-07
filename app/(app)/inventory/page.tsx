@@ -169,14 +169,14 @@ export default async function InventoryPage() {
       <div style={{ marginTop: 16 }}>
         <DeclarerStockTable
           groups={declarerStockGroups}
-          productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
+          productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
           tz={tz}
         />
       </div>
       <div style={{ marginTop: 16 }}>
         <WarehouseStockTable
           warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse}
-          productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct}
+          productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
           tz={tz}
         />
       </div>

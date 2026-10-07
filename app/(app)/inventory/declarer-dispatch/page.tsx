@@ -47,7 +47,7 @@ export default async function DeclarerDispatchPage() {
     reference: d.reference, declarerId: d.declarerId, declarerName: d.declarer.name,
     driverId: d.driverId, driverName: d.driverName, driverNo: d.driverNo,
     advanceAmount: d.advanceAmount, advanceCurrency: d.advanceCurrency,
-    status: d.status, locked: d.locked, notes: d.notes, transports: d.transports,
+    status: d.status, locked: d.locked, notes: d.notes, transports: d.transports, exchangeRate: d.exchangeRate,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.product.name, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, transportCost: l.transportCost })),
   }));
 

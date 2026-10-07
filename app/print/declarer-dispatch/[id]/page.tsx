@@ -3,6 +3,8 @@ import { lineTransportPerUnit } from "@/lib/lineTransport";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
 import { getDeclarerDispatchDetail } from "@/lib/declarers";
+import { getCurrentExchangeRate } from "@/lib/currencySettlement";
+import { declarerDispatchTotals, formatMoneyByCurrency } from "@/lib/declarerDispatchTotals";
 import { hasPermission } from "@/lib/permissions";
 import { fmtDate, fmt, unitMoney, money, declarerDispatchNumber } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
@@ -25,11 +27,13 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
   }
 
   const { id } = await params;
-  const [d, settings, tz] = await Promise.all([getDeclarerDispatchDetail(id), getSettings(), getConfiguredTimezone()]);
+  const [d, settings, tz, currentRateRow] = await Promise.all([getDeclarerDispatchDetail(id), getSettings(), getConfiguredTimezone(), getCurrentExchangeRate()]);
   if (!d) return <div style={{ padding: 40 }}><AccessDenied module="this dispatch" reason="This dispatch no longer exists." hint={false} /></div>;
 
-  const totalsByCurrency = new Map<string, number>();
-  for (const l of d.lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.value);
+  // Goods Value / Transport / Dispatch Total — the ONE saved-dispatch read model the list and the
+  // detail modal use (lib/declarerDispatchTotals.ts), at the rate captured on the dispatch at approval.
+  const totals = declarerDispatchTotals(d, currentRateRow?.rate ?? null);
+  const goodsLabel = formatMoneyByCurrency(totals.goods, money);
   const totalQuantity = d.lines.reduce((a, l) => a + l.quantity, 0);
   // Per-line transport (stored line amounts) — printed as per unit (amount ÷ qty) and line total
   // only when the dispatch actually carries transport; historical dispatches without it are unchanged.
@@ -108,12 +112,29 @@ export default async function PrintDeclarerDispatchPage({ params }: { params: Pr
               <td style={{ padding: "8px 4px" }}>TOTAL</td>
               <td style={{ padding: "8px 4px", textAlign: "right" }}>{fmt(totalQuantity)} Units</td>
               <td style={{ padding: "8px 4px" }}></td>
-              <td style={{ padding: "8px 4px", textAlign: "right" }}>{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—"}</td>
+              <td style={{ padding: "8px 4px", textAlign: "right" }}>{goodsLabel}</td>
               {hasTransport && <td style={{ padding: "8px 4px" }}></td>}
               {hasTransport && <td style={{ padding: "8px 4px", textAlign: "right" }}>{money(transportTotal, transportCur)}</td>}
             </tr>
           </tfoot>
         </table>
+
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}>
+          <table style={{ width: 320, borderCollapse: "collapse", fontSize: 12 }}>
+            <tbody>
+              <tr><td style={{ padding: "5px 4px", color: DOC_THEME.muted }}>Goods Value</td><td style={{ padding: "5px 4px", textAlign: "right", fontWeight: 650 }}>{goodsLabel}</td></tr>
+              <tr><td style={{ padding: "5px 4px", color: DOC_THEME.muted }}>+ Transport</td><td style={{ padding: "5px 4px", textAlign: "right", fontWeight: 650 }}>{totals.transport ? money(totals.transport.amount, totals.transport.currency) : "—"}</td></tr>
+              <tr style={{ borderTop: `2px solid ${DOC_THEME.brand}` }}><td style={{ padding: "7px 4px", fontWeight: 700 }}>= Dispatch Total</td><td style={{ padding: "7px 4px", textAlign: "right", fontWeight: 750 }}>{totals.total ? formatMoneyByCurrency(totals.total, money) : "—"}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        {totals.transport && totals.rate && (
+          <div style={{ textAlign: "right", fontSize: 10.5, color: DOC_THEME.muted, marginTop: 2 }}>
+            {totals.total
+              ? `Transport expressed in the goods currency at ${fmt(totals.rate.value)} FC/$ (${totals.rate.source === "captured" ? "rate captured at approval" : "current rate — none captured on this dispatch"}).`
+              : "Transport can't be expressed in the goods currency — no exchange rate."}
+          </div>
+        )}
 
         {d.notes && <div style={{ marginTop: 16, fontSize: 12 }}><b>Notes: </b>{d.notes}</div>}
 

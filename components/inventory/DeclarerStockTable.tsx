@@ -30,11 +30,11 @@ const SORTERS = {
 };
 
 export default function DeclarerStockTable({
-  groups, productCatalog, categories, canEdit, tz,
+  groups, productCatalog, categories, canEdit, canSetPrice = false, tz,
 }: {
   groups: DeclarerStockGroup[];
   tz: string;
-  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
+  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; canSetPrice?: boolean;
 }) {
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(groups, SORTERS);
@@ -89,7 +89,7 @@ export default function DeclarerStockTable({
         </div>
       )}
       {openGroup && (
-        <DeclarerStockGroupModal group={openGroup} productCatalog={productCatalog} categories={categories} canEdit={canEdit} onClose={() => setOpenDeclarerId(null)} tz={tz} />
+        <DeclarerStockGroupModal group={openGroup} productCatalog={productCatalog} categories={categories} canEdit={canEdit} canSetPrice={canSetPrice} onClose={() => setOpenDeclarerId(null)} tz={tz} />
       )}
     </div>
   );

@@ -23,7 +23,7 @@ import { getConfiguredTimezone, businessDateOfInstant } from "./timezone";
 import { cache } from "react";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { fmt, fmtDateInput, parseBusinessDate, endOfBusinessDate, warehouseDisplayName, branchGoodsSettlementNumber, goodsSettlementNumber } from "./format";
+import { fmt, fmtDateInput, unitMoney, parseBusinessDate, endOfBusinessDate, warehouseDisplayName, branchGoodsSettlementNumber, goodsSettlementNumber } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { getCurrentExchangeRate } from "./currencySettlement";
@@ -111,7 +111,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
   for (const id of warehouseBranchIds) maps.set(id, new Map());
   if (warehouseBranchIds.length === 0) return maps;
 
-  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn, branchSettlementIn, supplierSettlementOut] = await Promise.all([
+  const [approvedReceipts, directReceipts, committed, adjustments, dispatches, centralBranch, purchaseStockIn, declarerDispatchIn, branchSettlementIn, supplierSettlementOut, customerSaleOut] = await Promise.all([
     client.stockReceipt.groupBy({
       by: ["branchId", "productId"],
       where: { branchId: { in: warehouseBranchIds }, goodsReceiptId: { not: null }, goodsReceipt: { status: "approved" } },
@@ -179,6 +179,17 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
       where: { productId: { not: null }, settlement: { status: "approved", goodsAccounted: true } },
       _sum: { quantity: true },
     }),
+    // The Central Stock -> Customer leg (2026-10-07, Customer Sale — goods sold leave Central
+    // Stock). A sale has no draft/approval state: it is live the instant it is created and voided
+    // by voidedAt, so `voidedAt: null` IS the switch — read live from the sale's own catalogue
+    // lines, never a second movement row, so nothing can deduct twice or go stale. Only
+    // `stockAccounted` sales count: a sale saved before that column existed was a purely financial
+    // record and never touched stock, and still doesn't (no backfill). Mirrors supplierSettlementOut.
+    client.customerSaleLine.groupBy({
+      by: ["productId"],
+      where: { productId: { not: null }, sale: { voidedAt: null, stockAccounted: true } },
+      _sum: { quantity: true },
+    }),
   ]);
 
   const add = (branchId: string, productId: string | null, qty: number | null | undefined) => {
@@ -200,6 +211,7 @@ export async function getWarehouseStockMaps(warehouseBranchIds: string[], client
     for (const r of declarerDispatchIn) add(centralBranch.id, r.productId, r._sum.quantity);
     for (const r of branchSettlementIn) add(centralBranch.id, r.productId, r._sum.quantity);
     for (const r of supplierSettlementOut) add(centralBranch.id, r.productId, r._sum.quantity ? -r._sum.quantity : 0);
+    for (const r of customerSaleOut) add(centralBranch.id, r.productId, r._sum.quantity ? -r._sum.quantity : 0);
   }
   return maps;
 }
@@ -218,9 +230,11 @@ export function centralStockQuantity(centralStockMap: Map<string, number>, produ
   return (centralStockMap.get(product.id) ?? 0) + product.openingQuantity;
 }
 
-// CENTRAL STOCK AVAILABILITY GATE (owner decision, 2026-10-07) for the two workflows that take
-// goods OUT of Central Stock — Branch Goods Dispatch (Central → branch) and Supplier Goods
-// Settlement (Central → supplier). A transaction may be created, edited or approved only when, for
+// CENTRAL STOCK AVAILABILITY GATE (owner decision, 2026-10-07) for the workflows that take goods
+// OUT of Central Stock — Branch Goods Dispatch (Central → branch), Supplier Goods Settlement
+// (Central → supplier) and, since later the same day, Customer Sale (Central → customer; a sale
+// is live on creation, so create/edit are its decisive checks — see CustomerSale.stockAccounted).
+// A transaction may be created, edited or approved only when, for
 // every product it lists, 0 < requested ≤ what Central Stock holds right now, so Central Stock can
 // never be driven negative by either. Reads the ONE canonical figure every Central Stock screen
 // shows (getWarehouseStockMaps for the Central Branch + Product.openingQuantity =
@@ -238,9 +252,14 @@ export const CENTRAL_STOCK_UNAVAILABLE = "Insufficient central stock. This produ
 export type CentralStockCheck = { ok: true; available: Map<string, number> } | { ok: false; error: string };
 export async function checkCentralStockAvailability(
   lines: { productId?: string | null; productName?: string | null; quantity: number }[],
-  opts: { client?: PrismaOrTx } = {},
+  // `release`: the lines this SAME record already holds against the live figure (an edit of a
+  // record whose units are already deducted — a stock-accounted Customer Sale). They are given
+  // back before the comparison because the edit replaces them; nothing else is ever added back.
+  opts: { client?: PrismaOrTx; release?: { productId?: string | null; quantity: number }[] } = {},
 ): Promise<CentralStockCheck> {
   const client = opts.client ?? prisma;
+  const releaseByProduct = new Map<string, number>();
+  for (const l of opts.release ?? []) if (l.productId && l.quantity > 0) releaseByProduct.set(l.productId, (releaseByProduct.get(l.productId) ?? 0) + l.quantity);
   const requestedByProduct = new Map<string, number>();
   for (const l of lines) {
     const name = (l.productName ?? "").trim();
@@ -261,7 +280,7 @@ export async function checkCentralStockAvailability(
   for (const [productId, requested] of requestedByProduct) {
     const product = products.find((p) => p.id === productId);
     if (!product) return { ok: false, error: `${CENTRAL_STOCK_UNAVAILABLE} (product not found)` };
-    const onHand = centralStockQuantity(map, product);
+    const onHand = centralStockQuantity(map, product) + (releaseByProduct.get(productId) ?? 0);
     available.set(productId, onHand);
     // Exactly zero (or less) on hand = not available at all; otherwise the request must fit.
     // The 1e-9 is IEEE float residue tolerance on decimal quantities only, never a business rounding.
@@ -422,9 +441,14 @@ export type CentralStockCostEvent = StockCostEvent & { transport?: StockUnitCost
 //    transport not included in cost of goods" — the second, separate transport leg: moving the
 //    cleared goods from the declarer into Central Stock; DeclarerDispatchLine.transportCost, a
 //    line amount in the dispatch's lineAllocated Transport row's currency, never in the snapshot).
-//    Cross-currency via the current company rate — a dispatch stores no rate of its own (see
-//    lib/dispatchSummary.ts's header for the same rule), so that is also how a transport recorded
-//    in a different currency than the line is expressed; unconvertible -> 0, never fabricated.
+//    Cross-currency at the rate the dispatch CAPTURED AT APPROVAL (DeclarerDispatch.exchangeRate,
+//    2026-10-07 "Declarer → Central transport costing" — the company rate at the moment the goods
+//    entered Central Stock, so a transport recorded in a different currency than the line, and a
+//    landed cost in a different currency than the product's catalog currency, are valued at ONE
+//    historical rate forever). A dispatch approved before that column existed has none and keeps
+//    the pre-existing rule: the current company rate. Unconvertible (no rate at all) -> 0, never
+//    fabricated — which is why approveDeclarerDispatch now refuses to approve a dispatch that
+//    would need a rate while none is configured.
 //  - Goods Received stock linked to a Supplier Purchase: that purchase's price for the same
 //    product (quantity-weighted across its lines, transport included the same way as the direct
 //    bucket above). The purchase is the real cost of those exact goods — without this, stock
@@ -434,7 +458,7 @@ export type CentralStockCostEvent = StockCostEvent & { transport?: StockUnitCost
 // Exported for the read-only trace (scripts/trace-central-stock-price.ts) and tests — the SAME
 // loader the screens use, so a trace can never disagree with what is displayed.
 export async function getCentralStockCostEvents(centralBranchId: string, products: { id: string; baseCost: number; currency: string; openingQuantity: number }[], rate: number | null): Promise<CentralStockCostEvent[]> {
-  const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines, supplierSettlementLines] = await Promise.all([
+  const [receipts, committed, movements, purchaseLines, declarerLines, settlementLines, supplierSettlementLines, customerSaleLines, priceChanges] = await Promise.all([
     prisma.stockReceipt.findMany({
       where: { branchId: centralBranchId, OR: [{ goodsReceiptId: null }, { goodsReceipt: { status: "approved" } }] },
       select: {
@@ -471,7 +495,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       where: { dispatch: { status: "approved" } },
       select: {
         productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,
-        dispatch: { select: { date: true, createdAt: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+        dispatch: { select: { date: true, createdAt: true, exchangeRate: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
       },
     }),
     prisma.branchGoodsSettlementLine.findMany({
@@ -481,6 +505,16 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     prisma.supplierGoodsSettlementLine.findMany({
       where: { productId: { not: null }, settlement: { status: "approved", goodsAccounted: true } },
       select: { productId: true, quantity: true, settlement: { select: { date: true, createdAt: true } } },
+    }),
+    prisma.customerSaleLine.findMany({
+      where: { productId: { not: null }, sale: { voidedAt: null, stockAccounted: true } },
+      select: { productId: true, quantity: true, sale: { select: { date: true, createdAt: true } } },
+    }),
+    // Set New Price (2026-10-07): Central Stock's own price changes (declarerId null) — see
+    // StockPriceChange's schema comment.
+    prisma.stockPriceChange.findMany({
+      where: { declarerId: null },
+      select: { productId: true, unitCost: true, currency: true, exchangeRate: true, date: true, createdAt: true },
     }),
   ]);
 
@@ -548,13 +582,18 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const productCurrency = productById.get(l.productId)?.currency;
     if (productCurrency) {
       // The dispatch's own transport leg, per unit, expressed in the line's landed currency at the
-      // CURRENT company rate (`rate` — a dispatch has no stored rate; see this function's header).
-      // Added once here, on top of the snapshot — the snapshot itself never contains it.
+      // rate the dispatch captured at approval (see this function's header) — the current company
+      // rate only for a dispatch approved before that rate was captured. Added once here, on top
+      // of the snapshot — the snapshot itself never contains it.
+      const dispatchRate = l.dispatch.exchangeRate ?? rate;
       const transportCurrency = l.dispatch.transports[0]?.currency ?? l.currency;
-      const dispatchShare = transportPerUnit(l, l.currency, transportCurrency, rate);
+      const dispatchShare = transportPerUnit(l, l.currency, transportCurrency, dispatchRate);
       const unitWithTransport = l.unitCost + dispatchShare;
+      // The same rate carries the landed cost into the product's catalog currency: historical when
+      // captured (`historicalRate`), `undefined` = costFrom's "current company rate" fallback.
+      const historical = l.dispatch.exchangeRate ?? undefined;
       // The transport portion rides along (same conversion) so the reader can show it separately.
-      push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(unitWithTransport, l.currency, productCurrency), dispatchShare ? costFrom(dispatchShare, l.currency, productCurrency) : undefined);
+      push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(unitWithTransport, l.currency, productCurrency, historical), dispatchShare ? costFrom(dispatchShare, l.currency, productCurrency, historical) : undefined);
     }
   }
   for (const l of settlementLines) {
@@ -573,6 +612,18 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   // every other outflow (a negative event carries no cost of its own) — mirrors supplierSettlementOut
   // in getWarehouseStockMaps one-for-one so valuation can never see stock that quantity doesn't.
   for (const l of supplierSettlementLines) push(l.productId, -l.quantity, l.settlement.date, l.settlement.createdAt, "supplier goods settlement (out)");
+  // Customer Sale (2026-10-07): goods sold leave at the running Central Stock carrying cost like
+  // every other outflow — the selling price is a receivable figure and never enters valuation.
+  // Mirrors customerSaleOut in getWarehouseStockMaps one-for-one.
+  for (const l of customerSaleLines) push(l.productId, -l.quantity, l.sale.date, l.sale.createdAt, "customer sale (out)");
+  // Set New Price (2026-10-07): a quantity-0 reprice event in the product's own valuation currency.
+  // The other currency at the rate captured when the price was set; a change saved while no company
+  // rate existed falls back to the current rate (same rule as a legacy dispatch), never fabricated.
+  for (const c of priceChanges) {
+    const productCurrency = productById.get(c.productId)?.currency;
+    if (!productCurrency) continue;
+    events.push({ productId: c.productId, at: c.date.getTime(), order: c.createdAt.getTime(), quantity: 0, reprice: costFrom(c.unitCost, c.currency, productCurrency, c.exchangeRate ?? undefined), source: "set new price" });
+  }
   return events;
 }
 
@@ -604,8 +655,10 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
   // this is an EXACT decomposition of `averages` (unitCost = goods + dispatch transport), produced
   // by the one canonical engine, never a second formula. 2026-10-01.
   const ZERO_COST: StockUnitCost = { native: 0, cdf: 0, usd: 0 };
+  // A Set New Price event restarts the breakdown: the new price is the whole landed cost, so its
+  // dispatch-transport portion is 0 from then on (reprice → ZERO in the transport-only walk).
   const transportAverages = centralRequested
-    ? computeMovingAverageCosts(events.map((e) => (e.quantity > 0 ? { ...e, cost: e.transport ?? ZERO_COST } : e)))
+    ? computeMovingAverageCosts(events.map((e) => (e.reprice ? { ...e, reprice: ZERO_COST } : e.quantity > 0 ? { ...e, cost: e.transport ?? ZERO_COST } : e)))
     : new Map<string, MovingAverageCost>();
   const result = new Map<string, WarehouseStockRow[]>();
   for (const id of warehouseBranchIds) {
@@ -951,6 +1004,11 @@ export type ProductTransactionRow = {
   branchName: string | null; quantity: number;
   value: number | null; currency: string | null; exchangeRate: number | null;
   reference: string; notes: string; recordedByName: string | null;
+  // Set New Price (2026-10-07): a VALUATION event, not a movement — `quantity` is 0 (nothing moved)
+  // and `priceChange` carries the event itself (previous → new unit price in the pool's own stored
+  // currency, the units on hand it applied to). Read from the existing StockPriceChange row; never
+  // a second record, never part of any total.
+  priceChange?: { previousUnitCost: number; unitCost: number; currency: string; quantity: number; pool: "central" | "declarer" };
 };
 
 // Deliberately bounded per source table (a single product's own history, never company-wide
@@ -962,7 +1020,7 @@ export type ProductTransactionRow = {
 const SOURCE_CAP = 2000;
 
 export async function getProductTransactionHistoryPage(productId: string, offset: number, pageSize: number): Promise<{ items: ProductTransactionRow[]; hasMore: boolean }> {
-  const [product, receipts, movements, settlementLines, supplierSettlementLines] = await Promise.all([
+  const [product, receipts, movements, settlementLines, supplierSettlementLines, priceChanges] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { name: true, openingQuantity: true, createdAt: true } }),
     prisma.stockReceipt.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
@@ -985,6 +1043,13 @@ export async function getProductTransactionHistoryPage(productId: string, offset
     prisma.supplierGoodsSettlementLine.findMany({
       where: { productId, settlement: { status: "approved", goodsAccounted: true } }, take: SOURCE_CAP, orderBy: { settlement: { date: "desc" } },
       select: { id: true, quantity: true, unitValue: true, lineTotal: true, settlement: { select: { seq: true, date: true, currency: true, exchangeRate: true, notes: true, supplier: { select: { name: true } }, createdBy: { select: { name: true } } } } },
+    }),
+    // Set New Price events (2026-10-07) — the same StockPriceChange rows the Central Stock price trace
+    // and the declarer pool read (see that model's schema comment); only committed rows exist, so a
+    // refused (stale, duplicate, invalid, nothing-on-hand) attempt can never appear here.
+    prisma.stockPriceChange.findMany({
+      where: { productId }, take: SOURCE_CAP, orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      select: { id: true, date: true, unitCost: true, previousUnitCost: true, currency: true, exchangeRate: true, quantity: true, notes: true, declarerId: true, declarer: { select: { name: true } }, createdBy: { select: { name: true } } },
     }),
   ]);
   if (!product) return { items: [], hasMore: false };
@@ -1033,6 +1098,19 @@ export async function getProductTransactionHistoryPage(productId: string, offset
       quantity: -l.quantity, value: l.lineTotal, currency: l.settlement.currency, exchangeRate: l.settlement.exchangeRate,
       reference: `${goodsSettlementNumber(l.settlement.seq)} · ${l.settlement.supplier.name}`,
       notes: l.settlement.notes, recordedByName: l.settlement.createdBy?.name ?? null,
+    });
+  }
+  for (const c of priceChanges) {
+    const cur = c.currency as "CDF" | "USD";
+    rows.push({
+      id: `price-change-${c.id}`, date: c.date, label: "Set New Price",
+      branchName: c.declarerId ? `Declarer — ${c.declarer?.name ?? "—"}` : warehouseDisplayName(centralForHistory?.name ?? "Central Stock", "warehouse"),
+      // Nothing moved: quantity 0; the price itself is NOT a line value (value null), so no total
+      // can ever pick it up. Reference carries the readable event; rate = the one captured at the time.
+      quantity: 0, value: null, currency: cur, exchangeRate: c.exchangeRate,
+      reference: `${unitMoney(c.previousUnitCost, cur)} → ${unitMoney(c.unitCost, cur)} · ${fmt(c.quantity)} on hand`,
+      notes: c.notes, recordedByName: c.createdBy?.name ?? null,
+      priceChange: { previousUnitCost: c.previousUnitCost, unitCost: c.unitCost, currency: c.currency, quantity: c.quantity, pool: c.declarerId ? "declarer" : "central" },
     });
   }
   rows.sort((a, b) => b.date.getTime() - a.date.getTime());

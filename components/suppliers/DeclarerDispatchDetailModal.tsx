@@ -3,7 +3,8 @@ import Link from "next/link";
 import { lineTransportPerUnit } from "@/lib/lineTransport";
 import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, unitMoney, money } from "@/lib/format";
-import type { DeclarerDispatchRow } from "./DeclarerDispatchTable";
+import { formatMoneyByCurrency } from "@/lib/declarerDispatchTotals";
+import { savedDispatchTotals, totalRateNote, type DeclarerDispatchRow } from "./DeclarerDispatchTable";
 
 // Read-only detail view for one Declarer Dispatch (2026-09-14 "declarer dispatch: add driver
 // details only", §10) — no server round trip needed, every field shown here is already on the
@@ -12,9 +13,14 @@ import type { DeclarerDispatchRow } from "./DeclarerDispatchTable";
 // quantity × that stored cost, never a second valuation formula (§9 of the same spec). Driver
 // info shows "Not specified" for historical dispatches recorded before Driver existed (§14) —
 // never a fabricated driver.
-export default function DeclarerDispatchDetailModal({ row, onClose }: { row: DeclarerDispatchRow; onClose: () => void }) {
-  const totalsByCurrency = new Map<string, number>();
-  for (const l of row.lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
+//
+// Goods Value / Transport / Dispatch Total (2026-10-07): the same read model as the table row's
+// cells (savedDispatchTotals → lib/declarerDispatchTotals.ts) — the dispatch's stored line transport,
+// its one Transport payable, is what Central Stock capitalises, so the Total shown here is the
+// dispatch's TRANSACTION value (goods + its transport), never relabelled as Central Stock's carrying value.
+export default function DeclarerDispatchDetailModal({ row, currentRate = null, onClose }: { row: DeclarerDispatchRow; currentRate?: number | null; onClose: () => void }) {
+  const totals = savedDispatchTotals(row, currentRate);
+  const totalNote = totalRateNote(totals);
   const totalQuantity = row.lines.reduce((a, l) => a + l.quantity, 0);
   // Per-line transport (stored LINE amounts, in the dispatch's own transport currency) — shown as
   // "per unit" (amount ÷ quantity) and the line total, only when any line carries transport.
@@ -32,6 +38,7 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
             <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved" : "Pending"}</span></div>
             <div className="review-line"><span className="rl">Declarer</span><span className="rv">{row.declarerName}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.reference || "—"}</span></div>
+            <div className="review-line"><span className="rl">Destination</span><span className="rv">Central Stock</span></div>
           </div>
 
           <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "14px 0 6px", letterSpacing: ".04em" }}>DRIVER DETAILS</div>
@@ -63,12 +70,24 @@ export default function DeclarerDispatchDetailModal({ row, onClose }: { row: Dec
                 <td>TOTAL</td>
                 <td className="num">{fmt(totalQuantity)} Units</td>
                 <td></td>
-                <td className="num">{[...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—"}</td>
+                <td className="num">{formatMoneyByCurrency(totals.goods, money)}</td>
                 {hasTransport && <td></td>}
                 {hasTransport && <td className="num">{money(transportTotal, transportCur)}</td>}
               </tr></tfoot>
             </table>
           </div>
+
+          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", margin: "14px 0 6px", letterSpacing: ".04em" }}>DISPATCH TOTAL</div>
+          <div className="review-block">
+            <div className="review-line"><span className="rl">Goods Value</span><span className="rv num">{formatMoneyByCurrency(totals.goods, money)}</span></div>
+            <div className="review-line"><span className="rl">+ Transport</span><span className="rv num">{totals.transport ? money(totals.transport.amount, totals.transport.currency) : "—"}</span></div>
+            <div className="review-line"><span className="rl">= Dispatch Total</span><span className="rv num">{totals.total ? formatMoneyByCurrency(totals.total, money) : "—"}</span></div>
+          </div>
+          <p className="t-sub" style={{ margin: "6px 2px 0" }}>
+            {totals.transport
+              ? `Transport is this dispatch's own recorded transport (its one Transport payable) — the same amount Central Stock adds to these goods' landed cost, once.${totalNote ? ` Total: ${totalNote}.` : ""}`
+              : "No transport was recorded on this dispatch, so nothing beyond the goods value reached Central Stock from it."}
+          </p>
 
           <label className="field-label" style={{ marginTop: 14 }}>Notes</label>
           <p style={{ fontSize: 13 }}>{row.notes || "—"}</p>

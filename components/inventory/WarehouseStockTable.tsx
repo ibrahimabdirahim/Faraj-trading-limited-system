@@ -7,6 +7,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import EditProductForm from "@/components/products/EditProductForm";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
+import SetStockPriceModal from "./SetStockPriceModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import { fmt, unitMoney } from "@/lib/format";
 import { useSortableRows } from "@/lib/useSortableRows";
@@ -46,14 +47,17 @@ const SORTERS = { quantity: (r: StockRow) => r.available };
 // view/edit implementation, never a second Inventory-specific one. There is deliberately no
 // delete action here — see the Products page for why (product deletion was removed entirely).
 export default function WarehouseStockTable({
-  warehouses, stockByWarehouse, productCatalog, categories, canEdit, tz,
+  warehouses, stockByWarehouse, productCatalog, categories, canEdit, canSetPrice = false, tz,
 }: {
   warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]>;
-  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; tz: string;
+  productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
+  // Set New Price (2026-10-07) — inventory "edit" (the same grant as a Stock Adjustment).
+  canSetPrice?: boolean; tz: string;
 }) {
   const warehouseId = warehouses[0]?.id ?? "";
   const [q, setQ] = useState("");
   const [viewing, setViewing] = useState<ProductRow | null>(null);
+  const [pricing, setPricing] = useState<StockRow | null>(null);
   const productById = useMemo(() => new Map(productCatalog.map((p) => [p.id, p])), [productCatalog]);
 
   const rows = useMemo(() => {
@@ -136,6 +140,7 @@ export default function WarehouseStockTable({
                     <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                       {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}
+                      {canSetPrice && product && r.available > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
                       {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
                     </td>
                   </tr>
@@ -149,6 +154,10 @@ export default function WarehouseStockTable({
         <Icon name="info" size={12} />Branch selling prices are set by each branch separately and never shown here.
       </div>
       {viewing && <ProductDetailModal key={viewing.id} productId={viewing.id} productName={viewing.name} supplierPrice={viewing.supplierPrice} valuation={viewing.valuation} onClose={() => setViewing(null)} />}
+      {pricing && (
+        <SetStockPriceModal scope="central" productId={pricing.productId} productName={pricing.productName} unit={pricing.unit} quantity={pricing.available}
+          currentUnitCost={pricing.unitCost} currency={pricing.costCurrency as "CDF" | "USD"} onClose={() => setPricing(null)} />
+      )}
     </div>
   );
 }

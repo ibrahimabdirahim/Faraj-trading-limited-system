@@ -144,7 +144,7 @@ describe("real database — an approved Declarer Dispatch enters Central Stock a
     } finally { await w.cleanup(); }
   });
 
-  test("4: currency — a USD transport on a CDF-landed line is expressed at the CURRENT company rate (a dispatch stores no rate of its own), per unit", async (t) => {
+  test("4: currency — a USD transport on a CDF-landed line is expressed per unit at the company rate: for a dispatch with no captured rate (every one approved before 2026-10-07) that is the CURRENT rate", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const central = await getCentralBranch(); if (!central) return t.skip("no Central Branch configured");
     // A rate must exist for anything to convert; insert one only when none does (never mutate an existing row).
@@ -220,11 +220,12 @@ describe("real database — an approved Declarer Dispatch enters Central Stock a
 });
 
 describe("source — exactly one fold, in the one costing seam; the pure formula/engine and Declarer Stock never read dispatch transport", () => {
-  test("getCentralStockCostEvents selects DeclarerDispatchLine.transportCost + the dispatch's lineAllocated Transport currency and adds the per-unit share on top of the snapshot, at the CURRENT rate (`rate`) — there is no dispatch rate to read", () => {
+  test("getCentralStockCostEvents selects DeclarerDispatchLine.transportCost + the dispatch's lineAllocated Transport currency + the dispatch's captured exchangeRate, and adds the per-unit share on top of the snapshot at that captured rate (current rate only for a legacy dispatch with none)", () => {
     const src = code("lib/distribution.ts");
-    assert.match(src, /productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,\n\s+dispatch: \{ select: \{ date: true, createdAt: true, transports: \{ where: \{ lineAllocated: true \}, select: \{ currency: true \} \} \} \},/);
-    assert.match(src, /const transportCurrency = l\.dispatch\.transports\[0\]\?\.currency \?\? l\.currency;\n\s+const dispatchShare = transportPerUnit\(l, l\.currency, transportCurrency, rate\);\n\s+const unitWithTransport = l\.unitCost \+ dispatchShare;[\s\S]*?push\(l\.productId, l\.quantity, l\.dispatch\.date, l\.dispatch\.createdAt, "declarer dispatch \(snapshotted landed cost\)", costFrom\(unitWithTransport, l\.currency, productCurrency\), dispatchShare \? costFrom\(dispatchShare, l\.currency, productCurrency\) : undefined\);/);
-    assert.doesNotMatch(read("database/prisma/schema.prisma").slice(read("database/prisma/schema.prisma").indexOf("model DeclarerDispatch {"), read("database/prisma/schema.prisma").indexOf("model DeclarerDispatchLine {")), /exchangeRate/, "DeclarerDispatch stores no exchange rate");
+    assert.match(src, /productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,\n\s+dispatch: \{ select: \{ date: true, createdAt: true, exchangeRate: true, transports: \{ where: \{ lineAllocated: true \}, select: \{ currency: true \} \} \} \},/);
+    assert.match(src, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;\n\s+const transportCurrency = l\.dispatch\.transports\[0\]\?\.currency \?\? l\.currency;\n\s+const dispatchShare = transportPerUnit\(l, l\.currency, transportCurrency, dispatchRate\);\n\s+const unitWithTransport = l\.unitCost \+ dispatchShare;/);
+    // 2026-10-07: DeclarerDispatch.exchangeRate — the company rate captured at approval (see tests/declarerDispatchTransportCosting.test.ts).
+    assert.match(read("database/prisma/schema.prisma").slice(read("database/prisma/schema.prisma").indexOf("model DeclarerDispatch {"), read("database/prisma/schema.prisma").indexOf("model DeclarerDispatchLine {")), /exchangeRate\s+Float\?/);
     assert.match(src, /transportInCurrency\(line\.transportCost, transportCurrency as "CDF" \| "USD", lineCurrency as "CDF" \| "USD", rateForConversion\) \?\? 0;/, "unconvertible → 0, never fabricated");
   });
   test("the stored snapshot is untouched: createDeclarerDispatch still snapshots the plain landed cost and stores transport beside it, never inside unitCost; the pure formula/engine and Declarer Stock never see dispatch transport", () => {
@@ -334,7 +335,8 @@ describe("breakdown (2026-10-01) — the SAME landed figures decomposed into goo
     const dist = code("lib/distribution.ts");
     assert.match(dist, /export type CentralStockCostEvent = StockCostEvent & \{ transport\?: StockUnitCost \};/);
     assert.match(dist, /const averages = centralRequested \? computeMovingAverageCosts\(events\) : new Map<string, MovingAverageCost>\(\);/);
-    assert.match(dist, /computeMovingAverageCosts\(events\.map\(\(e\) => \(e\.quantity > 0 \? \{ \.\.\.e, cost: e\.transport \?\? ZERO_COST \} : e\)\)\)/, "the same events, transport portion only");
+    // Set New Price (2026-10-07): a reprice event restarts the transport portion at 0 in the second walk; everything else is unchanged.
+    assert.match(dist, /computeMovingAverageCosts\(events\.map\(\(e\) => \(e\.reprice \? \{ \.\.\.e, reprice: ZERO_COST \} : e\.quantity > 0 \? \{ \.\.\.e, cost: e\.transport \?\? ZERO_COST \} : e\)\)\)/, "the same events, transport portion only");
     assert.equal((dist.match(/computeMovingAverageCosts\(/g) ?? []).length, 2, "exactly the two walks, nowhere else");
     assert.match(dist, /goodsUnitCost: unit\.native - tUnit\.native, goodsValue: available \* \(unit\.native - tUnit\.native\)/);
     const table = code("components/inventory/WarehouseStockTable.tsx");

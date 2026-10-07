@@ -10,6 +10,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { fmt, fmtDate, money } from "@/lib/format";
+import { declarerDispatchTotals, formatMoneyByCurrency, type DeclarerDispatchTotals } from "@/lib/declarerDispatchTotals";
 import { approveDeclarerDispatch, unapproveDeclarerDispatch, deleteDeclarerDispatch } from "@/app/actions";
 import DeclarerDispatchForm from "./DeclarerDispatchForm";
 import DeclarerDispatchDetailModal from "./DeclarerDispatchDetailModal";
@@ -22,6 +23,9 @@ export type DeclarerDispatchRow = {
   declarerId: string; declarerName: string; driverId: string | null; driverName: string; driverNo: string;
   advanceAmount: number; advanceCurrency: string;
   status: string; locked: boolean; notes: string; transports: ExistingTransport[];
+  // DeclarerDispatch.exchangeRate — the company rate captured at approval (null before approval or for
+  // a legacy dispatch); the rate Central Stock values this dispatch's cross-currency transport at.
+  exchangeRate: number | null;
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string; transportCost?: number }[];
 };
 
@@ -96,19 +100,31 @@ function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, c
           onSuccess={() => { setConfirmDelete(false); toast("Declarer dispatch voided", row.declarerName); router.refresh(); }}
         />
       )}
-      {viewing && <DeclarerDispatchDetailModal row={row} onClose={() => setViewing(false)} />}
+      {viewing && <DeclarerDispatchDetailModal row={row} currentRate={currentRate ?? null} onClose={() => setViewing(false)} />}
     </div>
   );
 }
 
-// Every line's own quantity × unitCost, grouped by the currency it was actually snapshotted in
-// (never assumed single-currency — a dispatch can in theory mix declarer-stock currencies across
-// its lines) — the SAME figure the Detail modal/Print/Report all compute from these same stored
-// fields, never a second valuation formula.
-function goodsValueOf(lines: { quantity: number; unitCost: number; currency: string }[]): string {
-  const totalsByCurrency = new Map<string, number>();
-  for (const l of lines) totalsByCurrency.set(l.currency, (totalsByCurrency.get(l.currency) ?? 0) + l.quantity * l.unitCost);
-  return [...totalsByCurrency.entries()].map(([cur, v]) => money(v, cur as "CDF" | "USD")).join(" · ") || "—";
+// Goods Value / Transport / Total (2026-10-07) all come from the ONE saved-dispatch read model
+// (lib/declarerDispatchTotals.ts): every line's own quantity × unitCost grouped by the currency it
+// was actually snapshotted in, the dispatch's stored line transport (= its one Transport payable),
+// and their sum with the transport expressed exactly as Central Stock capitalises it — the SAME
+// figures the Detail modal and the print document show, never a second valuation formula.
+export function savedDispatchTotals(row: Pick<DeclarerDispatchRow, "lines" | "transports" | "exchangeRate">, currentRate: number | null | undefined): DeclarerDispatchTotals {
+  return declarerDispatchTotals({
+    lines: row.lines,
+    transportCurrency: row.transports.find((t) => t.lineAllocated)?.currency ?? row.transports[0]?.currency ?? null,
+    exchangeRate: row.exchangeRate,
+  }, currentRate);
+}
+const moneyList = (list: DeclarerDispatchTotals["goods"]) => formatMoneyByCurrency(list, money);
+// Secondary line under a converted Total: which rate the transport was expressed at — the one
+// captured on the dispatch at approval, or (legacy dispatch, no captured rate) the current company rate.
+export function totalRateNote(t: DeclarerDispatchTotals): string | null {
+  if (!t.rate) return null;
+  if (!t.total) return "transport can't be expressed in the goods currency — no exchange rate";
+  if (!t.converted) return null;
+  return `transport at ${fmt(t.rate.value)} FC/$ (${t.rate.source === "captured" ? "rate captured at approval" : "current rate — none captured"})`;
 }
 
 export default function DeclarerDispatchTable({ rows, declarers, drivers, canApprove, canEdit, canDelete, canCreateTransport, currentRate, tz }: {
@@ -135,24 +151,32 @@ export default function DeclarerDispatchTable({ rows, declarers, drivers, canApp
           <SortableHeader label="Driver" sortKey="driver" activeKey={sortKey} dir={sortDir} onSort={onSort} />
           <SortableHeader label="Products" sortKey="products" activeKey={sortKey} dir={sortDir} onSort={onSort} />
           <SortableHeader label="Goods Value" sortKey="goodsValue" activeKey={sortKey} dir={sortDir} onSort={onSort} className="num" />
+          <SortableHeader label="Transport" sortKey="transport" activeKey={sortKey} dir={sortDir} onSort={onSort} className="num" />
+          <SortableHeader label="Total" sortKey="total" activeKey={sortKey} dir={sortDir} onSort={onSort} className="num" />
           <SortableHeader label="Destination" sortKey="destination" activeKey={sortKey} dir={sortDir} onSort={onSort} />
           <SortableHeader label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={onSort} />
           <th></th>
         </tr></thead>
         <tbody>
-          {sorted.map((r) => (
+          {sorted.map((r) => { const t = savedDispatchTotals(r, currentRate); const note = totalRateNote(t); return (
             <tr key={r.id}>
               <td className="num">{fmtDate(r.date)}</td>
               <td className="t-sub">{r.reference || "—"}</td>
               <td className="t-name">{r.declarerName}</td>
               <td className="t-sub">{r.driverName || "—"}{r.driverNo ? ` (${r.driverNo})` : ""}</td>
               <td className="t-sub">{r.lines.map((l) => `${l.productName} ×${fmt(l.quantity)}`).join(", ")}</td>
-              <td className="num" style={{ fontWeight: 600 }}>{goodsValueOf(r.lines)}</td>
+              <td className="num" style={{ fontWeight: 600 }}>{moneyList(t.goods)}</td>
+              {/* The dispatch's own transport as recorded (its one Transport payable) — "—" only when the dispatch genuinely carries none. */}
+              <td className="num">{t.transport ? money(t.transport.amount, t.transport.currency) : <span className="t-sub">—</span>}</td>
+              <td className="num" style={{ fontWeight: 640 }}>
+                {t.total ? moneyList(t.total) : <span className="t-sub" title={note ?? undefined}>—</span>}
+                {t.total && note && <div className="t-sub" style={{ fontWeight: 400 }}>{note}</div>}
+              </td>
               <td className="t-sub">Central Stock</td>
               <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
               <td><RowActions row={r} declarers={declarers} drivers={drivers} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canCreateTransport={canCreateTransport} currentRate={currentRate} tz={tz} /></td>
             </tr>
-          ))}
+          ); })}
         </tbody>
       </table>
     </div>

@@ -7,6 +7,7 @@ import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import EditProductForm from "@/components/products/EditProductForm";
 import DeclarerStockDetailModal from "./DeclarerStockDetailModal";
+import SetStockPriceModal from "./SetStockPriceModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import type { DeclarerStockGroup } from "@/lib/declarers";
 
@@ -27,11 +28,12 @@ const SORTERS = {
 };
 
 export default function DeclarerStockGroupModal({
-  group, productCatalog, categories, canEdit, onClose, tz,
+  group, productCatalog, categories, canEdit, canSetPrice = false, onClose, tz,
 }: {
-  group: DeclarerStockGroup; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; onClose: () => void; tz: string;
+  group: DeclarerStockGroup; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; canSetPrice?: boolean; onClose: () => void; tz: string;
 }) {
   const [viewingProductId, setViewingProductId] = useState<string | null>(null);
+  const [pricing, setPricing] = useState<DeclarerStockGroup["rows"][number] | null>(null);
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(group.rows, SORTERS);
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
@@ -55,7 +57,7 @@ export default function DeclarerStockGroupModal({
                       <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                       <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
                       {/* Declarer Unit Cost = this declarer's Average Landed Purchase Cost (lib/declarerStockCost.ts) — server value. */}
-                      <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}</td>
+                      <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}{r.priceSet && <div className="txf-cell-note">Price set {r.priceSet.date}</div>}</td>
                       <td className="num" style={{ fontWeight: 640 }}>
                         <div>{fmt(r.stockValueCdf)} FC</div>
                         <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
@@ -63,6 +65,7 @@ export default function DeclarerStockGroupModal({
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
                       <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
+                        {canSetPrice && r.quantity > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
                         {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
                       </td>
                     </tr>
@@ -81,6 +84,10 @@ export default function DeclarerStockGroupModal({
       </div>
       {viewingProductId && (
         <DeclarerStockDetailModal key={viewingProductId} declarerId={group.declarerId} productId={viewingProductId} onClose={() => setViewingProductId(null)} />
+      )}
+      {pricing && (
+        <SetStockPriceModal scope="declarer" declarerId={group.declarerId} declarerName={group.declarerName} productId={pricing.productId} productName={pricing.productName} unit={pricing.unit}
+          quantity={pricing.quantity} currentUnitCost={pricing.unitCost} currency={pricing.currency as "CDF" | "USD"} onClose={() => setPricing(null)} />
       )}
     </div>
   );

@@ -50,7 +50,7 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                 </div>
                 {/* Unit Cost = this declarer's Average Landed Purchase Cost of this product
                     (lib/declarerStockCost.ts) — server value; Stock Value = quantity × it. */}
-                <div className="review-line"><span className="rl">Unit Cost{detail.unitCostSource === "no-purchase-history" ? " (no purchase history — 0)" : " (Avg Landed Purchase Cost)"}</span><span className="rv num">{unitMoney(detail.unitCost, cur(detail.currency))}</span></div>
+                <div className="review-line"><span className="rl">Unit Cost{detail.priceSet ? ` (price set ${detail.priceSet.date}${detail.purchasedQuantity ? ", later purchases averaged in" : ""})` : detail.unitCostSource === "no-purchase-history" ? " (no purchase history — 0)" : " (Avg Landed Purchase Cost)"}</span><span className="rv num">{unitMoney(detail.unitCost, cur(detail.currency))}</span></div>
                 <div className="review-line"><span className="rl">Stock Value</span><span className="rv num" style={{ fontWeight: 700 }}>{money(detail.stockValue, cur(detail.currency))}</span></div>
               </div>
 

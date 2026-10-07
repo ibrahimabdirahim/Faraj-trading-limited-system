@@ -381,10 +381,10 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                         {canRecordTransport && <div className="review-line"><span className="rl">Total Transport</span><span className="rv num">{money(transportTotal, tCur)}</span></div>}
                         <div className="review-line"><span className="rl" style={{ fontWeight: 700 }}>Grand Total</span><span className="rv num" style={{ fontWeight: 700 }}>{summary.grandTotal != null ? money(summary.grandTotal, tCur) : "—"}</span></div>
                         {summary.converted && summary.rate != null && (
-                          <div className="t-sub" style={{ padding: "6px 0" }}>Goods valued in {sourceCurrencies.filter((c) => c !== tCur).join(", ")} are shown in {tCur} at the company rate of {fmt(summary.rate)} FC per $1 — the same rate Faraj OS applies to every dispatch value; the lines themselves keep their own landed-cost currency.</div>
+                          <div className="t-sub" style={{ padding: "6px 0" }}>Goods valued in {sourceCurrencies.filter((c) => c !== tCur).join(", ")} are shown in {tCur} at the company rate of {fmt(summary.rate)} FC per $1 — the rate captured on this dispatch when it is approved, which Central Stock then uses for its transport and landed cost; the lines themselves keep their own landed-cost currency.</div>
                         )}
                         {summary.grandTotal == null && (
-                          <div className="t-sub" style={{ padding: "6px 0", color: "var(--crit)" }}>No company exchange rate is set, so goods valued in {summary.unconvertible.join(", ")} can&apos;t be expressed in {tCur} and the total can&apos;t be calculated. Set the rate in Settings, or select {summary.unconvertible[0]} to total in the goods&apos; own currency.</div>
+                          <div className="t-sub" style={{ padding: "6px 0", color: "var(--crit)" }}>No company exchange rate is set, so goods valued in {summary.unconvertible.join(", ")} can&apos;t be expressed in {tCur} and the total can&apos;t be calculated — and a dispatch whose transport or goods need a conversion can&apos;t be approved until a rate is set. Set the rate in Settings, or select {summary.unconvertible[0]} to total in that currency.</div>
                         )}
                       </div>
                     )}

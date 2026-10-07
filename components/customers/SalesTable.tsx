@@ -25,6 +25,7 @@ type Customer = { id: string; name: string; balanceCdf: number; balanceUsd: numb
 export type SaleRow = {
   id: string; version: number; seq: number; customerId: string; customerName: string; date: string; referenceNumber: string;
   amountCdf: number; amountUsd: number; currency: string; exchangeRate: number | null; notes: string; createdByName: string;
+  stockAccounted: boolean;
   lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number }[];
   voided: boolean; voidReason: string;
 };
@@ -65,7 +66,7 @@ function RowActions({ row, customers, products, canCreateProduct, canEdit, canDe
           customers={customers} products={products} canCreateProduct={canCreateProduct} tz={tz}
           sale={{
             id: row.id, version: row.version, customerId: row.customerId, date: row.date, referenceNumber: row.referenceNumber,
-            currency: row.currency, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines,
+            currency: row.currency, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines, stockAccounted: row.stockAccounted,
           }}
         />
       )}

@@ -36,7 +36,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, warehouseDisplayName } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, unitMoney, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow, startOfDayInZone, endOfDayInZone, civilTimeInZone, businessDateOfInstant } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
@@ -55,6 +55,7 @@ import { fetchMergedBranchPayments, type BranchPaymentMergedRow } from "@/lib/br
 import { fetchBranchTransfers, type BranchTransferRow } from "@/lib/branchTransfers";
 import { BRANCH_PAYMENT_SOURCE, resolveBranchPaymentLink, recomputeLinkedDailyReportTotals, syncApprovalToLinkedPayments, syncApprovalToLinkedReport, createLinkedBranchPaymentForReport, dailyReportCashUpdateData } from "@/lib/branchDailyLink";
 import { recentSubmitWindow, DUPLICATE_SUBMIT_ERROR } from "@/lib/dedup";
+import { recordStockPriceChange, type StockPriceChangeInput } from "@/lib/stockPriceChange";
 import { PROFIT_ADJUSTMENT_TYPES, PROFIT_ADJUSTMENT_TYPE_LABELS, signedAdjustmentAmount, type ProfitAdjustmentType } from "@/lib/profitAdjustmentMath";
 import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
@@ -2985,14 +2986,30 @@ export async function deleteDeclarerDispatch(id: string, password: string) {
 export async function approveDeclarerDispatch(id: string) {
   return withPerf("action:approveDeclarerDispatch", async () => {
     const user = await requirePermission("inventory", "approve");
-    const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true, lines: { include: { product: true } } } });
+    const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true, lines: { include: { product: true } }, transports: { where: { lineAllocated: true }, select: { currency: true } } } });
     if (!existing) return { ok: false, error: "Dispatch not found." };
     if (existing.status === "approved") return { ok: false, error: "This dispatch is already approved." };
+    // THE RATE THE GOODS ENTER CENTRAL STOCK AT (2026-10-07 "Declarer → Central transport costing"):
+    // Central Stock values each line at its snapshotted landed cost plus this dispatch's own
+    // transport share (getCentralStockCostEvents, lib/distribution.ts). Whenever that needs a
+    // currency conversion — the transport is in a different currency than the goods' landed cost,
+    // or the landed cost is in a different currency than the product's catalog currency — the
+    // company rate in force NOW is captured on the dispatch (DeclarerDispatch.exchangeRate) and
+    // used forever, instead of whatever rate applies when the stock is later read. With no company
+    // rate configured such a dispatch cannot be valued (the transport would silently contribute 0),
+    // so approval is refused with the reason — never a guessed rate, never a silent omission.
+    const transportCurrency = existing.transports[0]?.currency ?? null;
+    const needsRate = existing.lines.some((l) => (l.transportCost > 0 && transportCurrency !== null && transportCurrency !== l.currency) || l.product.currency !== l.currency);
+    const currentRate = (await getCurrentExchangeRate())?.rate ?? null;
+    if (needsRate && !(currentRate && currentRate > 0)) {
+      const example = existing.lines.find((l) => (l.transportCost > 0 && transportCurrency !== null && transportCurrency !== l.currency) || l.product.currency !== l.currency)!;
+      return { ok: false, error: `No company exchange rate is set, so this dispatch's ${example.transportCost > 0 && transportCurrency && transportCurrency !== example.currency ? `${transportCurrency} transport` : `${example.currency} landed cost`} can't be expressed in ${example.transportCost > 0 && transportCurrency && transportCurrency !== example.currency ? example.currency : example.product.currency} for Central Stock. Set the rate in Settings → Exchange Rate, then approve.` };
+    }
     try {
       await withAdvisoryLock(LOCK.DECLARER_STOCK, existing.declarerId, async (tx) => {
         const stockCheck = await checkDeclarerDispatchStock(existing.declarerId, existing.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), { excludeDispatchId: existing.id, client: tx });
         if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
-        const claim = await tx.declarerDispatch.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id } });
+        const claim = await tx.declarerDispatch.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id, exchangeRate: currentRate && currentRate > 0 ? currentRate : null } });
         if (claim.count === 0) throw new RejectedError("This dispatch was already approved by someone else.");
       });
     } catch (err) {
@@ -3392,7 +3409,7 @@ function describeSettlementLines(lines: unknown[]): string {
 export async function getCentralStockAvailabilityAction(): Promise<Record<string, number>> {
   const user = await getCurrentUser();
   if (!user) redirect("/os");
-  if (!(await hasPermission(user.id, "branches", "view")) && !(await hasPermission(user.id, "suppliers", "view")) && !(await hasPermission(user.id, "daily-reports", "create"))) throw new Error("You do not have permission to do this.");
+  if (!(await hasPermission(user.id, "branches", "view")) && !(await hasPermission(user.id, "suppliers", "view")) && !(await hasPermission(user.id, "daily-reports", "create")) && !(await hasPermission(user.id, "customers", "create"))) throw new Error("You do not have permission to do this.");
   return getCentralStockAvailability();
 }
 
@@ -4882,6 +4899,21 @@ export type StockAdjustmentInput = {
 
 // The documented manual mechanism for any stock correction — a single signed StockMovement of
 // type "adjustment". See getWarehouseStockMaps in lib/distribution.ts.
+// SET NEW PRICE (2026-10-07) — Central Stock (declarerId null) or one declarer's stock. The rules,
+// the lock and the stale/duplicate guards live in lib/stockPriceChange.ts (one writer); this is the
+// permission + audit + revalidation wrapper, same shape as createStockAdjustment below.
+export async function setStockPrice(input: StockPriceChangeInput) {
+  const user = await requirePermission("inventory", "edit");
+  const res = await recordStockPriceChange(input, user.id);
+  if (!res.ok) return res;
+  await audit(user.id, "create", "StockPriceChange", `Set New Price: ${res.productName}${res.declarerName ? ` (Declarer Stock — ${res.declarerName})` : " (Central Stock)"} · ${unitMoney(res.previousUnitCost, res.currency as "CDF" | "USD")} → ${unitMoney(res.unitCost, res.currency as "CDF" | "USD")} · ${fmt(res.quantity)} on hand${input.notes?.trim() ? ` — ${input.notes.trim()}` : ""}`);
+  revalidatePath("/dashboard");
+  revalidatePath("/inventory");
+  revalidatePath("/products");
+  revalidatePath("/reports");
+  return { ok: true as const, id: res.id };
+}
+
 export async function createStockAdjustment(input: StockAdjustmentInput) {
   const user = await requirePermission("inventory", "edit");
   if (!input.branchId || !input.productId || !input.quantity) return { ok: false, error: "Branch, product, and a non-zero quantity are required." };
@@ -5136,10 +5168,22 @@ export async function createCustomerSale(input: CustomerSaleInput) {
   if (!customer) return { ok: false, error: "Customer not found." };
   const currency = input.currency || "CDF";
   const { amountCdf, amountUsd } = resolveCustomerSaleAmounts(currency, lines, Number(input.amountCdf) || 0, Number(input.amountUsd) || 0);
+  // CENTRAL STOCK (2026-10-07): goods sold leave Central Stock, and a sale is live the instant it
+  // is created (no draft/approval state), so creation IS the authoritative stock-out event. The
+  // lines must fit what Central Stock holds — checked by the ONE canonical gate inside the same
+  // transaction that writes them, under the Central Branch's stock lock (lock order: CREATE_DEDUP,
+  // then WAREHOUSE_STOCK — always last). The deduction itself is read live from the sale's own
+  // lines (getWarehouseStockMaps' customerSaleOut bucket, `stockAccounted: true`) — nothing is
+  // written to stock here, so a retry, a refresh or a re-read can never deduct twice; the
+  // duplicate-submission guard below keeps a double-click from creating a second sale at all.
+  const central = await getCentralBranch();
+  if (!central) return { ok: false, error: "No Central Stock location is configured yet — ask an administrator to set one up." };
 
   let sale;
   try {
-    sale = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.customerId, async (tx) => {
+    sale = await withAdvisoryLocks([[LOCK.CREATE_DEDUP, input.customerId], [LOCK.WAREHOUSE_STOCK, central.id]], async (tx) => {
+      const stock = await checkCentralStockAvailability(lines, { client: tx });
+      if (!stock.ok) throw new RejectedError(stock.error);
       const dup = await tx.customerSale.findFirst({
         where: { customerId: input.customerId, date: parseBusinessDate(input.date), amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -5147,7 +5191,7 @@ export async function createCustomerSale(input: CustomerSaleInput) {
       return tx.customerSale.create({
         data: {
           customerId: input.customerId, date: parseBusinessDate(input.date), referenceNumber: input.referenceNumber || "",
-          currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", createdById: user.id,
+          currency, amountCdf, amountUsd, exchangeRate: input.exchangeRate ?? null, notes: input.notes || "", createdById: user.id, stockAccounted: true,
           lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unit: l.unit || "", unitPrice: l.unitPrice, lineTotal: calculateLineTotal(l.quantity, l.unitPrice) })) },
         },
       });
@@ -5176,15 +5220,27 @@ export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
   if (lines.some((l) => l.unitPrice < 0)) return { ok: false, error: "Selling price can't be negative." };
   const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
   if (!customer) return { ok: false, error: "Customer not found." };
-  const voidCheck = await prisma.customerSale.findUnique({ where: { id: input.id }, select: { voidedAt: true } });
+  const voidCheck = await prisma.customerSale.findUnique({ where: { id: input.id }, select: { voidedAt: true, stockAccounted: true, lines: { select: { productId: true, quantity: true } } } });
   if (!voidCheck) return { ok: false, error: "Sale not found." };
   if (voidCheck.voidedAt) return { ok: false, error: "This sale has been voided and can no longer be edited." };
   const currency = input.currency || "CDF";
   const { amountCdf, amountUsd } = resolveCustomerSaleAmounts(currency, lines, Number(input.amountCdf) || 0, Number(input.amountUsd) || 0);
+  // CENTRAL STOCK (2026-10-07) — same gate as createCustomerSale, inside the same stock-locked
+  // transaction that rewrites the lines. This sale's OWN current lines are already deducted from
+  // the live figure, so they are released before the comparison (the edit replaces them): only
+  // the final saved quantities ever count, never old + new. A sale saved before stock accounting
+  // existed (stockAccounted false) stays a purely financial record — its edit takes no lock and
+  // runs no gate, and it is never retroactively deducted.
+  const central = voidCheck.stockAccounted ? await getCentralBranch() : null;
+  if (voidCheck.stockAccounted && !central) return { ok: false, error: "No Central Stock location is configured yet — ask an administrator to set one up." };
 
   let sale;
   try {
-    sale = await prisma.$transaction(async (tx) => {
+    const runUpdate = async (tx: PrismaOrTx) => {
+      if (voidCheck.stockAccounted) {
+        const stock = await checkCentralStockAvailability(lines, { client: tx, release: voidCheck.lines });
+        if (!stock.ok) throw new RejectedError(stock.error);
+      }
       const claim = await tx.customerSale.updateMany({
         where: { id: input.id, version: input.version, voidedAt: null },
         data: {
@@ -5196,7 +5252,8 @@ export async function updateCustomerSale(input: CustomerSaleUpdateInput) {
       await tx.customerSaleLine.deleteMany({ where: { saleId: input.id } });
       await tx.customerSaleLine.createMany({ data: lines.map((l) => ({ saleId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unit: l.unit || "", unitPrice: l.unitPrice, lineTotal: calculateLineTotal(l.quantity, l.unitPrice) })) });
       return tx.customerSale.findUniqueOrThrow({ where: { id: input.id } });
-    });
+    };
+    sale = central ? await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, central.id, runUpdate) : await prisma.$transaction(runUpdate);
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
@@ -5226,8 +5283,10 @@ export async function deleteCustomerSale(id: string, password: string) {
 // removes the row (history stays intact and queryable), just marks it excluded from every
 // balance/statement calculation going forward (see foldCustomerBalance's callers, all of which
 // filter `voidedAt: null`). Mirrors voidSupplierPurchase's soft-void convention exactly. No stock
-// reversal here — CustomerSale never touched stock in the first place (see that model's own
-// comment on the deliberate v1 scope boundary).
+// write here either: a stock-accounted sale's units are read live from its lines while
+// `voidedAt` is null (getWarehouseStockMaps' customerSaleOut bucket), so voiding releases them
+// back to Central Stock by the same switch that reverses its receivable effect — never a second,
+// compensating movement, and nothing to double-reverse on a retry.
 export async function voidCustomerSale(id: string, reason: string, password: string) {
   const user = await requirePermission("customers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
@@ -5457,6 +5516,7 @@ export async function getCustomerSalesPage(offset: number, filters: CustomerSale
     id: s.id, version: s.version, seq: s.seq, customerId: s.customerId, customerName: s.customer.name, date: fmtDateInput(s.date),
     referenceNumber: s.referenceNumber, amountCdf: s.amountCdf, amountUsd: s.amountUsd, currency: s.currency, exchangeRate: s.exchangeRate, notes: s.notes,
     createdByName: s.createdBy?.name ?? "—",
+    stockAccounted: s.stockAccounted,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
     voided: !!s.voidedAt, voidReason: s.voidReason,
   }));

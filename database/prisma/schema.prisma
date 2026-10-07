@@ -93,6 +93,7 @@ model User {
   driverOpeningBalancesUpdated      DriverOpeningBalance[]      @relation("DriverOpeningBalanceUpdatedBy")
   declarerOpeningStockCreated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockCreatedBy")
   declarerOpeningStockUpdated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockUpdatedBy")
+  stockPriceChangesCreated          StockPriceChange[]          @relation("StockPriceChangeCreatedBy")
   customerSalesCreated              CustomerSale[]              @relation("CustomerSaleCreatedBy")
   customerSalesVoided               CustomerSale[]              @relation("CustomerSaleVoidedBy")
   customerPaymentsCreated           CustomerPayment[]
@@ -339,6 +340,7 @@ model Product {
   declarerDispatchLines   DeclarerDispatchLine[]
   customerSaleLines       CustomerSaleLine[]
   declarerOpeningStock    DeclarerOpeningStock[]
+  priceChanges            StockPriceChange[]
 }
 
 // Each branch sets its own selling price per product
@@ -1877,6 +1879,7 @@ model Declarer {
   goodsReceipts  GoodsReceipt[]
   openingBalance DeclarerOpeningBalance?
   openingStock   DeclarerOpeningStock[]
+  priceChanges   StockPriceChange[]
 }
 
 // The person physically transporting goods on a Declarer Dispatch (2026-09-14 "add driver to
@@ -1990,6 +1993,51 @@ model DeclarerOpeningStock {
   @@index([productId])
 }
 
+// SET NEW PRICE (2026-10-07) — a deliberate, dated INVENTORY VALUATION event: "from now on, the
+// units of this product on hand are worth `unitCost` each". One row per change, additive, never an
+// edit of any purchase, dispatch or movement. Two scopes, decided by `declarerId`:
+//   • null       — CENTRAL STOCK: getCentralStockCostEvents (lib/distribution.ts) emits it as a
+//                  quantity-0 "reprice" event and the ONE moving-average engine (lib/stockCosting.ts)
+//                  sets the running price to it in business-date order; stock already on hand is
+//                  carried at the new price, later receipts blend against it through the unchanged
+//                  Central Stock Price formula, outflows leave at it. The goods/dispatch-transport
+//                  breakdown restarts at the new price (transport portion 0) — the new price IS the
+//                  whole landed cost from then on.
+//   • a declarer — DECLARER STOCK: getDeclarerStockRows (lib/declarers.ts) restarts that
+//                  declarer+product's landed-cost pool at this row: `quantity` (the stock on hand
+//                  when the price was set, read on the server under the declarer's stock lock)
+//                  re-enters the pool at `unitCost` exactly like a DeclarerOpeningStock line, and
+//                  only purchases recorded after it join the average (lib/declarerStockCost.ts's
+//                  formula is unchanged). A later Declarer Dispatch therefore snapshots the new
+//                  landed cost onto its lines — the price Central Stock receives.
+// `currency` is the pool's own valuation currency (Central: the product's catalog currency; a
+// declarer: the currency of its purchase pool) — never chosen freely, never converted. `exchangeRate`
+// is the company rate in force when the price was set (null when none existed), used only to show
+// the other currency. `previousUnitCost` is what the user saw when they confirmed — the server
+// refuses a stale dialog (the price moved meanwhile). Nothing here touches Product.baseCost, any
+// balance, cash, or a historical transaction; a wrong price is corrected by setting another one.
+model StockPriceChange {
+  id               String    @id @default(cuid())
+  productId        String
+  product          Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  declarerId       String?
+  declarer         Declarer? @relation(fields: [declarerId], references: [id], onDelete: Cascade)
+  unitCost         Float
+  currency         String
+  exchangeRate     Float?
+  previousUnitCost Float
+  quantity         Float
+  date             DateTime
+  notes            String    @default("")
+  createdById      String?
+  createdBy        User?     @relation("StockPriceChangeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt        DateTime  @default(now())
+
+  @@index([productId])
+  @@index([declarerId])
+  @@index([date])
+}
+
 // A payment toward a Declarer's own outstanding balance (quantity × declarationFee across every
 // purchase under this declarer, minus every approved payment here) — deliberately mirrors
 // SupplierPayment's exact shape/fields (including the "both" cross-currency settlement
@@ -2085,6 +2133,15 @@ model DeclarerDispatch {
   notes           String    @default("")
   status          String    @default("pending") // pending | approved
   locked          Boolean   @default(false)
+  // The company FC/$ rate (CDF per 1 USD, the ExchangeRate timeline's current row) captured by
+  // approveDeclarerDispatch at the moment the goods enter Central Stock (2026-10-07 "Declarer →
+  // Central transport costing"). Central Stock values this dispatch's lines — the dispatch's own
+  // transport leg when it is in a different currency than the goods' landed cost, and the landed
+  // cost itself when the product's catalog currency differs — at THIS rate, forever, instead of at
+  // whatever the company rate happens to be when the stock is read. NULL on every dispatch approved
+  // before this column existed (those keep the pre-existing current-rate behaviour) and on a pending
+  // one. Never rewritten after approval except by a later re-approval.
+  exchangeRate    Float?
   createdById     String?
   createdBy       User?     @relation("DeclarerDispatchCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime  @default(now())
@@ -2221,8 +2278,9 @@ model SupplierPayment {
 // (own OpeningBalance row, own Payment with the standard "both" cross-currency settlement
 // fields) rather than inventing a new one. A Sale is its own transaction type (not a reused
 // SupplierPurchase) since it needs its own selling-price line items and never touches
-// Supplier/Declarer accounting or the Supplier→Declarer→Central→Branch inventory flow at all —
-// see CustomerSale's own comment for the deliberate scope boundary on inventory.
+// Supplier/Declarer accounting. On the inventory side a sale is the Central Stock → Customer OUT
+// leg (since 2026-10-07, see CustomerSale.stockAccounted) — the same canonical Central Stock
+// figure, gate, lock and valuation Branch Goods Dispatch and Supplier Goods Settlement use.
 // ============================================================================
 model Customer {
   id           String   @id @default(cuid())
@@ -2325,6 +2383,19 @@ model CustomerSale {
   voidedById String?
   voidedBy   User?     @relation("CustomerSaleVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
   voidReason String    @default("")
+
+  // CENTRAL STOCK (2026-10-07 "Customer Sales deduct Central Stock"): a sale is a goods OUT
+  // movement from the one Central Branch — its catalogue product lines are subtracted from the
+  // canonical Central Stock quantity (getWarehouseStockMaps' customerSaleOut bucket) and walked
+  // through the same moving-average valuation as every other outflow, read LIVE from these lines
+  // (never a second movement row). A sale is live the instant it is created (no draft/approval
+  // state — see voidedAt above), so creation is the authoritative stock event: createCustomerSale /
+  // updateCustomerSale run checkCentralStockAvailability under LOCK.WAREHOUSE_STOCK and write
+  // `stockAccounted: true`. A sale saved before this column existed (default false) was a purely
+  // financial record and never touched stock — and still doesn't: historical sales are never
+  // backfilled. A voided sale releases its units (voidedAt is the switch), exactly as for its
+  // receivable effect. Same shape as SupplierGoodsSettlement.goodsAccounted.
+  stockAccounted Boolean @default(false)
 
   lines    CustomerSaleLine[]
   payments CustomerPayment[]

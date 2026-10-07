@@ -28,6 +28,7 @@ session-based auth, RBAC, Server Actions, deployed on Render at farajtradingltd.
 ```
 Supplier → Purchase → Goods Receipt → Declarer Stock (where applicable) → Declarer Dispatch
   → Central Stock → Branch Goods Dispatch → Branch Stock
+Central Stock → Customer Sale (goods sold leave Central Stock, since 2026-10-07)
 ```
 
 Keep financial transactions, inventory movements, business dates, system timestamps, and audit
@@ -67,6 +68,69 @@ callers) rather than writing a new formula inline.
   stock is never double-counted.
 - Central Stock is one canonical location (`getCentralBranch`) — never a user-facing picker among
   multiple warehouse-type branches.
+- **Set New Price (2026-10-07):** a deliberate inventory price change on a Central Stock row or
+  a declarer's stock row is ONE additive, dated `StockPriceChange` row (`lib/stockPriceChange.ts`
+  is the only writer; `setStockPrice` in `app/actions.ts` wraps it with inventory "edit", audit
+  and revalidation). Central Stock (`declarerId` null): `getCentralStockCostEvents` emits a
+  quantity-0 `reprice` event and the ONE moving-average engine (`lib/stockCosting.ts`) sets the
+  running price to it in business-date order — units on hand are carried at the new price, later
+  receipts blend against it through the unchanged Central Stock Price formula, outflows leave at
+  it; the goods/dispatch-transport breakdown restarts (transport portion 0). Declarer Stock: the
+  declarer+product pool restarts at the change — the stock on hand at that moment (server-read
+  under `LOCK.DECLARER_STOCK`) re-enters at the new price like an Opening Goods line and only
+  purchases recorded after it join the average; `getDeclarerAverageLandedPurchaseCost` is
+  untouched. The currency is the pool's own (Central: the product's catalog currency; declarer:
+  the pool currency) — shown, never chosen, never converted; the company rate is captured for the
+  other currency's display. Guards: price must be > 0; the server re-reads the current price
+  under the stock lock and refuses a stale dialog (`STALE_PRICE_ERROR`), a no-op and a duplicate
+  submission. Never touches `Product.baseCost` (still the catalog fallback for opening
+  quantities and costless inflows), any purchase, dispatch, movement, balance or cash figure. A
+  wrong price is corrected by setting another one. Guarded by tests/setStockPrice.test.ts.
+  The Product Transaction History (`getProductTransactionHistoryPage`) lists each committed
+  change as a "Set New Price" event — previous → new price in the stored currency, "N on hand",
+  Central Stock or "Declarer — name", reason, user — with quantity 0 and no value, so it never
+  enters a total (tests/setStockPriceHistory.test.ts).
+- **Customer Sales deduct Central Stock (2026-10-07):** a Customer Sale is the Central Stock →
+  Customer OUT leg through the SAME canonical architecture as the other stock-out workflows:
+  `getWarehouseStockMaps`' `customerSaleOut` bucket (quantity) and `getCentralStockCostEvents`'
+  "customer sale (out)" event (moving-average valuation, costless outflow — the selling price
+  never enters), both read LIVE from `CustomerSaleLine` while `CustomerSale.voidedAt` is null and
+  `stockAccounted` is true (never a second movement row). A sale is live on creation (no
+  draft/approval state), so `createCustomerSale` / `updateCustomerSale` run
+  `checkCentralStockAvailability` inside the write transaction under `LOCK.WAREHOUSE_STOCK` on
+  the Central Branch (`CREATE_DEDUP` first on create); an edit releases the sale's OWN current
+  lines before the check (`release` option) so only the final saved quantities ever count.
+  Voiding releases the units by the same switch that reverses the receivable; nothing is written
+  to stock, so retries can never deduct twice. `stockAccounted` defaults to false: every sale
+  saved before this change stays a purely financial record and is never backfilled. A free-text
+  (non-catalogue) product line cannot be sold — it has no Central Stock. The sale form shows
+  "Available: N" per product through `lib/centralStockLineCheck.ts` (courtesy; the server is the
+  rule). Customer balances (`foldCustomerBalance`) read no stock figure and are unchanged.
+  Guarded by tests/customerSaleCentralStock.test.ts.
+- **Saved Declarer Dispatch shows Goods Value / Transport / Dispatch Total (2026-10-07):** the
+  list (/inventory/declarer-dispatch), the View modal and the print document all read ONE
+  presentation read model, `lib/declarerDispatchTotals.ts` — Goods = Σ quantity × stored
+  `unitCost` per snapshotted line currency; Transport = Σ `DeclarerDispatchLine.transportCost`
+  in the currency of the dispatch's one line-allocated Transport payable (the same amount
+  `syncLineTransport` keeps on that payable and `getCentralStockCostEvents` capitalises); Total =
+  goods + transport with each line's transport expressed in that line's currency through
+  `transportInCurrency` at `DeclarerDispatch.exchangeRate` (captured at approval), falling back to
+  the current company rate only for a legacy dispatch with no captured rate — exactly Central
+  Stock's rule, so the saved dispatch and Central Stock reconcile. No rate → the Total is "—" with
+  a reason, the transport still shown as recorded. "Dispatch Total" is the TRANSACTION value
+  (goods + the dispatch's transport); Central Stock's Landed Unit Cost / Landed Stock Value stay
+  its own inventory presentation. Read-only: nothing here writes, posts or re-values. Guarded by
+  tests/declarerDispatchTransportDisplay.test.ts (pure + real-database reconciliation).
+- **Declarer → Central transport costing (2026-10-07):** a Declarer Dispatch line enters Central
+  Stock at its snapshotted landed cost (supplier price + declaration fee + purchase transport)
+  plus the dispatch's own transport ÷ quantity — each component exactly once
+  (`getCentralStockCostEvents`). Any conversion that needs (transport in another currency than
+  the landed cost, or landed cost in another currency than the product's catalog currency) uses
+  `DeclarerDispatch.exchangeRate`, the company rate captured by `approveDeclarerDispatch` at
+  approval; a dispatch approved before that column existed keeps the current-rate fallback.
+  Approval is refused when such a conversion is needed and no company rate is configured —
+  never a silent 0 contribution. The 27-Sep "africa" snapshot (pre-transport landed cost) is a
+  separate, unchanged historical issue.
 - **Branch Stock carrying value (owner decision, 2026-10-07):** inventory value moves with the
   goods. `approveBranchGoodsDispatch` snapshots the Central Stock carrying unit cost (the canonical
   moving-average reader, `getCentralCarryingUnitCosts`) onto each line
@@ -81,8 +145,8 @@ callers) rather than writing a new formula inline.
   Known separate historical inventory-cost issue — not changed: the 27-Sep "africa" Declarer
   Dispatch snapshot (2,000 instead of 2,100) predates purchase transport in landed cost.
 - **Central Stock availability gate (owner decision, 2026-10-07):** a Branch Goods Dispatch
-  (Central → branch) or Supplier Goods Settlement (Central → supplier) is refused — on create,
-  edit AND approve — unless every product is a catalogue product with 0 < requested ≤ the
+  (Central → branch), Supplier Goods Settlement (Central → supplier) or Customer Sale (Central →
+  customer; create/edit, see above) is refused — on create, edit AND approve — unless every product is a catalogue product with 0 < requested ≤ the
   canonical Central Stock quantity (`checkCentralStockAvailability`, `lib/distribution.ts`,
   over `centralStockQuantity`). The check runs inside the same transaction as the write, under
   `LOCK.WAREHOUSE_STOCK` on the Central Branch, so concurrent requests cannot both consume the

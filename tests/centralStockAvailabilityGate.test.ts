@@ -228,7 +228,9 @@ describe("5. wiring (source) — every write of both workflows runs the gate ins
   });
   test("the gate reads the canonical figure and nothing else; RejectedError messages reach the user as the action's error, never a raw database error", () => {
     const lib = code("lib/distribution.ts"); const gate = lib.slice(lib.indexOf("export async function checkCentralStockAvailability("), lib.indexOf("export async function getCentralStockAvailability("));
-    assert.match(gate, /getWarehouseStockMaps\(\[central\.id\], client\)/); assert.match(gate, /const onHand = centralStockQuantity\(map, product\);/);
+    assert.match(gate, /getWarehouseStockMaps\(\[central\.id\], client\)/); // `release` (2026-10-07, Customer Sales): only the record's OWN already-deducted lines are ever added back, for an edit.
+    assert.match(gate, /const onHand = centralStockQuantity\(map, product\) \+ \(releaseByProduct\.get\(productId\) \?\? 0\);/);
+    assert.match(gate, /for \(const l of opts\.release \?\? \[\]\) if \(l\.productId && l\.quantity > 0\) releaseByProduct\.set/);
     assert.doesNotMatch(gate, /Math\.abs|Math\.max\(0/, "nothing clamped or hidden");
     assert.match(gate, /if \(onHand <= 1e-9\) return \{ ok: false, error: `\$\{CENTRAL_STOCK_UNAVAILABLE\} \(\$\{product\.name\}\)` \};/);
     assert.match(gate, /Insufficient central stock\. Available: \$\{qty\(onHand\)\}/);

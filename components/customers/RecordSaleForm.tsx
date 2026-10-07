@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createCustomerSale, updateCustomerSale, getCurrentExchangeRateForForm } from "@/app/actions";
+import { createCustomerSale, updateCustomerSale, getCurrentExchangeRateForForm, getCentralStockAvailabilityAction } from "@/app/actions";
+import { centralStockLinesIssue } from "@/lib/centralStockLineCheck";
 import { fmt, todayInZone, fmtDate } from "@/lib/format";
 import { applyCurrencySettlementDirection, computeCustomerSaleEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -16,6 +17,9 @@ type Customer = { id: string; name: string; balanceCdf: number; balanceUsd: numb
 type Sale = {
   id: string; version: number; customerId: string; date: string; referenceNumber: string; currency: string;
   amountCdf: number; amountUsd: number; exchangeRate: number | null; notes: string;
+  // Whether this sale's units are already deducted from Central Stock (CustomerSale.stockAccounted).
+  // A historical sale saved before stock accounting (false) is edited as a financial record only.
+  stockAccounted?: boolean;
   lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number }[];
 };
 
@@ -56,6 +60,28 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
       : [{ ...EMPTY_SALE_LINE }]
   );
   const [productList, setProductList] = useState<ProductOption[]>(products);
+  // CENTRAL STOCK AVAILABILITY (2026-10-07): a sale takes goods out of Central Stock, so the form
+  // fetches the canonical per-product figure when it opens and shows "Available: N" / the exact
+  // shortfall under each product — the same mirror Branch Goods Dispatch uses. When EDITING a
+  // stock-accounted sale, its own current quantities are already deducted from that figure, so
+  // they are added back here (the server releases them the same way before its own check) —
+  // never for a historical sale that was never deducted. Courtesy only; the server is the rule.
+  const stockGated = !editing || sale.stockAccounted === true;
+  const [central, setCentral] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (!open || !stockGated) return;
+    let cancelled = false;
+    getCentralStockAvailabilityAction().then((m) => {
+      if (cancelled) return;
+      const own: Record<string, number> = { ...m };
+      if (editing) for (const l of sale.lines) if (l.productId && l.quantity > 0) own[l.productId] = (own[l.productId] ?? 0) + l.quantity;
+      setCentral(own);
+    }).catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const stockLines = lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: parseLineNum(l.quantity) }));
+  const stockIssue = stockGated ? centralStockLinesIssue(stockLines, central) : null;
 
   useEffect(() => {
     if (!open) return;
@@ -113,7 +139,8 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
       if (!hasQtyText || parseLineNum(l.quantity) <= 0) return "Quantity must be greater than 0 for every line item.";
     }
     if (!lines.some((l) => l.productName.trim() && parseLineNum(l.quantity) > 0)) return "Add at least one product line.";
-    return null;
+    // Central Stock availability — the same rule the server enforces (checkCentralStockAvailability).
+    return stockIssue;
   }
 
   function reset() {
@@ -168,7 +195,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"
-          footer={<><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || (cdfVal <= 0 && usdVal <= 0)} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record Sale"}</button></>}
+          footer={<><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || (cdfVal <= 0 && usdVal <= 0) || !!stockIssue} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record Sale"}</button></>}
         >
           <section className="txf-section">
             <div className="txf-section-head"><h4>Customer &amp; Date</h4></div>
@@ -205,6 +232,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
             currency={lineCurrency}
             onCurrencyChange={changeLineCurrency}
             exchangeRate={rateVal || null}
+            centralStock={stockGated ? central : undefined}
             onCurrencySuggested={editing ? undefined : (next, nextLines) => {
               setLines(nextLines); setError(null); setLineCurrency(next);
               const total = saleLineTotal(nextLines);

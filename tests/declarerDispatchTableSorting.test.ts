@@ -81,14 +81,16 @@ describe("wiring: the canonical sorting system is reused, accessibly", () => {
   const header = read("components/shared/SortableHeader.tsx");
   const hook = read("lib/useSortableRows.ts");
 
-  test("all eight columns use SortableHeader; the actions column does not; rows render from the sorted list", () => {
-    for (const key of ["date", "reference", "declarer", "driver", "products", "goodsValue", "destination", "status"]) {
+  // 2026-10-07 "show declarer dispatch transport on saved dispatches": Transport and Total joined the
+  // table as two more sortable numeric columns (ten in all); the actions column is still unsortable.
+  test("all ten columns use SortableHeader; the actions column does not; rows render from the sorted list", () => {
+    for (const key of ["date", "reference", "declarer", "driver", "products", "goodsValue", "transport", "total", "destination", "status"]) {
       assert.match(table, new RegExp(`<SortableHeader label="[^"]+" sortKey="${key}" activeKey=\\{sortKey\\} dir=\\{sortDir\\} onSort=\\{onSort\\}`), key);
     }
-    assert.equal(table.split("<SortableHeader ").length - 1, 8);
+    assert.equal(table.split("<SortableHeader ").length - 1, 10);
     assert.match(table, /<th><\/th>/);
-    assert.match(table, /\{sorted\.map\(\(r\) => \(/);
-    assert.match(table, /sortKey="goodsValue"[^>]*className="num"/, "numeric column stays right-aligned");
+    assert.match(table, /\{sorted\.map\(\(r\) => \{ const t = savedDispatchTotals\(r, currentRate\);/);
+    for (const key of ["goodsValue", "transport", "total"]) assert.match(table, new RegExp(`sortKey="${key}"[^>]*className="num"`), `${key}: numeric column stays right-aligned`);
   });
 
   test("no initial sort (page order unchanged on load); first click ascending, then toggles", () => {
