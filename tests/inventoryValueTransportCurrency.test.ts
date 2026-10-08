@@ -108,7 +108,7 @@ describe("T2 / T7 — Products page valuation IS the Warehouse Stock report's va
     for (const src of [products, inventory]) {
       assert.match(src, /getWarehouseStockRowsForWarehouses\(/);
       assert.match(src, /getLatestPurchasePriceByProduct\(\)/);
-      assert.match(src, /valuation: v \? \{ unitCost: v\.unitCost, currency: v\.costCurrency as "CDF" \| "USD", available: v\.available, inventoryValue: v\.stockValue, goodsUnitCost: v\.goodsUnitCost, goodsValue: v\.goodsValue, dispatchTransportValue: v\.dispatchTransportValue \} : null/);
+      assert.match(src, /valuation: v \? \{ unitCost: v\.unitCost, currency: v\.costCurrency as "CDF" \| "USD", available: v\.available, inventoryValue: v\.stockValue, goodsUnitCost: v\.goodsUnitCost, goodsValue: v\.goodsValue, dispatchTransportValue: v\.dispatchTransportValue, costed: v\.costed \} : null/); // costed (2026-10-08): Edit Product's Set New Price seed
       assert.match(src, /supplierPrice: sp \? \{ unitCost: sp\.unitCost, currency: sp\.currency as "CDF" \| "USD" \} : null/);
       assert.doesNotMatch(src, /baseCost \* |\* p\.baseCost|sp\.unitCost \* |\* sp\.unitCost/, "no local valuation arithmetic");
     }

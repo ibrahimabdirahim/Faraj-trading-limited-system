@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getBranchAccess, branchOrBranchlessWhere } from "@/lib/branchAccess";
-import { getLatestPurchasePriceByProduct } from "@/lib/distribution";
+import { getDispatchProductOptions } from "@/lib/distribution";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordGoodsSettlementForm from "@/components/suppliers/RecordGoodsSettlementForm";
 import GoodsSettlementsTable from "@/components/suppliers/GoodsSettlementsTable";
@@ -29,21 +29,16 @@ export default async function GoodsSettlementPage() {
   ]);
   // Branchless since 2026-09-27 — a settlement is between the supplier and the company (goods leave
   // Central Stock). Historical rows recorded under a branch keep the caller's branch scoping.
-  const [settlements, allSuppliers, products, latestPurchasePriceByProduct] = await Promise.all([
+  const [settlements, allSuppliers, productsWithPurchasePrice] = await Promise.all([
     prisma.supplierGoodsSettlement.findMany({ where: branchOrBranchlessWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { supplier: true, branch: { select: { name: true } }, lines: true }, take: 300 }),
     prisma.supplier.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
-    // The same real "what did we last pay for this" lookup Branch Goods Dispatch/Branch Goods
-    // Settlement already use (2026-09-20) — so a supplier's own "Goods Taken" line can also
-    // auto-fill Unit Value from the product's real last purchase price (falling back to
-    // baseCost), never a second, parallel pricing rule.
-    getLatestPurchasePriceByProduct(),
+    // The ONE canonical product-option builder Branch Goods Dispatch and Customer Sale use
+    // (2026-10-08): every product with its current Central Stock price (centralUnitCost — the
+    // "Goods Taken" Unit Value default, since the goods leave Central Stock) and, for reference,
+    // its last purchase price — never a second, parallel pricing rule.
+    getDispatchProductOptions(),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
-  const productsWithPurchasePrice = products.map((p) => {
-    const lp = latestPurchasePriceByProduct.get(p.id);
-    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency };
-  });
 
   const rows: GoodsSettlementRow[] = settlements.map((s) => ({
     id: s.id, version: s.version, seq: s.seq, supplierId: s.supplierId, supplierName: s.supplier.name, branchName: s.branch?.name ?? null,

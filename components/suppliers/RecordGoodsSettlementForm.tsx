@@ -8,7 +8,7 @@ import { createSupplierGoodsSettlement, updateSupplierGoodsSettlement, getSuppli
 import { centralStockLineIssue, centralStockLinesIssue, availableText } from "@/lib/centralStockLineCheck";
 import { fmt, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
-import { defaultUnitPriceIn } from "@/lib/productDefaultPrice";
+import { defaultCentralPriceIn, centralProductPrice } from "@/lib/productDefaultPrice";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { goodsReturnedValue, settlementEffectAmounts, additionalFromEffect, goodsSettlementError } from "@/lib/goodsSettlementTotals";
@@ -285,17 +285,19 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                             products={productList}
                             value={{ productId: l.productId, productName: l.productName }}
                             onChange={(v) => {
-                              // Saved-price auto-fill (2026-09-20) — prefers the product's own
-                              // most recent, non-voided Supplier Purchase price
-                              // (lastPurchasePrice/lastPurchaseCurrency), falling back to
-                              // Product.baseCost only for a product that has genuinely never been
-                              // purchased — same convention Branch Goods Dispatch's own auto-fill
-                              // and Branch Goods Settlement's own Unit Value use. Only ever runs
-                              // when the product SELECTION changes, never on every keystroke — the
-                              // user can always override the price afterward by typing over it.
+                              // Auto-fill from the CURRENT CENTRAL STOCK PRICE (owner rule,
+                              // 2026-10-08): the goods the supplier takes leave Central Stock, so
+                              // the default unit value is what Central carries them at right now
+                              // (centralUnitCost/centralCostCurrency, getCentralStockPrices) —
+                              // never the last purchase price or Product.baseCost; no costed
+                              // Central history = no default. Same convention Branch Goods
+                              // Dispatch, Customer Sale and Branch Goods Settlement use. Only ever
+                              // runs when the product SELECTION changes, never on every keystroke —
+                              // the user can always override the value afterward by typing over it.
                               const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
-                              const savedPrice = product?.lastPurchasePrice ?? product?.baseCost;
-                              const savedCurrency = product?.lastPurchasePrice != null ? product.lastPurchaseCurrency : product?.currency;
+                              const central = centralProductPrice(product);
+                              const savedPrice = central?.amount;
+                              const savedCurrency = central?.currency;
                               // Goods Currency is auto-populated too, but ONLY the first time a
                               // product is picked in a brand-new, otherwise still-blank settlement
                               // — once any other line has real content, the settlement's own
@@ -308,7 +310,7 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                               // A product saved in the other currency is EXPRESSED in the goods
                               // currency at this form's own rate (defaultUnitPriceIn, 2026-10-07);
                               // with no rate the field is left for manual entry.
-                              const price = savedPrice && savedPrice > 0 ? defaultUnitPriceIn(product, effectiveCurrency as "CDF" | "USD", rateVal) : null;
+                              const price = savedPrice && savedPrice > 0 ? defaultCentralPriceIn(product, effectiveCurrency as "CDF" | "USD", rateVal) : null;
                               setLines(lines.map((x, j) => j === i ? {
                                 ...x, productId: v.productId, productName: v.productName,
                                 value: price != null ? String(price) : "",
@@ -335,7 +337,7 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                               <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: e.target.value, autoFilled: false } : x)); setError(null); }} placeholder="0" />
                             </div>
                             <UnitValueEquivalent amount={parseNum(l.value)} currency={lineCurrency as "CDF" | "USD"} rate={rateVal} />
-                            {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from product saved price</div>}
+                            {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from Central Stock price</div>}
                           </div>
                           <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
                           <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>

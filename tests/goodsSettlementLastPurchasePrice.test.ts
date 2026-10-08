@@ -175,7 +175,8 @@ describe("resolveBranchSettlementLineCosts prefers lastPurchasePrice over baseCo
     const fnStart = actionsSrc.indexOf("async function resolveBranchSettlementLineCosts");
     const fnEnd = actionsSrc.indexOf("\n}", fnStart);
     const fn = actionsSrc.slice(fnStart, fnEnd);
-    assert.match(fn, /opt\.lastPurchasePrice \?\? opt\.unitCost \?\? 0/);
+    assert.match(fn, /opt\.centralUnitCost \?\? 0/); // 2026-10-08 owner rule: the default is the Central Stock price, not the last purchase price
+    assert.doesNotMatch(fn, /lastPurchasePrice|opt\.unitCost/, "neither the last purchase price nor the base cost is a default any more");
   });
 
   test("7: this field is purely descriptive — never feeds the settlement's real financial effect (amountCdf/amountUsd)", () => {
@@ -193,12 +194,12 @@ describe("Both settlement forms now share the SAME auto-fill/pricing source — 
   const branchSettlementPageSrc = fs.readFileSync(path.join(__dirname, "../app/(app)/suppliers/goods-settlement/page.tsx"), "utf8");
 
   test("8: Branch Goods Settlement's own effectiveUnitCost/effectiveCurrency helpers prefer lastPurchasePrice", () => {
-    assert.match(branchFormSrc, /function effectiveUnitCost\(opt\?: StockOption\): number \{\s*\n\s*return opt\?\.lastPurchasePrice \?\? opt\?\.unitCost \?\? 0;/);
+    assert.match(branchFormSrc, /function effectiveUnitCost\(opt\?: StockOption\): number \{\s*\n\s*return opt\?\.centralUnitCost \?\? 0;/);
   });
 
   test("9: Supplier Goods Settlement's picker auto-fills Unit Value from the SAME product?.lastPurchasePrice ?? product?.baseCost rule Branch Goods Dispatch uses", () => {
-    assert.match(supplierFormSrc, /const savedPrice = product\?\.lastPurchasePrice \?\? product\?\.baseCost;/);
-    assert.match(supplierFormSrc, /Auto-filled from product saved price/);
+    assert.match(supplierFormSrc, /const central = centralProductPrice\(product\);\s*const savedPrice = central\?\.amount;/); // 2026-10-08: the Central Stock price
+    assert.match(supplierFormSrc, /Auto-filled from Central Stock price/);
   });
 
   test("10: the underlying reduction (latest non-voided purchase line per product) is extracted into ONE shared function, used by the dispatch page, the branch-stock function, and the supplier settlement page — not re-implemented three times", () => {
@@ -210,7 +211,9 @@ describe("Both settlement forms now share the SAME auto-fill/pricing source — 
     const builder = distributionSrc.slice(distributionSrc.indexOf("export async function getDispatchProductOptions()"), distributionSrc.indexOf("export type BranchStockRow"));
     assert.match(builder, /getLatestPurchasePriceByProduct\(\)/);
     assert.doesNotMatch(builder, /prisma\.supplierPurchaseLine\.findMany/);
-    assert.match(branchSettlementPageSrc, /getLatestPurchasePriceByProduct\(\)/);
+    // 2026-10-08: the supplier settlement page reaches the same shared lookup through getDispatchProductOptions too (one builder, one reduction).
+    assert.match(branchSettlementPageSrc, /getDispatchProductOptions\(\)/);
+    assert.doesNotMatch(branchSettlementPageSrc, /getLatestPurchasePriceByProduct|prisma\.product\.findMany/);
     assert.doesNotMatch(dispatchPageSrc, /prisma\.supplierPurchaseLine\.findMany/);
     assert.doesNotMatch(branchSettlementPageSrc, /prisma\.supplierPurchaseLine\.findMany/);
   });

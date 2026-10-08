@@ -68,6 +68,31 @@ callers) rather than writing a new formula inline.
   stock is never double-counted.
 - Central Stock is one canonical location (`getCentralBranch`) — never a user-facing picker among
   multiple warehouse-type branches.
+- **Form price autofill (owner rule, 2026-10-08 — supersedes the 2026-09-22 "last purchase
+  price" rule):** AFTER goods are in Central Stock, Branch Goods Dispatch "Unit Price", Customer
+  Sale "Unit Price", Supplier Goods Settlement "Unit Value" and Branch Goods Settlement "Unit
+  Value" pre-fill from the CURRENT Central Stock price — `getCentralStockPrices`
+  (`lib/distribution.ts`, the same unitCost/costCurrency the Central Stock screen shows, costed
+  products only, one read for the whole catalogue) carried on the product options as
+  `centralUnitCost`/`centralCostCurrency`, applied through `defaultCentralPriceIn`
+  (`lib/productDefaultPrice.ts`: same currency = the price; other currency = converted at the
+  form's own rate; no Central price or no rate = empty field, never a purchase price, base cost
+  or guess). `resolveBranchSettlementLineCosts` applies the same default server-side when no unit
+  value is sent. The default is editable and never feeds the engine (outflows are valued by the
+  moving average on their own). BEFORE Central nothing changed: the Purchase form has no price
+  autofill and Declarer Dispatch prices from the declarer landed cost. `lastPurchasePrice` still
+  rides on the options for reference only. Guarded by tests/centralStockPriceAutofill.test.ts.
+- **Central Stock OUT valuation rule (audited 2026-10-08):** once goods are in Central Stock,
+  every outflow — Branch Goods Dispatch, Customer Sale, Supplier Goods Settlement — leaves at the
+  CURRENT Central carrying cost: the event loader pushes each OUT with a negative quantity and no
+  cost, and the one engine values it at the running moving average at that date (a Set New Price
+  resets that average). Branch Goods Dispatch additionally snapshots that carrying cost onto its
+  lines at approval (`getCentralCarryingUnitCosts`, under `LOCK.WAREHOUSE_STOCK`) for Branch
+  Stock. Branch Goods Settlement is a RETURN (Central IN at the accepted unit value — the
+  established incoming rule) and never takes stock out of Central. Transaction prices (dispatch
+  unit price, selling price, settlement unit value — defaulting to the last purchase price by
+  the 2026-09-22 decision) are receivable/payable figures and never enter Central's valuation.
+  Guarded by tests/centralStockOutCostSource.test.ts.
 - **Set New Price (2026-10-07):** a deliberate inventory price change on a Central Stock row or
   a declarer's stock row is ONE additive, dated `StockPriceChange` row (`lib/stockPriceChange.ts`
   is the only writer; `setStockPrice` in `app/actions.ts` wraps it with inventory "edit", audit
@@ -86,6 +111,11 @@ callers) rather than writing a new formula inline.
   submission. Never touches `Product.baseCost` (still the catalog fallback for opening
   quantities and costless inflows), any purchase, dispatch, movement, balance or cash figure. A
   wrong price is corrected by setting another one. Guarded by tests/setStockPrice.test.ts.
+  Edit Product's price field (formerly "Base cost (Head Office)") is now "Set New Price": it
+  shows the current Central Stock price and, when changed, `updateProduct` runs the same
+  `setStockPrice` operation BEFORE the metadata write (a refused price saves nothing); it never
+  writes `Product.baseCost` any more (only `createProduct` sets the catalog base cost). A
+  name/category/barcode edit never touches the price (tests/productEditSetNewPrice.test.ts).
   The Product Transaction History (`getProductTransactionHistoryPage`) lists each committed
   change as a "Set New Price" event — previous → new price in the stored currency, "N on hand",
   Central Stock or "Declarer — name", reason, user — with quantity 0 and no value, so it never

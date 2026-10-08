@@ -27,7 +27,10 @@ export type ProductRow = {
   // Central Stock valuation (getWarehouseStockRowsForWarehouses, the same rows as the Warehouse
   // Stock report): unitCost = Central Stock Price (moving average), available = live Central Stock,
   // inventoryValue = available × unitCost. null only when no Central Branch is configured.
-  valuation: { unitCost: number; currency: "CDF" | "USD"; available: number; inventoryValue: number } | null;
+  // costed (2026-10-08): true when unitCost is Central's own moving average (a costed history exists,
+  // even at 0 on hand); false when it is the catalog base-cost fallback. Edit Product's "Set New
+  // Price" shows the current Central price only when Central actually carries one.
+  valuation: { unitCost: number; currency: "CDF" | "USD"; available: number; inventoryValue: number; costed?: boolean } | null;
 };
 
 const FILTER_DEFAULTS = { q: "", category: "all", status: "all" };

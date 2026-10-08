@@ -62,7 +62,10 @@ async function cleanup(f: Fixture) {
 // form to exactly these expressions, so the two can't silently drift apart.
 type Line = { productId: string | null; quantity: string; unitCost: string };
 const parseNum = (s: string) => Number(s) || 0;
-const effectiveUnitCost = (opt?: BranchStockOption) => opt?.lastPurchasePrice ?? opt?.unitCost ?? 0;
+// 2026-10-08 owner rule: the settlement's default unit value is the CURRENT Central Stock price
+// (centralUnitCost — a direct purchase is a Central inflow, so single-purchase products carry that
+// price and multi-purchase products the moving average); never the last purchase price any more.
+const effectiveUnitCost = (opt?: BranchStockOption) => opt?.centralUnitCost ?? 0;
 const selectProduct = (lines: Line[], i: number, productId: string, rows: BranchStockOption[]): Line[] =>
   lines.map((x, j) => (j === i ? { ...x, productId, unitCost: String(effectiveUnitCost(rows.find((r) => r.productId === productId))) } : x));
 const updateLine = (lines: Line[], i: number, patch: Partial<Line>): Line[] => lines.map((x, j) => (j === i ? { ...x, ...patch } : x));
@@ -79,7 +82,7 @@ describe("latest purchase price is the chronologically LAST purchase for the exa
       assert.equal((await getLatestPurchasePriceByProduct()).get(a.id)?.unitCost, 12);
       const opt = (await getBranchStockOptions(f.branchId)).find((o) => o.productId === a.id);
       assert.equal(opt?.lastPurchasePrice, 12);
-      assert.equal(selectProduct([{ ...EMPTY }], 0, a.id, await getBranchStockOptions(f.branchId))[0].unitCost, "12");
+      assert.equal(selectProduct([{ ...EMPTY }], 0, a.id, await getBranchStockOptions(f.branchId))[0].unitCost, String((10 + 15 + 12) / 3), "the default is Central's moving average of the three units, not the last purchase");
     } finally {
       await cleanup(f);
     }
@@ -136,9 +139,9 @@ describe("latest purchase price is the chronologically LAST purchase for the exa
       await buy(f, c.id, 7); await buy(f, a.id, 15); await buy(f, b.id, 40);
       const rows = await getBranchStockOptions(f.branchId);
       let lines: Line[] = [{ ...EMPTY }];
-      lines = selectProduct(lines, 0, a.id, rows); assert.equal(lines[0].unitCost, "15");
-      lines = selectProduct(lines, 0, b.id, rows); assert.equal(lines[0].unitCost, "40");
-      lines = selectProduct(lines, 0, c.id, rows); assert.equal(lines[0].unitCost, "7");
+      lines = selectProduct(lines, 0, a.id, rows); assert.equal(lines[0].unitCost, String((11 + 15) / 2), "Central average of A's two units");
+      lines = selectProduct(lines, 0, b.id, rows); assert.equal(lines[0].unitCost, String((33 + 40) / 2));
+      lines = selectProduct(lines, 0, c.id, rows); assert.equal(lines[0].unitCost, String((5 + 7) / 2));
     } finally {
       await cleanup(f);
     }
@@ -175,7 +178,7 @@ describe("picker completeness is preserved", () => {
       const optD = rows.find((r) => r.productId === d.id);
       assert.ok(optD && rows.some((r) => r.productId === e.id) && rows.some((r) => r.productId === inactive.id));
       assert.equal(optD.lastPurchasePrice, undefined);
-      assert.equal(selectProduct([{ ...EMPTY }], 0, d.id, rows)[0].unitCost, "640", "existing catalog-cost fallback");
+      assert.equal(selectProduct([{ ...EMPTY }], 0, d.id, rows)[0].unitCost, "0", "never costed into Central -> no Central price, no catalog-cost guess (the form shows an empty field)");
       assert.equal(rows.find((r) => r.productId === e.id)?.available, 0);
     } finally {
       await cleanup(f);
@@ -219,7 +222,7 @@ describe("editable Unit Value, totals and line independence", () => {
   });
 
   test("form wiring: the form uses exactly the expressions simulated above, and nothing re-applies the default", () => {
-    assert.match(formSrc, /return opt\?\.lastPurchasePrice \?\? opt\?\.unitCost \?\? 0;/);
+    assert.match(formSrc, /return opt\?\.centralUnitCost \?\? 0;/);
     assert.match(formSrc, /const opt = \(rows \?\? \[\]\)\.find\(\(r\) => r\.productId === v\.productId\);/);
     assert.match(formSrc, /unitCost: v\.productId \? defaultUnitValue\(opt, goodsCurrency, rateVal\) : ""/);
     assert.match(formSrc, /setLines\(\(p\) => p\.map\(\(x, j\) => \(j === i \? \{ \.\.\.x, \.\.\.patch \} : x\)\)\);/);

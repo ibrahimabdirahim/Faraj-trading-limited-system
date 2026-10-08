@@ -18,7 +18,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 // exactly as they were — still read by the Products module itself — but RecordBranchDispatchForm
 // now prefers these two fields when present, falling back to baseCost only for a product that
 // has genuinely never been purchased from a supplier yet.
-export type ProductOption = { id: string; name: string; unit: string; barcode: string | null; baseCost?: number; currency?: string; lastPurchasePrice?: number; lastPurchaseCurrency?: string };
+export type ProductOption = { id: string; name: string; unit: string; barcode: string | null; baseCost?: number; currency?: string; lastPurchasePrice?: number; lastPurchaseCurrency?: string; centralUnitCost?: number; centralCostCurrency?: string };
 export type ProductQuickEntryValue = { productId: string | null; productName: string };
 
 // One shared search/select/manual-entry/quick-create product field, used identically across

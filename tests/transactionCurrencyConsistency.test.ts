@@ -115,10 +115,11 @@ describe("wiring (source) — the forms, the exports, and what must NOT have cha
   });
   test("Goods Dispatch (also Branch Manager Receive Goods) and Goods Settlement: a product saved in the other currency is expressed at the form rate on pick; switching currency re-expresses typed values", () => {
     const d = code("components/branches/accounts/RecordBranchDispatchForm.tsx"), s = code("components/suppliers/RecordGoodsSettlementForm.tsx");
-    assert.match(d, /const price = savedPrice && savedPrice > 0 \? defaultUnitPriceIn\(product, effectiveCurrency as "CDF" \| "USD", rateNum\) : null;/);
+    // 2026-10-08: the default is the Central Stock price (defaultCentralPriceIn) — the same conversion rule as before.
+    assert.match(d, /const price = savedPrice && savedPrice > 0 \? defaultCentralPriceIn\(product, effectiveCurrency as "CDF" \| "USD", rateNum\) : null;/);
     assert.match(d, /unitPrice: price != null \? String\(price\) : "",\s*autoFilled: price != null,/);
     assert.match(d, /function handleCurrencyChange\(newCurrency: string\) \{[\s\S]*convertOneWay\(n, currency as "CDF" \| "USD", rateNum\)/, "switching re-expresses every typed unit price");
-    assert.match(s, /const price = savedPrice && savedPrice > 0 \? defaultUnitPriceIn\(product, effectiveCurrency as "CDF" \| "USD", rateVal\) : null;/);
+    assert.match(s, /const price = savedPrice && savedPrice > 0 \? defaultCentralPriceIn\(product, effectiveCurrency as "CDF" \| "USD", rateVal\) : null;/);
     assert.match(s, /function handleCurrencyChange\(newCurrency: string\) \{[\s\S]*convertOneWay\(n, lineCurrency as "CDF" \| "USD", rateVal\)/);
     assert.match(s, /onChange=\{\(e\) => handleCurrencyChange\(e\.target\.value\)\}/);
     assert.match(read("app/(app)/branch-manager/receive-goods/page.tsx"), /RecordBranchDispatchForm/, "Receive Goods IS the Goods Dispatch form");

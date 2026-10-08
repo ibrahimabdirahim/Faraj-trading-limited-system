@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
 import { getDispatchProductOptions } from "../lib/distribution";
-import { defaultUnitPriceIn, savedProductPrice } from "../lib/productDefaultPrice";
+import { defaultUnitPriceIn, savedProductPrice, defaultCentralPriceIn } from "../lib/productDefaultPrice";
 import { formatUnitValueEquivalent } from "../lib/unitValue";
 import { convertOneWay } from "../lib/currencySettlementMath";
 import { foldCustomerBalance } from "../lib/customers";
@@ -43,13 +43,15 @@ const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const RATE = 2850;
 
 // The form's own selection + edit transitions, using the real helper. The wiring tests below pin
-// SaleProductLines to these exact expressions.
+// SaleProductLines to these exact expressions. 2026-10-08 owner rule: the sale's default is the
+// CURRENT CENTRAL STOCK PRICE (defaultCentralPriceIn), no longer the last purchase price —
+// defaultUnitPriceIn/savedProductPrice (still exercised below) now serve the Purchase form only.
 type Line = { productId: string | null; quantity: string; unitPrice: string };
 type Option = Awaited<ReturnType<typeof getDispatchProductOptions>>[number];
 const select = (lines: Line[], i: number, productId: string, options: Option[], currency: "CDF" | "USD", rate: number | null): Line[] => {
   const matched = options.find((p) => p.id === productId) ?? null;
   const changed = productId !== lines[i].productId;
-  const price = changed ? defaultUnitPriceIn(matched, currency, rate) : null;
+  const price = changed ? defaultCentralPriceIn(matched, currency, rate) : null;
   return lines.map((x, j) => (j === i ? { ...x, productId, ...(changed ? { unitPrice: price != null ? String(price) : "" } : {}) } : x));
 };
 const update = (lines: Line[], i: number, patch: Partial<Line>) => lines.map((x, j) => (j === i ? { ...x, ...patch } : x));
@@ -88,17 +90,21 @@ describe("price lookup (real database) — the canonical builder the Sales page 
       assert.deepEqual(savedProductPrice(opt(usd.id)), { amount: 5, currency: "USD" }, "15: a USD purchase stays USD");
       assert.deepEqual(savedProductPrice(opt(never.id)), { amount: 640, currency: "CDF" }, "12: never purchased -> the existing catalog-cost fallback");
 
-      // 11: selecting another product loads ITS price; 7–10: edits survive quantity / rate changes.
+      // 11: selecting another product loads ITS price (the Central Stock price — a direct purchase is a
+      // Central inflow, so a single-purchase product's Central price IS that purchase); 7–10: edits
+      // survive quantity / rate changes.
       let lines: Line[] = [{ ...BLANK }];
       lines = select(lines, 0, single.id, options, "CDF", RATE);
       assert.equal(lines[0].unitPrice, "14652");
-      lines = select(lines, 0, africa.id, options, "CDF", RATE);
-      assert.equal(lines[0].unitPrice, "15000");
+      lines = select(lines, 0, twin.id, options, "CDF", RATE);
+      assert.equal(lines[0].unitPrice, "777");
+      assert.equal(opt(never.id).centralUnitCost, undefined, "never costed into Central -> no Central price -> no default (the catalog cost is NOT used)");
+      assert.equal(defaultCentralPriceIn(opt(never.id), "CDF", RATE), null);
       lines = update(lines, 0, { unitPrice: "16500" });
       lines = update(lines, 0, { quantity: "10" });
       assert.equal(lines[0].unitPrice, "16500", "9: changing Quantity never resets the edited Unit Price");
       assert.equal(total(lines[0]), 165_000, "8: total follows the edited Unit Price");
-      lines = select(lines, 0, africa.id, options, "CDF", 3000);
+      lines = select(lines, 0, twin.id, options, "CDF", 3000);
       assert.equal(lines[0].unitPrice, "16500", "10: a different rate / re-confirming the same product never resets it");
     } finally {
       await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } });
@@ -192,7 +198,9 @@ describe("wiring", () => {
   test("7: selection writes the default once, by product id; the input stays a plain editable field bound to the line", () => {
     assert.match(table, /const matched = v\.productId \? products\.find\(\(p\) => p\.id === v\.productId\) : null;/);
     assert.match(table, /const productChanged = v\.productId !== l\.productId;/);
-    assert.match(table, /const price = productChanged \? defaultUnitPriceIn\(matched, switchTo \?\? currency, exchangeRate\) : null;/);
+    assert.match(table, /const price = productChanged \? defaultCentralPriceIn\(matched, switchTo \?\? currency, exchangeRate\) : null;/);
+    assert.match(table, /const saved = centralProductPrice\(matched\);/);
+    assert.doesNotMatch(table, /defaultUnitPriceIn|savedProductPrice|lastPurchasePrice/, "the sale never reads the last purchase price any more");
     assert.match(table, /\.\.\.\(productChanged \? \{ unitPrice: price != null \? String\(price\) : "" \} : \{\}\),/);
     assert.match(table, /<input className="field num" placeholder="0" value=\{l\.unitPrice\} onChange=\{\(e\) => updateLine\(i, \{ unitPrice: e\.target\.value \}\)\} \/>/);
     assert.match(table, /<UnitValueEquivalent amount=\{price\} currency=\{currency\} rate=\{exchangeRate\} \/>/);

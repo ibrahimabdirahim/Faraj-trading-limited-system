@@ -7,7 +7,7 @@ import { createBranchGoodsDispatch, updateBranchGoodsDispatch, getBranchGoodsBal
 import { centralStockLineIssue, centralStockLinesIssue, availableText } from "@/lib/centralStockLineCheck";
 import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
-import { defaultUnitPriceIn } from "@/lib/productDefaultPrice";
+import { defaultCentralPriceIn, centralProductPrice } from "@/lib/productDefaultPrice";
 import { convertOneWay, applyCurrencySettlementDirection, computeBranchDispatchEffect } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -22,7 +22,7 @@ type Branch = { id: string; name: string };
 // the source of truth, typed or picked — never required to match the Products table. productId
 // is an optional link to a registered product, set only via ProductQuickEntry (search/select/
 // quick-create); it never causes a Product/inventory record to be created beyond that link.
-// autoFilled is purely a UI hint ("Auto-filled from product saved price") — it never changes what
+// autoFilled is purely a UI hint ("Auto-filled from Central Stock price") — it never changes what
 // gets saved. Set the moment a product with a saved price (its own most recent, non-voided
 // Supplier Purchase price — ProductOption.lastPurchasePrice/lastPurchaseCurrency — falling back
 // to Product.baseCost only if it's never been purchased; see that type's own comment) is
@@ -322,15 +322,16 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                         products={productList}
                         value={{ productId: l.productId, productName: l.productName }}
                         onChange={(v) => {
-                          // Saved-price auto-fill — prefers the product's own most recent,
-                          // non-voided Supplier Purchase price (lastPurchasePrice/
-                          // lastPurchaseCurrency, see the dispatch page's own query and
-                          // ProductOption's comment), the actual saved transaction data this
-                          // ticket requires — falling back to Product.baseCost only for a
-                          // product that has genuinely never been purchased from a supplier.
+                          // Auto-fill from the CURRENT CENTRAL STOCK PRICE (owner rule, 2026-10-08):
+                          // the goods leave Central Stock, so the default unit price is the price
+                          // Central carries them at right now (centralUnitCost/centralCostCurrency,
+                          // from getCentralStockPrices — the figure the Central Stock screen shows),
+                          // never the last purchase price or Product.baseCost. A product with no
+                          // costed Central history gets no default: the field is left to the user.
                           const product = v.productId ? productList.find((p) => p.id === v.productId) : undefined;
-                          const savedPrice = product?.lastPurchasePrice ?? product?.baseCost;
-                          const savedCurrency = product?.lastPurchasePrice != null ? product.lastPurchaseCurrency : product?.currency;
+                          const central = centralProductPrice(product);
+                          const savedPrice = central?.amount;
+                          const savedCurrency = central?.currency;
                           // Currency is auto-populated too (per this ticket's own dispatch UI
                           // requirement) — but ONLY the first time a product is picked in a
                           // brand-new, otherwise still-blank dispatch. Once any other line has
@@ -345,7 +346,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                           const otherRowsBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
                           const effectiveCurrency = !editing && otherRowsBlank && savedCurrency ? savedCurrency : currency;
                           if (effectiveCurrency !== currency) setCurrency(effectiveCurrency);
-                          const price = savedPrice && savedPrice > 0 ? defaultUnitPriceIn(product, effectiveCurrency as "CDF" | "USD", rateNum) : null;
+                          const price = savedPrice && savedPrice > 0 ? defaultCentralPriceIn(product, effectiveCurrency as "CDF" | "USD", rateNum) : null;
                           setLines(lines.map((x, j) => j === i ? {
                             ...x, productId: v.productId, productName: v.productName,
                             unitPrice: price != null ? String(price) : "",
@@ -386,7 +387,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                         />
                       </div>
                       <UnitValueEquivalent amount={parseNum(l.unitPrice)} currency={currency as "CDF" | "USD"} rate={rateNum} />
-                      {l.autoFilled && <div className="txf-cell-note">Auto-filled from product saved price</div>}
+                      {l.autoFilled && <div className="txf-cell-note">Auto-filled from Central Stock price</div>}
                     </td>
                     <td className="num" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</td>
                     <td><button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button></td>

@@ -18,12 +18,15 @@
 // rule: stock leaves AT the current average and an empty shelf keeps its last price until the next
 // receipt re-prices it (see lib/stockCosting.ts). Never NaN, never Infinity.
 //
-// SCOPE (decided 2026-09-22): the Central Stock Price is for INVENTORY VALUATION ONLY — the Inventory
-// page, stock value on the dashboard / General Report, and the Central Stock Report and exports.
-// It is deliberately NOT a transaction price. These three keep pre-filling from the product's LAST
-// PURCHASE PRICE (getLatestPurchasePriceByProduct / lib/productDefaultPrice.ts) and must not be
-// switched to this formula: Branch Goods Settlement "Unit Value", Customer New Sale "Unit Price",
-// and the Branch Dispatch pre-filled "Unit Price".
+// SCOPE: the Central Stock Price is the INVENTORY VALUATION (the Inventory page, stock value on the
+// dashboard / General Report, the Central Stock Report and exports). Since 2026-10-08 (owner rule,
+// superseding the 2026-09-22 "last purchase price" rule) it is ALSO the DEFAULT transaction price the
+// after-Central forms pre-fill — Branch Goods Dispatch "Unit Price", Customer New Sale "Unit Price",
+// Branch Goods Settlement "Unit Value", Supplier Goods Settlement "Unit Value" — read from the
+// canonical reader (getCentralStockPrices, lib/distribution.ts) through lib/productDefaultPrice.ts's
+// defaultCentralPriceIn, as an editable default only; the transaction price never feeds back into
+// this formula. Before Central, the Purchase form keeps the last purchase price and Declarer Dispatch
+// its declarer landed cost. No component ever computes this formula itself.
 //
 // Pure: no database, no "server-only" — the server engine, tests and scripts all share it, and no
 // client component re-implements it (the UI only displays server-calculated values).

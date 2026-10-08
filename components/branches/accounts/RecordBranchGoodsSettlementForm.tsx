@@ -17,6 +17,7 @@ type Branch = { id: string; name: string };
 type StockOption = {
   productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string;
   lastPurchasePrice?: number; lastPurchaseCurrency?: string;
+  centralUnitCost?: number; centralCostCurrency?: string;
 };
 type Line = { productId: string | null; productName: string; quantity: string; unitCost: string };
 type EditingSettlement = {
@@ -31,20 +32,22 @@ type EditingSettlement = {
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const EMPTY_LINE: Line = { productId: null, productName: "", quantity: "", unitCost: "" };
 
-// The SAME "prefer the real most-recent Supplier Purchase price, fall back to baseCost" rule the
-// server (resolveBranchSettlementLineCosts, app/actions.ts) and Branch Goods Dispatch's own
-// auto-fill both apply — this display can never disagree with what actually gets saved.
+// The CURRENT CENTRAL STOCK PRICE rule (owner decision, 2026-10-08) the server
+// (resolveBranchSettlementLineCosts, app/actions.ts) applies too — the goods return to Central
+// Stock, so the default unit value is what Central carries that product at right now
+// (centralUnitCost/centralCostCurrency, getCentralStockPrices), never the last purchase price or the
+// base cost. No costed Central history -> 0 here -> "" below: the field is left to the user.
 function effectiveUnitCost(opt?: StockOption): number {
-  return opt?.lastPurchasePrice ?? opt?.unitCost ?? 0;
+  return opt?.centralUnitCost ?? 0;
 }
 function effectiveCurrency(opt?: StockOption): "CDF" | "USD" {
-  const c = opt?.lastPurchasePrice != null ? opt.lastPurchaseCurrency : opt?.currency;
-  return (c ?? "CDF") as "CDF" | "USD";
+  return (opt?.centralCostCurrency ?? "CDF") as "CDF" | "USD";
 }
 // The prefilled unit value for a product, expressed in the settlement's goods currency at the form's
-// exchange rate (the user can type over it). "" when no valid rate exists to express it — never a guess.
+// exchange rate (the user can type over it). "" when there is no Central price or no valid rate to
+// express it — never a guess.
 function defaultUnitValue(opt: StockOption | undefined, goodsCurrency: "CDF" | "USD", rate: number): string {
-  if (!opt) return "";
+  if (!opt || !(effectiveUnitCost(opt) > 0)) return "";
   const v = unitCostInCurrency(effectiveUnitCost(opt), effectiveCurrency(opt), goodsCurrency, rate > 0 ? rate : null);
   return v == null ? "" : String(v);
 }

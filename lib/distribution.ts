@@ -405,6 +405,10 @@ export async function checkPurchaseStockReduction(
 // selling-price field — this is the Warehouse Manager's view (see getBranchStockRows for that).
 export type WarehouseStockRow = {
   productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number;
+  // 2026-10-08: true when unitCost is the engine's own moving average (costed history exists, even
+  // at 0 on hand); false when the row shows the catalog base-cost fallback for a product that
+  // never had a costed inflow. The transaction forms autofill from a costed Central price only.
+  costed: boolean;
   stockValueCdf: number; stockValueUsd: number;
   // 2026-10-01 — a BREAKDOWN of the same landed figures above, never a second valuation: the part
   // of unitCost/stockValue that is Declarer Dispatch transport (walked through the identical moving
@@ -676,7 +680,7 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
         usd: p.currency === "USD" ? p.baseCost : (convertOneWay(p.baseCost, "CDF", rate) ?? 0),
       };
       return {
-        productId: p.id, productName: p.name, unit: p.unit, available, unitCost: unit.native, costCurrency: p.currency,
+        productId: p.id, productName: p.name, unit: p.unit, available, unitCost: unit.native, costCurrency: p.currency, costed: average !== undefined,
         stockValue: available * unit.native, stockValueCdf: available * unit.cdf, stockValueUsd: available * unit.usd,
         goodsUnitCost: unit.native - tUnit.native, goodsValue: available * (unit.native - tUnit.native), goodsValueCdf: available * (unit.cdf - tUnit.cdf), goodsValueUsd: available * (unit.usd - tUnit.usd),
         dispatchTransportUnitCost: tUnit.native, dispatchTransportValue: available * tUnit.native, dispatchTransportValueCdf: available * tUnit.cdf, dispatchTransportValueUsd: available * tUnit.usd,
@@ -755,14 +759,33 @@ export async function getLatestPurchasePriceByProduct(client: PrismaOrTx = prism
 // lastPurchasePrice/lastPurchaseCurrency, falling back to baseCost/currency). One builder, so the
 // Branches → Goods Dispatched page and Daily Report Step 2 always hand the form identical data.
 export async function getDispatchProductOptions() {
-  const [products, latest] = await Promise.all([
+  const [products, latest, centralPrices] = await Promise.all([
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true, baseCost: true, currency: true } }),
     getLatestPurchasePriceByProduct(),
+    getCentralStockPrices(),
   ]);
   return products.map((p) => {
     const lp = latest.get(p.id);
-    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency };
+    const cp = centralPrices.get(p.id);
+    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency, centralUnitCost: cp?.unitCost, centralCostCurrency: cp?.currency };
   });
+}
+
+// THE current Central Stock price of every product that has one (2026-10-08 "autofill from the
+// Central Stock price"): the same unitCost/costCurrency the Central Stock screen shows, read from
+// the one canonical reader in ONE call for the whole catalogue — only for products with a costed
+// history (`costed`); a product that never had a costed inflow (the screen's base-cost fallback) is
+// absent, so no form ever autofills a catalog guess as a Central price. Feeds the transaction
+// forms that take goods out of (or return goods to) Central Stock: Branch Goods Dispatch, Customer
+// Sale, Supplier Goods Settlement, Branch Goods Settlement — a DEFAULT the user may edit, never the
+// inventory valuation itself (the engine values outflows on its own, see getCentralStockCostEvents).
+// Declarer Dispatch is deliberately NOT a consumer: before Central it prices from the declarer pool.
+export async function getCentralStockPrices(): Promise<Map<string, { unitCost: number; currency: string }>> {
+  const out = new Map<string, { unitCost: number; currency: string }>();
+  const central = await getCentralBranch();
+  if (!central) return out;
+  for (const r of (await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? []) if (r.costed && r.unitCost > 0) out.set(r.productId, { unitCost: r.unitCost, currency: r.costCurrency });
+  return out;
 }
 
 // BRANCH STOCK VALUE (2026-10-07): unitCost/costCurrency/stockValue are the INVENTORY CARRYING COST
@@ -927,6 +950,8 @@ export async function getBranchStockRows(branchId: string): Promise<BranchStockR
 export type BranchStockOption = {
   productId: string; productName: string; unit: string; available: number; unitCost: number; currency: string;
   lastPurchasePrice?: number; lastPurchaseCurrency?: string;
+  // The current Central Stock price (getCentralStockPrices) — the settlement form's default unit value since 2026-10-08.
+  centralUnitCost?: number; centralCostCurrency?: string;
 };
 
 // The Branch Goods Settlement form's own product picker (2026-09-13; widened 2026-09-21 "load
@@ -946,13 +971,14 @@ export type BranchStockOption = {
 // exists, matching Branch Goods Dispatch's own "prefer the real purchase price, fall back to
 // baseCost" convention — every other unitCost/currency consumer of this type is untouched.
 export async function getBranchStockOptions(branchId: string): Promise<BranchStockOption[]> {
-  const rows = await getBranchStockRows(branchId);
-  // unitCost/currency here are the catalogue base cost — the Branch Goods Settlement form's default
-  // unit value, exactly as it has always been (2026-10-07: the row's own unitCost became the inventory
-  // carrying cost; this option deliberately keeps reading the base cost so settlement pricing is unchanged).
+  const [rows, centralPrices] = await Promise.all([getBranchStockRows(branchId), getCentralStockPrices()]);
+  // unitCost/currency here are still the catalogue base cost (kept for callers that read them);
+  // since 2026-10-08 the Branch Goods Settlement form's DEFAULT unit value is centralUnitCost — the
+  // current Central Stock price the goods return to — never the last purchase price or the base cost.
   return rows.map((r) => ({
     productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, unitCost: r.baseCost, currency: r.baseCostCurrency,
     lastPurchasePrice: r.lastPurchasePrice, lastPurchaseCurrency: r.lastPurchaseCurrency,
+    centralUnitCost: centralPrices.get(r.productId)?.unitCost, centralCostCurrency: centralPrices.get(r.productId)?.currency,
   }));
 }
 

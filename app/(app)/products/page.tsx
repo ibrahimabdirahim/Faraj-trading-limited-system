@@ -90,7 +90,7 @@ export default async function ProductsPage() {
             updatedAt: p.updatedAt, updatedByName: p.updatedBy?.name ?? null,
             openingQuantity: p.openingQuantity, minimumStock: p.minimumStock,
             supplierPrice: sp ? { unitCost: sp.unitCost, currency: sp.currency as "CDF" | "USD" } : null,
-            valuation: v ? { unitCost: v.unitCost, currency: v.costCurrency as "CDF" | "USD", available: v.available, inventoryValue: v.stockValue, goodsUnitCost: v.goodsUnitCost, goodsValue: v.goodsValue, dispatchTransportValue: v.dispatchTransportValue } : null,
+            valuation: v ? { unitCost: v.unitCost, currency: v.costCurrency as "CDF" | "USD", available: v.available, inventoryValue: v.stockValue, goodsUnitCost: v.goodsUnitCost, goodsValue: v.goodsValue, dispatchTransportValue: v.dispatchTransportValue, costed: v.costed } : null,
           };
         })}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}

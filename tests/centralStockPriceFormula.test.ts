@@ -142,14 +142,16 @@ describe("ONE formula, ONE engine, ONE reader — nothing else derives a Central
     assert.deepEqual(walk("components").filter((f) => /inventory|warehouse|dashboard/i.test(f) && clientDivision.test(code(f))), []);
   });
 
-  test("SCOPE: valuation only — Branch Goods Settlement Unit Value, Customer New Sale Unit Price and the Branch Dispatch pre-fill stay on the LAST PURCHASE PRICE", () => {
-    assert.match(read("lib/centralStockPrice.ts"), /INVENTORY VALUATION ONLY/);
-    const transactionPricing = ["lib/productDefaultPrice.ts", "components/customers/SaleProductLines.tsx", "components/customers/RecordSaleForm.tsx", "components/branches/accounts/RecordBranchDispatchForm.tsx", "components/branches/accounts/RecordBranchGoodsSettlementForm.tsx"];
-    for (const f of transactionPricing) assert.doesNotMatch(code(f), /calculateCentralStockPrice|computeMovingAverageCosts|centralStockPrice/, `${f} must not price a transaction from the Central Stock Price`);
-    // …and they still read the last purchase price.
-    assert.match(code("lib/productDefaultPrice.ts"), /lastPurchasePrice/);
-    assert.match(code("components/branches/accounts/RecordBranchDispatchForm.tsx"), /lastPurchasePrice/);
-    assert.match(code("components/branches/accounts/RecordBranchGoodsSettlementForm.tsx"), /lastPurchasePrice/);
+  test("SCOPE (2026-10-08 owner rule): the after-Central forms pre-fill from the CURRENT Central Stock price through the canonical reader — never by computing the formula themselves; the Purchase form keeps the last purchase price", () => {
+    assert.match(read("lib/centralStockPrice.ts"), /ALSO the DEFAULT transaction price the[\s\S]{0,40}after-Central forms pre-fill/);
+    const afterCentral = ["components/customers/SaleProductLines.tsx", "components/branches/accounts/RecordBranchDispatchForm.tsx", "components/branches/accounts/RecordBranchGoodsSettlementForm.tsx", "components/suppliers/RecordGoodsSettlementForm.tsx"];
+    for (const f of [...afterCentral, "lib/productDefaultPrice.ts"]) assert.doesNotMatch(code(f), /calculateCentralStockPrice|computeMovingAverageCosts/, `${f} never computes the price itself`);
+    for (const f of afterCentral) assert.match(code(f), /centralUnitCost|centralProductPrice|defaultCentralPriceIn/, `${f} pre-fills from the Central Stock price`);
+    for (const f of afterCentral) assert.doesNotMatch(code(f), /lastPurchasePrice \?\?|savedProductPrice\(|defaultUnitPriceIn\(/, `${f} no longer pre-fills from the last purchase price`);
+    // Before Central: the Purchase form has no price autofill (the price IS the input) and Declarer Dispatch prices from its declarer landed cost — neither reads a Central price.
+    for (const f of ["components/suppliers/RecordPurchaseForm.tsx", "components/suppliers/TransactionProductLines.tsx", "components/suppliers/DeclarerDispatchForm.tsx"]) assert.doesNotMatch(code(f), /centralUnitCost|defaultCentralPriceIn|getCentralStockPrices/, `${f}: before Central, never the Central price`);
+    assert.match(code("components/suppliers/DeclarerDispatchForm.tsx"), /unitCost: opt\?\.landedCost \?\? 0/);
+    assert.match(code("lib/distribution.ts"), /export async function getCentralStockPrices\(/);
     assert.match(code("lib/distribution.ts"), /export async function getLatestPurchasePriceByProduct\(/);
   });
 

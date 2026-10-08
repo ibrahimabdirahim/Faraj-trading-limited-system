@@ -40,7 +40,7 @@ describe("server: resolveBranchSettlementLineCosts accepts and prefers a valid c
   });
 
   test("a valid, non-negative override wins over the auto-computed default (which is now expressed in the settlement's goods currency)", () => {
-    assert.match(fn, /const defaultCost = opt\.lastPurchasePrice \?\? opt\.unitCost \?\? 0;/);
+    assert.match(fn, /const defaultCost = opt\.centralUnitCost \?\? 0;/); // 2026-10-08: the Central Stock price
     assert.match(fn, /if \(l\.unitCost != null && Number\.isFinite\(l\.unitCost\) && l\.unitCost >= 0\) unitCost = l\.unitCost;/);
     assert.match(fn, /const converted = unitCostInCurrency\(defaultCost, defaultCurrency, goodsCurrency, rate\);/);
   });

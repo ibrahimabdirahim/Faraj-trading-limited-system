@@ -4,7 +4,7 @@ import { fmt, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
-import { defaultUnitPriceIn, savedProductPrice } from "@/lib/productDefaultPrice";
+import { defaultCentralPriceIn, centralProductPrice } from "@/lib/productDefaultPrice";
 import { centralStockLineIssue, availableText } from "@/lib/centralStockLineCheck";
 
 // Product-line editor for a Customer Sale (§7 of the Customers feature spec: Product, Quantity,
@@ -117,15 +117,17 @@ export default function SaleProductLines({
                         // Unit, Selling Price, Amount" Sale Detail columns. A free-text (no
                         // productId) line keeps whatever unit was already typed, if any.
                         const matched = v.productId ? products.find((p) => p.id === v.productId) : null;
-                        // Default Unit Price = this exact product's most recent purchase UNIT price
-                        // (catalog cost if never purchased). Written ONCE, here, when the product
-                        // changes — nothing else ever writes unitPrice, so an edited price survives
-                        // quantity/rate/any other change. Same product re-confirmed = untouched.
+                        // Default Unit Price = the CURRENT CENTRAL STOCK PRICE of this exact product
+                        // (owner rule, 2026-10-08 — goods sold leave Central Stock; never the last
+                        // purchase price or the catalog cost; no costed Central history = no
+                        // default). Written ONCE, here, when the product changes — nothing else ever
+                        // writes unitPrice, so an edited price survives quantity/rate/any other
+                        // change. Same product re-confirmed = untouched.
                         const productChanged = v.productId !== l.productId;
-                        const saved = savedProductPrice(matched);
+                        const saved = centralProductPrice(matched);
                         const othersBlank = lines.every((x, j) => j === i || (!x.productName.trim() && !x.quantity.trim() && !x.unitPrice.trim()));
                         const switchTo = productChanged && saved && saved.currency !== currency && othersBlank && onCurrencySuggested ? saved.currency : null;
-                        const price = productChanged ? defaultUnitPriceIn(matched, switchTo ?? currency, exchangeRate) : null;
+                        const price = productChanged ? defaultCentralPriceIn(matched, switchTo ?? currency, exchangeRate) : null;
                         const next = lines.map((x, j) => (j === i ? {
                           ...x, productId: v.productId, productName: v.productName, ...(matched ? { unit: matched.unit } : {}),
                           ...(productChanged ? { unitPrice: price != null ? String(price) : "" } : {}),

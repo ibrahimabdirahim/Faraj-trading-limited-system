@@ -27,3 +27,30 @@ export function defaultUnitPriceIn(p: PricedProduct | null | undefined, currency
   if (converted == null) return null;
   return currency === "USD" ? Math.round(converted * 100) / 100 : Math.round(converted);
 }
+
+// AFTER CENTRAL STOCK (owner rule, 2026-10-08): the forms that take goods out of Central Stock or
+// return goods to it — Branch Goods Dispatch, Customer Sale, Supplier Goods Settlement, Branch
+// Goods Settlement — default their unit price / unit value from the CURRENT Central Stock price
+// (getCentralStockPrices, lib/distribution.ts: the same figure the Central Stock screen shows, in
+// the pool's own currency), never the last purchase price. Declarer Dispatch stays on the declarer
+// pool (before Central) and the Purchase form on the last purchase price — they never call this.
+// Same conversion/rounding rule as defaultUnitPriceIn: a Central price in the other currency is
+// expressed at the FORM's own rate; no rate, or no Central price (never costed) -> null, the field
+// is left for the user — never a purchase price, a base cost or a guess.
+export type CentralPricedProduct = { centralUnitCost?: number | null; centralCostCurrency?: string | null };
+
+export function centralProductPrice(p: CentralPricedProduct | null | undefined): { amount: number; currency: "CDF" | "USD" } | null {
+  if (!p) return null;
+  const amount = p.centralUnitCost, currency = p.centralCostCurrency;
+  if (!amount || amount <= 0 || (currency !== "CDF" && currency !== "USD")) return null;
+  return { amount, currency };
+}
+
+export function defaultCentralPriceIn(p: CentralPricedProduct | null | undefined, currency: "CDF" | "USD", rate: number | null | undefined): number | null {
+  const central = centralProductPrice(p);
+  if (!central) return null;
+  if (central.currency === currency) return central.amount;
+  const converted = convertOneWay(central.amount, central.currency, rate && rate > 0 ? rate : null);
+  if (converted == null) return null;
+  return currency === "USD" ? Math.round(converted * 100) / 100 : Math.round(converted);
+}

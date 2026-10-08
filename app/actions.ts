@@ -605,7 +605,18 @@ export async function createProduct(input: ProductInput) {
   return { ok: true, id: p.id };
 }
 
-export type ProductUpdateInput = ProductInput & { id: string };
+export type ProductUpdateInput = Omit<ProductInput, "baseCost"> & {
+  id: string;
+  // Legacy field — Edit Product no longer edits Product.baseCost (2026-10-08). Accepted for older
+  // callers but never written by updateProduct; the catalog base cost is whatever it already is.
+  baseCost?: number;
+  // SET NEW PRICE through Edit Product (2026-10-08): when the user changed the "Set New Price"
+  // field, the requested Central Stock price and the current price the form showed. Routed to the
+  // ONE canonical operation (setStockPrice → lib/stockPriceChange.ts): same lock, stale check,
+  // validation, StockPriceChange row and audit entry as the Set New Price dialog. Omitted when the
+  // field was left as it was, so a name/category/barcode edit never touches the price.
+  setNewPrice?: { unitCost: number; expectedUnitCost: number } | null;
+};
 
 // Edits an existing product in place — never creates a new catalogue entry. Tracks who made
 // the change and when (updatedById/updatedAt), separately from createdAt, so the products
@@ -614,24 +625,35 @@ export async function updateProduct(input: ProductUpdateInput) {
   const user = await requirePermission("products", "edit");
   if (!input.name.trim()) return { ok: false, error: "Product name is required." };
   if (input.currency && input.currency !== "CDF" && input.currency !== "USD") return { ok: false, error: "Currency must be CDF or USD." };
-  if (input.baseCost < 0) return { ok: false, error: "Base cost can't be negative." };
   if (input.openingQuantity !== undefined && (!Number.isFinite(input.openingQuantity) || input.openingQuantity < 0)) {
     return { ok: false, error: "Opening quantity can't be negative." };
   }
   if (input.minimumStock !== undefined && (!Number.isFinite(input.minimumStock) || input.minimumStock < 0)) {
     return { ok: false, error: "Minimum stock can't be negative." };
   }
-  const existing = await prisma.product.findUnique({ where: { id: input.id }, select: { id: true } });
+  const existing = await prisma.product.findUnique({ where: { id: input.id }, select: { id: true, currency: true } });
   if (!existing) return { ok: false, error: "Product not found." };
+  // SET NEW PRICE first, through the canonical operation, so a refused price (stale dialog, nothing
+  // on hand, invalid value, no permission) saves nothing at all — never "metadata saved but the
+  // price silently didn't". The price is interpreted in the pool's own currency, so a currency
+  // change and a price change are refused in the same save: change the currency first.
+  if (input.setNewPrice) {
+    if ((input.currency || "CDF") !== existing.currency) return { ok: false, error: "Save the currency change first, then set the new price in that currency." };
+    if (!(await hasPermission(user.id, "inventory", "edit"))) return { ok: false, error: "Setting a Central Stock price needs the Inventory edit permission." };
+    const priced = await setStockPrice({ productId: input.id, declarerId: null, unitCost: input.setNewPrice.unitCost, expectedUnitCost: input.setNewPrice.expectedUnitCost, notes: "Set from Edit Product" });
+    if (!priced.ok) return priced;
+  }
   let categoryId = input.categoryId || null;
   if (!categoryId && input.categoryName) {
     const cat = await prisma.category.upsert({ where: { name: input.categoryName }, update: {}, create: { name: input.categoryName } });
     categoryId = cat.id;
   }
+  // Product.baseCost is deliberately NOT written here any more (2026-10-08): the catalog base cost is
+  // not the Central Stock price, and Edit Product's price field is Set New Price (above).
   await prisma.product.update({
     where: { id: input.id },
     data: {
-      name: input.name, categoryId, baseCost: input.baseCost || 0, currency: input.currency || "CDF",
+      name: input.name, categoryId, currency: input.currency || "CDF",
       unit: input.unit || "Unit", barcode: input.barcode || null, status: input.status || "Active",
       ...(input.openingQuantity !== undefined ? { openingQuantity: input.openingQuantity } : {}),
       ...(input.minimumStock !== undefined ? { minimumStock: input.minimumStock } : {}),
@@ -7441,11 +7463,14 @@ async function resolveBranchSettlementLineCosts(
     let unitCost: number;
     if (l.unitCost != null && Number.isFinite(l.unitCost) && l.unitCost >= 0) unitCost = l.unitCost;
     else {
-      // No value supplied: the same real default as ever (latest Supplier Purchase price, else the
-      // catalogue base cost), expressed in the goods currency at the settlement's own rate — or an
-      // explicit error when that conversion is impossible, never a silently wrong number.
-      const defaultCost = opt.lastPurchasePrice ?? opt.unitCost ?? 0;
-      const defaultCurrency = (opt.lastPurchasePrice != null ? opt.lastPurchaseCurrency : opt.currency) === "USD" ? "USD" : "CDF";
+      // No value supplied: the same default the form shows (owner rule, 2026-10-08) — the CURRENT
+      // Central Stock price of the product (centralUnitCost, getCentralStockPrices), expressed in
+      // the goods currency at the settlement's own rate — or an explicit error when there is no
+      // Central price or the conversion is impossible, never a purchase price, a base cost or a
+      // silently wrong number.
+      const defaultCost = opt.centralUnitCost ?? 0;
+      const defaultCurrency = opt.centralCostCurrency === "USD" ? "USD" : "CDF";
+      if (!(defaultCost > 0)) return { ok: false, error: `${opt.productName} has no Central Stock price yet — enter its unit value.` };
       const converted = unitCostInCurrency(defaultCost, defaultCurrency, goodsCurrency, rate);
       if (converted == null) return { ok: false, error: `No valid exchange rate to express ${opt.productName}'s value in ${goodsCurrency} — enter the rate or a unit value.` };
       unitCost = converted;
