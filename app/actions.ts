@@ -2800,8 +2800,9 @@ export type DeclarerDispatchLineInput = { productId: string; quantity: number; u
 export type DeclarerDispatchInput = {
   declarerId: string; driverId: string; date: string; arrivalDate?: string;
   // Driver advance (2026-09-14 "declarer dispatch: add driver details only", §6) — purely
-  // informational dispatch metadata, optional, never read by any accounting/payment/expense
-  // function. See DeclarerDispatch.advanceAmount's own schema comment.
+  // informational dispatch metadata, never read by any accounting/payment/expense function. The
+  // form no longer sends it (2026-10-09 simplification): omitted on create = 0 / CDF as before;
+  // omitted on update = the dispatch's stored advance is left exactly as it was (never zeroed).
   advanceAmount?: number; advanceCurrency?: string;
   // Same contract as SupplierPurchaseInput.transport — cost is per line, this is identity only.
   transport?: LineTransportMeta;
@@ -2956,7 +2957,8 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
         where: { id: input.id },
         data: {
           declarerId: input.declarerId, driverId: input.driverId, driverName: driverResolved.name, driverNo: driverResolved.driverNo,
-          date, arrivalDate, advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF",
+          date, arrivalDate,
+          ...(input.advanceAmount !== undefined ? { advanceAmount: Number(input.advanceAmount) || 0, advanceCurrency: input.advanceCurrency || "CDF" } : {}),
           reference: input.reference || "", notes: input.notes || "",
           lines: { create: savedLines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency || "USD", transportCost: l.transportCost })) },
         },

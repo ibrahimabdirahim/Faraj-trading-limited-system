@@ -24,7 +24,7 @@ type StockOption = { productId: string; productName: string; unit: string; avail
 type Line = { productId: string; quantity: string; transportPerUnit: string };
 type EditingDispatch = {
   id: string; declarerId: string; driverId: string | null; date: string; arrivalDate: string | null;
-  advanceAmount: number; advanceCurrency: string; reference: string; notes: string;
+  reference: string; notes: string;
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string; transportCost?: number }[];
   transports?: ExistingTransport[];
 };
@@ -63,8 +63,6 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   const [viewingDriver, setViewingDriver] = useState(false);
   const [date, setDate] = useState(dispatch?.date ?? todayInZone(tz));
   const [arrivalDate, setArrivalDate] = useState(dispatch?.arrivalDate ?? "");
-  const [advanceAmount, setAdvanceAmount] = useState(dispatch?.advanceAmount ? String(dispatch.advanceAmount) : "");
-  const [advanceCurrency, setAdvanceCurrency] = useState(dispatch?.advanceCurrency ?? "CDF");
   // The TRANSACTION currency of this dispatch's monetary section (2026-09-25 "currency selection
   // must control all form numbers"): transport per unit, total transport and the grand total are
   // all in this one currency, and it is what the Transport obligation is saved in. Goods are
@@ -131,7 +129,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
 
   function reset() {
     setDeclarerId(declarers[0]?.id ?? ""); setDriverId(""); setDate(todayInZone(tz)); setArrivalDate("");
-    setAdvanceAmount(""); setAdvanceCurrency("CDF"); setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]); setTransportDraft(EMPTY_TRANSPORT_DRAFT); setCurrencyTouched(false);
+    setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]); setTransportDraft(EMPTY_TRANSPORT_DRAFT); setCurrencyTouched(false);
   }
 
   async function save() {
@@ -147,7 +145,6 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
     try {
       const input = {
         declarerId, driverId, date, arrivalDate: arrivalDate || undefined,
-        advanceAmount: parseNum(advanceAmount), advanceCurrency,
         transport: canRecordTransport ? { transporterName: transportDraft.transporterName.trim(), currency: txCurrency } : undefined,
         reference, notes,
         lines: validLines.map((l) => {
@@ -187,25 +184,26 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
             {/* 2026-10-06: the same .txf section / lined-table design as Record Purchase (app/globals.css).
                 Presentation only — fields, stock checks, calculations and the save logic are untouched. */}
             <div className="modal-body txf">
-              {/* DRIVER DETAILS (2026-09-14 "declarer dispatch: add driver details only") — pure
-                  shipment metadata attached to this dispatch, never read by any accounting/
-                  inventory calculation (see resolveDeclarerDispatchDriver in app/actions.ts and
-                  DeclarerDispatch.advanceAmount's own schema comment). Driver Name/Phone No. are
-                  read-only, derived from the selected Driver record — never editable here;
-                  changing a driver's own master data happens only on the Drivers management page
-                  (DriverForm). Advance/Dispatch Date/Arrival Date are real inputs that belong to
-                  THIS dispatch specifically (a driver can get a different advance every trip),
-                  saved directly on the DeclarerDispatch row. */}
+              {/* DRIVER DETAILS (2026-09-14 "declarer dispatch: add driver details only"; simplified
+                  2026-10-09) — pure shipment metadata attached to this dispatch, never read by any
+                  accounting/inventory calculation (see resolveDeclarerDispatchDriver in
+                  app/actions.ts). The Driver / Transporter selection is the single source of the
+                  driver's details: the server snapshots the selected Driver record's name and phone
+                  onto the dispatch (never trusted from the client), so the separate name display
+                  and the trip-advance inputs are gone — the Phone No. stays as a read-only
+                  confirmation of the chosen driver. A dispatch saved earlier with a trip advance
+                  keeps it (the update never writes those fields); it still shows on the saved
+                  dispatch's detail and print. Changing a driver's own master data happens only on
+                  the Drivers management page (DriverForm). */}
               <section className="txf-section">
                 <div className="txf-section-head"><h4>Driver Details</h4>
                   {/* Always available — a new driver can be added on the fly without leaving this
                       form, and is auto-selected (see onCreated). */}
                   <DriverForm onCreated={setDriverId} trigger={<button type="button" className="mini-btn"><Icon name="plus" size={13} stroke={2.2} className="ico" />Add driver</button>} />
                 </div>
-                {/* One aligned row (2026-09-21 layout pass): Driver Name/Phone No. are still read-only,
-                    derived from the selected Driver record — shown as disabled fields purely so the
-                    three line up at the same height as every other row in this form. */}
-                <div className="field-row txf-grid" style={{ marginBottom: 0 }}>
+                {/* One aligned two-column row: the Driver / Transporter select and, read-only, the
+                    chosen driver's Phone No. (derived from the Driver record, never editable here). */}
+                <div className="field-row txf-grid txf-grid-2" style={{ marginBottom: 0 }}>
                   <div className="fg">
                     <label className="field-label">Driver / Transporter</label>
                     <select className="field" value={driverId} onChange={(e) => setDriverId(e.target.value)} disabled={drivers.length === 0}>
@@ -213,8 +211,6 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                       {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}{d.driverNo ? ` — ${d.driverNo}` : ""}</option>)}
                     </select>
                   </div>
-                  <div className="fg"><label className="field-label">Driver Name</label>
-                    <input className="field" value={drivers.find((d) => d.id === driverId)?.name ?? ""} placeholder="—" readOnly disabled /></div>
                   <div className="fg"><label className="field-label">Phone No.</label>
                     <input className="field num" value={drivers.find((d) => d.id === driverId)?.driverNo ?? ""} placeholder="—" readOnly disabled /></div>
                 </div>
@@ -223,13 +219,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                   const selectedDriver = drivers.find((d) => d.id === driverId);
                   if (!selectedDriver) return null;
                   return (
-                    <div style={{ marginTop: 12 }}>
-                      <div className="field-row txf-grid" style={{ marginBottom: 0 }}>
-                        <div className="fg"><label className="field-label">Advance (optional)</label>
-                          <input className="field num" inputMode="numeric" placeholder="0" value={advanceAmount} onChange={(e) => setAdvanceAmount(e.target.value)} /></div>
-                        <div className="fg"><label className="field-label">Advance currency</label>
-                          <select className="field" value={advanceCurrency} onChange={(e) => setAdvanceCurrency(e.target.value)}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
-                      </div>
+                    <div style={{ marginTop: 8 }}>
                       <button type="button" onClick={() => setViewingDriver(true)} style={{ marginTop: 8, fontSize: 11.5, color: "var(--brand)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline" }}>View full driver details</button>
                     </div>
                   );

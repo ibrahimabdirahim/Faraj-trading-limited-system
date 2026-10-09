@@ -74,7 +74,7 @@ function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, c
           declarers={declarers}
           drivers={drivers}
           tz={tz}
-          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, advanceAmount: row.advanceAmount, advanceCurrency: row.advanceCurrency, reference: row.reference, notes: row.notes, lines: row.lines, transports: row.transports }}
+          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, reference: row.reference, notes: row.notes, lines: row.lines, transports: row.transports }}
           canRecordTransport={canCreateTransport}
           currentRate={currentRate}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}

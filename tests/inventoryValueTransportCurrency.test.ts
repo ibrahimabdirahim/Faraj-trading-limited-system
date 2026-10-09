@@ -181,7 +181,8 @@ describe("T5 — currency consistency", () => {
     assert.match(form, /summary\.grandTotal != null \? money\(summary\.grandTotal, tCur\) : "—"/);
     assert.match(form, /No company exchange rate is set, so goods valued in/, "an impossible total is explained, never a misleading amount");
     for (const label of ["Currency", "Total Amount \\(goods\\)", "Total Transport", "Grand Total"]) assert.match(form, new RegExp(`<span className="rl"[^>]*>${label}</span>`));
-    assert.match(form, /Advance currency/, "the driver advance's own currency is labelled as such, not mistaken for the transaction currency");
+    // 2026-10-09: the trip advance is no longer entered on this form at all, so it can never be mistaken for the transaction currency.
+    assert.doesNotMatch(form, /Advance currency|advanceCurrency/, "no advance input on the dispatch form");
     // New dispatch: the transaction currency follows the goods' landed-cost currency, not a hard "CDF".
     assert.match(form, /const txCurrency: "CDF" \| "USD" = currencyTouched \|\| !rows \|\| rows\.length === 0 \? transportDraft\.currency : \(rows\[0\]\.currency === "USD" \? "USD" : "CDF"\);/);
     assert.match(form, /currency: txCurrency \} : undefined/, "the saved Transport record is in the SAME currency the form displayed");

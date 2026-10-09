@@ -82,6 +82,13 @@ callers) rather than writing a new formula inline.
   moving average on their own). BEFORE Central nothing changed: the Purchase form has no price
   autofill and Declarer Dispatch prices from the declarer landed cost. `lastPurchasePrice` still
   rides on the options for reference only. Guarded by tests/centralStockPriceAutofill.test.ts.
+- **Declarer Dispatch driver details simplified (2026-10-09):** the form shows Driver /
+  Transporter and the chosen driver's read-only Phone No. only — the separate Driver Name display
+  and the Advance / Advance currency inputs are gone. The selected Driver record is the single
+  source of the driver's details (`resolveDeclarerDispatchDriver` still snapshots name and phone
+  onto the dispatch server-side). No schema change: `advanceAmount` / `advanceCurrency` stay,
+  historical advances still show on the saved dispatch's detail and print, and an update that
+  omits the advance leaves the stored value untouched (tests/declarerDispatchDriverDetailsSimplified.test.ts).
 - **Central Stock OUT valuation rule (audited 2026-10-08):** once goods are in Central Stock,
   every outflow — Branch Goods Dispatch, Customer Sale, Supplier Goods Settlement — leaves at the
   CURRENT Central carrying cost: the event loader pushes each OUT with a negative quantity and no

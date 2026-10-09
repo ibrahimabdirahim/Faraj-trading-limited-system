@@ -68,7 +68,8 @@ describe("3. nothing the forms do has changed", () => {
       "<ProductQuickEntry", "updateLine(i, { quantity: e.target.value })", "updateLine(i, { unitCost: e.target.value })", "updateLine(i, { declarationFee: e.target.value })", "updateLine(i, { transportPerUnit: e.target.value })", "removeLine(i)", "EMPTY_TRANSACTION_LINE"]) assert.ok(lines.includes(s), s);
   });
   test("Declarer Dispatch: every field, the stock check, the info message and the same save call", () => {
-    for (const s of [">Driver / Transporter</label>", ">Driver Name</label>", ">Phone No.</label>", ">Advance (optional)</label>", ">Advance currency</label>", ">Dispatch Date</label>", ">Arrival Date (optional)</label>",
+    // 2026-10-09 simplification: the Driver Name display and the Advance / Advance currency inputs are gone; the selected Driver / Transporter is the one source of the driver's details.
+    for (const s of [">Driver / Transporter</label>", ">Phone No.</label>", ">Dispatch Date</label>", ">Arrival Date (optional)</label>",
       ">Declarer</label>", "Products &amp; quantity", 'htmlFor="dd-currency">Currency</label>', ">Reference (optional)</label>", ">Notes</label>", "View full driver details", "Add driver", "Add Product",
       "Destination is always Central Stock — pure inventory movement, no supplier/declarer debt or payment is created here.", "Insufficient Declarer Stock.", "exceedingLine(l)", "dispatchSummaryTotals(", "lineTransportFromPerUnit(",
       "Total Amount (goods)", "Grand Total", "<DriverForm onCreated={setDriverId}", "<DriverDetailModal", "max={todayInZone(tz)}", "<DateFieldError error={error} />", "disabled={saving || hasExceedingLine}"]) assert.ok(dispatch.includes(s), s);
