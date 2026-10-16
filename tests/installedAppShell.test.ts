@@ -30,7 +30,8 @@ describe("installable: manifest + metadata", () => {
 
 describe("phone shell — what the installed-app audit fixed", () => {
   test("every real control is ≥16px on phones (selects included), so iOS never zooms the shell when a field gains focus", () => {
-    assert.match(phone, /\.field, select\.field, input\.field, textarea\.field, \.cur-input input, \.search input\{font-size:16px\}/);
+    // 2026-10-16 (iOS footer fix): the per-class 16px list was replaced by the one !important platform rule — see tests/iosFormFooter.test.ts.
+    assert.match(phone, /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\):not\(\[type="range"\]\):not\(\[type="file"\]\), select, textarea\{font-size:16px !important\}/);
     assert.match(phone, /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\),select,textarea\{font-size:16px\}/);
     assert.match(phone, /\.field, select\.field, input\.field\{max-width:100%\}/, "a width:auto select never runs past its container");
     assert.match(css, /\.field\{[^}]*font-size:13px/, "desktop density unchanged");

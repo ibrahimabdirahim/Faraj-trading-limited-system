@@ -113,6 +113,55 @@ callers) rather than writing a new formula inline.
   whole shell; `.content`/`.modal-body` keep their own contained overscroll) and
   `-webkit-touch-callout:none` on nav items and buttons. Nothing resized or hidden. No real device
   or WebKit was available: iOS behaviour is verified by rule, not by device.
+- **iOS: form footers invisible on the iPhone (2026-10-16, follow-up):** the shell geometry above
+  was correct in Chromium AND WebKit (Playwright `webkit`, iPhone 13/SE/820/1440: footers 0px
+  clipped on every form), yet the iPhone still lost them. Two iOS-only behaviours, pinned by
+  `tests/iosFormFooter.test.ts`: (1) **focus zoom** — iOS Safari zooms the page when a focused
+  control is under 16px and does not zoom back out on blur; the fixed `inset:0` shell is sized by the
+  layout viewport, so once zoomed its footer (and right edge) are off the visible screen on every
+  form until the user pinches out. Inside every workspace form the density rules (`.modal-ws .field`
+  14px, `.modal-ws .cur-input input` 14px, `table.txf-table td .field` 13px…) outranked the phone
+  16px rules, so 13–14px controls remained (measured). Fixed by ONE phone rule allowed `!important`
+  (a platform constraint, not a density choice): `input:not([type="checkbox"]):not([type="radio"])
+  :not([type="range"]):not([type="file"]), select, textarea{font-size:16px !important}` in the
+  ≤768px block; desktop keeps its density. (2) **keyboard** — Android shrinks the layout viewport
+  for the keyboard (footer rides up), iOS shrinks only the visual viewport (footer stays behind the
+  keys, and the installed app has no accessory bar to dismiss it). `components/shared/ViewportVars`
+  (mounted once in `app/layout.tsx`) mirrors `window.visualViewport` into `--vv-h/--vv-top` via the
+  pure `lib/viewportVars.ts` (set only when visual ≠ layout viewport; never while pinch-zoomed);
+  `.overlay{top/height/left/width: var(--vv-top/--vv-h/--vv-left/--vv-w, 0px|auto)}` on phones sizes
+  every form shell and dialog (28 workspace shells + 46 plain dialogs, all under `.overlay`) to the
+  visible RECTANGLE — `auto`, not `100%`, so at rest `inset:0` alone sizes the shell. **Keyboard
+  detection is zoom-independent** (2026-10-16 follow-up 2): the visual viewport is in CSS px of the
+  current zoom, so "height < layout height" cannot tell zoom from keyboard; the test is
+  `documentElement.clientHeight − vv.height × vv.scale ≥ 3px` (how much of the layout viewport the
+  keyboard covers, in layout px, at any scale — no keyboard height assumed; `clientHeight` because
+  iOS scales `innerHeight` with pinch-zoom). So: zoomed without keyboard → untouched (user-controlled
+  zoom is never reset); zoomed WITH keyboard → the shell takes the zoomed visible rectangle incl.
+  left/width, footer above the keys; Android/desktop → never (layout viewport shrinks with the
+  keyboard there). `applyViewportVars` toggles `html[data-vv]`, under which the footer drops its
+  home-indicator padding (the keyboard covers the indicator then). The whole lifecycle lives in
+  `attachViewportTracking(window, document)` (DOM-shaped, dependency-free; the React component is a
+  one-line `useEffect` binding): events coalesce to one frame; the focused control is re-revealed
+  (`scrollIntoView({block:"nearest"})`) only when the visible HEIGHT changes — never on a pan, so it
+  cannot fight the user's scrolling; dispose removes every listener, cancels the pending frame and
+  clears the vars. Unit-tested end to end with fakes (open → pan → zoom → release → close → cycles →
+  unmount) and driven through the REAL `visualViewport` events in Chromium AND WebKit: keyboard →
+  shell 0–364, footer 299–364, field back in the body; pan → 180–544; 1.5× zoom + keyboard →
+  shell 100–343 × 40–300 with the footer at 278–343; zoom released → full shell. Known residual: at
+  high zoom with the keyboard up the body region can be shorter than one field (a 243px-tall
+  visible region leaves ~46px of body in Goods Dispatch) — the field is top-aligned and the footer
+  stays visible; nothing is hidden to make room — the body remains scrollable, so the field's lower
+  edge and anything under it are reached by scrolling (measured: 29px of scroll). Dialog coverage
+  (close-out, 2026-10-16): 46 plain `.overlay` shells in 44 files (+2 `.overlay-lg`, +28 workspace
+  shells); 6 dialogs individually driven through rest → keyboard → zoom+keyboard → release → close
+  in Chromium AND WebKit (Set New Price, Product detail, Sale detail, User detail, New expense
+  category, Declarer stock group); the rest are covered structurally by `tests/iosFormFooter.test.ts`
+  (every shell is `.overlay > .modal > .modal-body`, no per-dialog viewport sizing, the (0,4,0) phone
+  dialog rule caps them all). Set New Price never handled Escape (only `components/shared/Modal.tsx`
+  does among plain dialogs) — pre-existing, unrelated to the viewport work, left as is. No physical
+  iPhone was available: the iOS zoom/keyboard behaviours themselves (what fires those events) are
+  verified by rule; real-device acceptance is pending.
 - **Declarer Dispatch driver details simplified (2026-10-09):** the form shows Driver /
   Transporter and the chosen driver's read-only Phone No. only — the separate Driver Name display
   and the Advance / Advance currency inputs are gone. The selected Driver record is the single

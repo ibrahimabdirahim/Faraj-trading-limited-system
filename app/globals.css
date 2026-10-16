@@ -2360,11 +2360,18 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   }
 
   /* ---- Installed-app audit, 2026-10-16: the three things that still escaped the phone shell ----
-     (1) Every real control at ≥16px — the generic `select,textarea` rule above loses to `.field`
-         (13px) on selects, and iOS zooms the page when a sub-16px select/input gains focus; the
-         zoom is what made the shell "move" when opening a dropdown in the installed app. Same
-         for the currency inputs and the search box. Desktop is untouched (≤768px only). */
-  .field, select.field, input.field, textarea.field, .cur-input input, .search input{font-size:16px}
+     (1) Every real control at ≥16px. iOS Safari zooms the page when a control with a font-size
+         under 16px gains focus — and does NOT zoom back out on blur. A `position:fixed; inset:0`
+         form shell is sized by the layout viewport, so once zoomed its footer (and right edge) sit
+         outside the visible screen on every form until the user pinches out: this is the "footers
+         are invisible on the iPhone, Android is fine" report (Android never focus-zooms). The
+         generic `select,textarea{font-size:16px}` rule above lost to every form density rule —
+         `.modal-ws .field` 14px, `.modal-ws .cur-input input` 14px, `table.txf-table td .field`
+         13px, `input.field.num` 13px… — so inside EVERY workspace form the controls were still
+         13–14px. This is a platform constraint, not a density choice, so it is the one rule in
+         this file allowed `!important`: nothing may make a focusable control smaller on a phone.
+         Desktop (≥769px) keeps its density. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea{font-size:16px !important}
   /*     …and a field never gets wider than the box it sits in: a `width:auto` select sizes itself
          to its longest option (Inventory's product filter was 352px on a 375px screen). */
   .field, select.field, input.field{max-width:100%}
@@ -2378,6 +2385,23 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
          overflow-x:auto never engaged and the last four periods and the alerts control were
          clipped by .content. It now takes its own full-width line and scrolls sideways inside it. */
   .dash-title-row .rank-filter-bar{width:100%; max-width:100%; min-width:0}
+
+  /* ---- iOS keyboard, 2026-10-16: size the form shell to the VISIBLE viewport ----
+     Android shrinks the layout viewport for the software keyboard, so a fixed `inset:0` overlay
+     (and its pinned footer) rides up above the keys. iOS shrinks only the visual viewport, so the
+     footer stays behind the keyboard while any field is focused. components/shared/ViewportVars
+     mirrors window.visualViewport into --vv-h/--vv-top/--vv-w/--vv-left — set ONLY while the
+     keyboard covers part of the layout viewport, at any pinch-zoom (lib/viewportVars.ts); with
+     top+height / left+width set, `bottom:0` / `right:0` are ignored and the shell is exactly the
+     visible rectangle (zoomed, that rectangle is narrower too, hence left/width). Unset → `auto`
+     and inset:0 sizes it: keyboard-closed behaviour, zoomed or not, is untouched. Only .overlay
+     — the app bars and other fixed elements are never compensated. */
+  .overlay{top:var(--vv-top, 0px); height:var(--vv-h, auto); left:var(--vv-left, 0px); width:var(--vv-w, auto)}
+  /* While the keyboard is up (html[data-vv] — set/cleared together with the vars) it covers the home
+     indicator, so the footer's safe-area padding would only be dead space above the keys. Plain
+     padding then; the full `calc(10px + env(safe-area-inset-bottom))` returns with the attribute. */
+  html[data-vv] .modal-ws .modal-foot{padding-bottom:10px}
+  html[data-vv] .overlay:not(.overlay-ws){padding-bottom:16px}
 }
 
 /* ---- Installed app (Add to Home Screen / Install app) — only what standalone mode changes ----

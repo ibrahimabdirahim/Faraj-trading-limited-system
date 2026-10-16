@@ -59,7 +59,7 @@ describe("Root layout — installable on iOS and Android through metadata, never
     assert.match(reg, /if \(process\.env\.NODE_ENV !== "production"\) \{[\s\S]*unregister\(\)/);
     assert.match(reg, /navigator\.serviceWorker\.register\("\/sw\.js", \{ scope: "\/" \}\)/);
     assert.doesNotMatch(reg, /localStorage|sessionStorage|faraj_session|cookie/i, "touches no session data");
-    assert.match(layout, /<body>\{children\}<ServiceWorkerRegistration \/><\/body>/);
+    assert.match(layout, /<body>\{children\}<ServiceWorkerRegistration \/><ViewportVars \/><\/body>/);
   });
 });
 

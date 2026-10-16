@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import ServiceWorkerRegistration from "@/components/shared/ServiceWorkerRegistration";
+import ViewportVars from "@/components/shared/ViewportVars";
 
 // PWA / installed-app metadata (2026-09-23 "Cross-platform mobile app experience"). One Next.js
 // app, one shell: the manifest (public/site.webmanifest) makes Faraj OS installable on Android
@@ -47,7 +48,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body>{children}<ServiceWorkerRegistration /></body>
+      <body>{children}<ServiceWorkerRegistration /><ViewportVars /></body>
     </html>
   );
 }
