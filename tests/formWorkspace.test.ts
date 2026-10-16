@@ -55,7 +55,8 @@ const DIALOGS = [
 describe("the design system — CSS contract", () => {
   test("workspace fills the application workspace: no max-width, full width, dynamic full height, no card radius; beside the sidebar on desktop, edge-to-edge below 1080px", () => {
     assert.match(ws, /\.overlay-ws\{padding:0;align-items:stretch;justify-content:stretch;overflow:hidden;[^}]*left:var\(--sidebar\)\}/);
-    assert.match(ws, /\.modal-ws\{max-width:none;width:100%;height:100vh;height:100dvh;max-height:none;border-radius:0;border:0;display:flex;flex-direction:column;/);
+    // 2026-10-16 mobile footer fix: the workspace fills 100% of its own fixed inset:0 overlay (the dynamic viewport) rather than a 100dvh of its own.
+    assert.match(ws, /\.modal-ws\{max-width:none;width:100%;height:100%;max-height:100%;border-radius:0;border:0;display:flex;flex-direction:column;/);
     assert.match(ws, /@media \(max-width:1080px\)\{\s*\.overlay-ws\{left:0\}\s*\}/);
     assert.match(css, /--sidebar:196px/);
   });
@@ -68,7 +69,7 @@ describe("the design system — CSS contract", () => {
   });
   test("mobile: whole viewport (100dvh), safe-area padding on header, sides and footer, 44px footer buttons, horizontally scrollable stepper", () => {
     const m = ws.slice(ws.indexOf("@media (max-width:768px){"));
-    assert.match(m, /\.modal-ws\{height:100vh;height:100dvh\}/);
+    assert.match(m, /\.modal-ws\{height:100%;max-height:100%\}/);
     assert.match(m, /\.modal-ws \.modal-head\{padding:calc\(10px \+ env\(safe-area-inset-top\)\) max\(14px,env\(safe-area-inset-right\)\) 10px max\(14px,env\(safe-area-inset-left\)\);/);
     assert.match(m, /\.modal-ws \.modal-foot\{padding:10px max\(14px,env\(safe-area-inset-right\)\) calc\(10px \+ env\(safe-area-inset-bottom\)\) max\(14px,env\(safe-area-inset-left\)\)\}/);
     assert.match(m, /\.modal-ws \.modal-foot \.btn\{min-height:44px\}/);

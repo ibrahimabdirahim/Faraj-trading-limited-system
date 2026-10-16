@@ -122,7 +122,12 @@ export default function DashboardFilteredSection({
     <>
       <div className="dash-title-row">
         {heroSlot}
-        <div className="rank-filter-bar" style={{ marginBottom: 0, flex: "none" }}>
+        {/* 2026-10-16 installed-app audit: `flex:none` (flex-shrink 0) kept this bar at its
+            max-content width (~1066px for the nine controls), so on an 820px tablet it overflowed
+            the title row and the page instead of wrapping, and on phones its own overflow-x:auto
+            never engaged. Shrinkable now (no grow — desktop layout unchanged); phones give it a
+            full-width scrolling line via `.dash-title-row .rank-filter-bar` in globals.css. */}
+        <div className="rank-filter-bar" style={{ marginBottom: 0, flex: "0 1 auto", minWidth: 0 }}>
           {PRESETS.map((p) => (
             <button key={p.key} className={`rank-filter-btn ${preset === p.key && !customMode ? "active" : ""}`} onClick={() => selectPreset(p.key)}>{p.label}</button>
           ))}

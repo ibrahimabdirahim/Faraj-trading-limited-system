@@ -82,6 +82,37 @@ callers) rather than writing a new formula inline.
   moving average on their own). BEFORE Central nothing changed: the Purchase form has no price
   autofill and Declarer Dispatch prices from the declarer landed cost. `lastPurchasePrice` still
   rides on the options for reference only. Guarded by tests/centralStockPriceAutofill.test.ts.
+- **Mobile form footers (2026-10-16):** every form shell (FormWorkspace and the hand-rolled
+  `.overlay-ws/.modal-ws` forms) is sized by its own fixed `inset:0` overlay — the modal is
+  `height:100%` of it, header/footer `flex:none`, `.modal-body` the only scroll region, the
+  footer padded by `env(safe-area-inset-bottom)`. The two later mobile `.overlay{padding…}` rules
+  are scoped `.overlay:not(.overlay-ws)`: they used to reach the workspace (same specificity,
+  later in the cascade) and the padding pushed the 100dvh modal past its `overflow:hidden`
+  overlay — on an iPhone the safe-area insets (~80px) hid the whole action footer, on Android
+  (0 insets) 16px was clipped. Phone dialogs (plain `.modal`) now also cap at the padded overlay
+  with a pinned head/foot and scrolling body. `.overlay-ws{padding:0}` must never be out-ordered
+  by a plain `.overlay` padding rule again (tests/mobileFormFooter.test.ts).
+- **Installed app (Android / iOS) shell audit (2026-10-16):** the installed PWA renders the same
+  phone shell as the browser; `tests/installedAppShell.test.ts` pins what this audit added on top of
+  tests/pwaMobileShell + tests/mobileFormFooter. Measured in Chromium emulation (iPhone 13 / SE /
+  820 / 1440) the shell was already stable (fixed topbar + bottom nav, `.content` the only scroller,
+  dvh + safe-area sizing, tables scroll inside `.table-wrap`, 44px targets). Four things escaped it,
+  fixed in the ≤768px block of `app/globals.css` plus one component: (1) controls under 16px zoom
+  the iOS viewport — the generic `select,textarea{font-size:16px}` rule lost to `.field` (13px), so
+  `.field, select.field, input.field, textarea.field, .cur-input input, .search input{font-size:16px}`
+  on phones (desktop density unchanged) and `.field, select.field, input.field{max-width:100%}`
+  because a `width:auto` select sizes to its longest option; (2) card-head action groups ran off
+  the right edge (Finance "Opening Cash Balance" lost *Set Opening Balance* at 390px) —
+  `.card-head{flex-wrap:wrap}` and `.card-head > div{flex-wrap:wrap; min-width:0; max-width:100%}`;
+  (3) the Dashboard period filter never scrolled and hid the alerts control —
+  `DashboardFilteredSection` gave `.rank-filter-bar` inline `flex:none`, so it stayed ~1066px wide
+  (overflowed an 820px tablet; as a flex item its own `overflow-x:auto` never engaged on phones);
+  now `flex:"0 1 auto"; minWidth:0` and `.dash-title-row .rank-filter-bar{width:100%; max-width:100%;
+  min-width:0}` on phones; (4) `@media (display-mode: standalone), (display-mode: minimal-ui)`:
+  `html, body{overscroll-behavior-y:none}` (no Android pull-to-refresh / iOS rubber-band of the
+  whole shell; `.content`/`.modal-body` keep their own contained overscroll) and
+  `-webkit-touch-callout:none` on nav items and buttons. Nothing resized or hidden. No real device
+  or WebKit was available: iOS behaviour is verified by rule, not by device.
 - **Declarer Dispatch driver details simplified (2026-10-09):** the form shows Driver /
   Transporter and the chosen driver's read-only Phone No. only — the separate Driver Name display
   and the Advance / Advance currency inputs are gone. The selected Driver record is the single

@@ -104,7 +104,8 @@ describe("Installed-app CSS — one scroll container, safe areas, dynamic viewpo
     assert.match(shell, /\.mobile-bottom-nav\{\s*padding-left:env\(safe-area-inset-left\); padding-right:env\(safe-area-inset-right\);\s*padding-bottom:env\(safe-area-inset-bottom\);/);
     assert.match(shell, /margin-top:calc\(var\(--mobile-topbar-h\) \+ env\(safe-area-inset-top\)\)/);
     assert.match(shell, /\.sidebar\{padding-top:calc\(18px \+ env\(safe-area-inset-top\)\)\}/);
-    assert.match(shell, /\.overlay\{padding-top:calc\(16px \+ env\(safe-area-inset-top\)\); padding-bottom:calc\(16px \+ env\(safe-area-inset-bottom\)\)/);
+    // 2026-10-16: dialogs only — the full-screen workspace (.overlay-ws) is excluded, see tests/mobileFormFooter.test.ts.
+    assert.match(shell, /\.overlay:not\(\.overlay-ws\)\{padding-top:calc\(16px \+ env\(safe-area-inset-top\)\); padding-bottom:calc\(16px \+ env\(safe-area-inset-bottom\)\)/);
     assert.doesNotMatch(code(shell).replace(/\/\*[\s\S]*?\*\//g, ""), /\b(20|34|47|59)px\b/, "no per-model status-bar / home-indicator magic numbers");
     assert.match(mobileBlock, /padding:12px 12px calc\(var\(--mobile-bottomnav-h\) \+ env\(safe-area-inset-bottom\) \+ 16px\)/, "content bottom padding keeps the last card above the nav");
   });

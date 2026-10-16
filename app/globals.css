@@ -462,8 +462,14 @@ tbody tr:hover td{background:var(--surface-2)}
    > 60). Header and footer are pinned; .modal-body is the ONLY scroll region, so there is never
    a second page scroll. Sections inside the body keep a readable width on very wide screens
    (.ws-inner / the body's own max-width) while the workspace itself stays full-bleed. */
+/* MOBILE FORM FOOTER (2026-10-16): the workspace is sized by its own fixed, inset:0 overlay — the
+   browser's dynamic visual viewport on every platform — so the modal fills 100% of that box and
+   nothing else. Header and footer are flex:none, .modal-body is the ONLY scroll region, the footer
+   carries env(safe-area-inset-bottom) on phones. Every later `.overlay` padding rule must exclude
+   .overlay-ws (they do: `.overlay:not(.overlay-ws)`), otherwise the padding pushes the modal past
+   the overlay's overflow:hidden edge and the footer disappears — exactly what happened on iOS. */
 .overlay-ws{padding:0;align-items:stretch;justify-content:stretch;overflow:hidden;backdrop-filter:none;background:rgba(10,15,13,.35);left:var(--sidebar)}
-.modal-ws{max-width:none;width:100%;height:100vh;height:100dvh;max-height:none;border-radius:0;border:0;display:flex;flex-direction:column;box-shadow:none}
+.modal-ws{max-width:none;width:100%;height:100%;max-height:100%;border-radius:0;border:0;display:flex;flex-direction:column;box-shadow:none}
 .modal-ws .modal-head{flex:none;padding:14px clamp(16px,3vw,32px);min-height:60px;background:var(--surface);position:relative;z-index:1}
 .modal-ws .modal-head h3{font-size:18px;font-weight:720}
 .modal-ws .modal-head .close{width:40px;height:40px}
@@ -483,7 +489,7 @@ tbody tr:hover td{background:var(--surface-2)}
 }
 @media (max-width:768px){
   .overlay-ws{padding:0}
-  .modal-ws{height:100vh;height:100dvh}
+  .modal-ws{height:100%;max-height:100%}
   .modal-ws .modal-head{padding:calc(10px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 10px max(14px,env(safe-area-inset-left));min-height:calc(56px + env(safe-area-inset-top))}
   .modal-ws .modal-head h3{font-size:16px}
   .modal-ws .modal-body{padding:14px max(14px,env(safe-area-inset-right)) 24px max(14px,env(safe-area-inset-left))}
@@ -862,7 +868,11 @@ tbody tr:hover td{background:var(--surface-2)}
 }
 @media (max-width:640px){
   .content{padding:14px 14px 40px}
-  .overlay{padding:16px 12px}
+  /* Dialogs only — the full-screen workspace (.overlay-ws) keeps padding:0 (see the MOBILE FORM
+     FOOTER note by .overlay-ws). This rule used to match it too and, being later in the cascade,
+     won: the 16px top/bottom padding pushed the 100dvh workspace below the viewport and its
+     overflow:hidden clipped the action footer (2026-10-16). */
+  .overlay:not(.overlay-ws){padding:16px 12px}
   .modal-head{padding:14px 16px}
   .modal-body{padding:16px}
   .modal-foot{padding:12px 16px}
@@ -2326,7 +2336,18 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   .app:has(.content input:focus, .content textarea:focus, .content select:focus) .mobile-bottom-nav{display:none}
   /* ---- Drawer + modals: safe areas, dynamic height ---- */
   .sidebar{padding-top:calc(18px + env(safe-area-inset-top))}
-  .overlay{padding-top:calc(16px + env(safe-area-inset-top)); padding-bottom:calc(16px + env(safe-area-inset-bottom)); padding-left:max(12px, env(safe-area-inset-left)); padding-right:max(12px, env(safe-area-inset-right))}
+  /* Dialogs only (.overlay-ws excluded — see the MOBILE FORM FOOTER note by .overlay-ws): on an iPhone
+     this rule's safe-area padding (status bar + home indicator, ~80px together) used to apply to the
+     workspace as well and hid its whole action footer; Android reports 0 insets, so only the 16px
+     clipped there (2026-10-16). */
+  .overlay:not(.overlay-ws){padding-top:calc(16px + env(safe-area-inset-top)); padding-bottom:calc(16px + env(safe-area-inset-bottom)); padding-left:max(12px, env(safe-area-inset-left)); padding-right:max(12px, env(safe-area-inset-right))}
+  /* Dialogs on a phone (2026-10-16): the same "one scroll region, pinned footer" shape the workspace
+     has — a dialog never grows past the padded overlay, its header/footer stay put and only the body
+     scrolls, so Cancel / Confirm / Close are visible without scrolling the overlay. A dialog shorter
+     than the viewport renders exactly as before (flex only distributes the height it needs). */
+  .overlay:not(.overlay-ws) > .modal:not(.modal-ws){display:flex; flex-direction:column; max-height:100%}
+  .overlay:not(.overlay-ws) > .modal:not(.modal-ws) > .modal-head, .overlay:not(.overlay-ws) > .modal:not(.modal-ws) > .modal-foot{flex:none}
+  .overlay:not(.overlay-ws) > .modal:not(.modal-ws) > .modal-body{flex:1 1 auto; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain}
   .modal-lg{max-height:calc(100vh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height:calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
   .fai-modal{height:100dvh; padding-top:env(safe-area-inset-top)}
   /* ---- Touch-first: pressed feedback instead of hover; no hover-only affordances ---- */
@@ -2337,6 +2358,38 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
     :root{--mobile-topbar-h:48px; --mobile-bottomnav-h:50px}
     .mbn-item{font-size:9px}
   }
+
+  /* ---- Installed-app audit, 2026-10-16: the three things that still escaped the phone shell ----
+     (1) Every real control at ≥16px — the generic `select,textarea` rule above loses to `.field`
+         (13px) on selects, and iOS zooms the page when a sub-16px select/input gains focus; the
+         zoom is what made the shell "move" when opening a dropdown in the installed app. Same
+         for the currency inputs and the search box. Desktop is untouched (≤768px only). */
+  .field, select.field, input.field, textarea.field, .cur-input input, .search input{font-size:16px}
+  /*     …and a field never gets wider than the box it sits in: a `width:auto` select sizes itself
+         to its longest option (Inventory's product filter was 352px on a 375px screen). */
+  .field, select.field, input.field{max-width:100%}
+  /* (2) Header/card actions never run off the right edge: a card head's inline action group wraps
+         onto a second line instead of overflowing the clipped .content (Finance's "Opening Cash
+         Balance" head lost its Set Opening Balance button at 390px). */
+  .card-head{flex-wrap:wrap; row-gap:8px}
+  .card-head > div{flex-wrap:wrap; min-width:0; max-width:100%}
+  /* (3) The Dashboard period filter is a flex ITEM of the wrapping title row — a flex item's
+         min-width:auto let it grow to the width of all eight buttons (≈850px) so its own
+         overflow-x:auto never engaged and the last four periods and the alerts control were
+         clipped by .content. It now takes its own full-width line and scrolls sideways inside it. */
+  .dash-title-row .rank-filter-bar{width:100%; max-width:100%; min-width:0}
+}
+
+/* ---- Installed app (Add to Home Screen / Install app) — only what standalone mode changes ----
+   The same shell renders in a browser tab and when installed; standalone just removes the
+   browser chrome. Two behaviours differ there and are worth pinning: a pull-down on an installed
+   Android app triggers a page reload (pull-to-refresh) and an iOS home-screen app rubber-bands the
+   whole shell — both are stopped on the document (the .content/.modal-body scrollers keep their
+   own contained overscroll), and a long-press on a nav item or button no longer pops the iOS link
+   preview sheet. Nothing is resized or hidden here: the shell is already dvh/safe-area based. */
+@media (display-mode: standalone), (display-mode: minimal-ui){
+  html, body{overscroll-behavior-y:none}
+  .mbn-item, .nav-item, .btn, .icon-btn, .mini-btn{-webkit-touch-callout:none}
 }
 /* Login page (no app shell): fills the dynamic viewport and respects the insets when launched
    standalone, so the form is never hidden behind the status bar or home indicator. */

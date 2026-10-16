@@ -7,7 +7,8 @@ import Icon from "@/components/shared/Icon";
 // Renders the app's existing `.overlay/.modal/.modal-head/.modal-body/.modal-foot` structure with
 // the `overlay-ws` / `modal-ws` design-system classes (app/globals.css), so a substantial form
 // occupies the whole application workspace — the content area beside the sidebar on desktop, the
-// entire viewport (100dvh, safe-area aware, above the app bars) on phones — with a fixed header,
+// entire viewport (the overlay is fixed/inset:0, i.e. the browser's dynamic visual viewport, and the
+// modal fills 100% of it; safe-area aware; above the app bars) on phones — with a fixed header,
 // the ONLY scroll region in the body, and a pinned action footer. Every hand-rolled substantial
 // form in the app uses the same two classes for the same presentation; this component adds the
 // behaviour on top: Escape closes, focus moves into the dialog on open, body scroll is locked,
