@@ -886,6 +886,24 @@ export async function updateCompanyLogo(logo: string) {
 
 export type UserInput = { name: string; email: string; username: string; password: string; roleId: string; branchIds: string[]; allBranches: boolean };
 
+// The account currently holding an email / username — compared case-insensitively (see createUser's
+// comment). Returns only what the duplicate message needs.
+async function findUserByIdentity(field: "email" | "username", value: string) {
+  return prisma.user.findFirst({ where: { [field]: { equals: value, mode: "insensitive" } }, select: { id: true, name: true, email: true, username: true, active: true, locked: true } });
+}
+function identityTakenMessage(field: "email" | "username", holder: { name: string; active: boolean; locked: boolean }): string {
+  const status = holder.locked ? "locked" : holder.active ? "active" : "inactive";
+  return field === "email"
+    ? `That email is already used by ${holder.name} (${status} account). Use a different email, or open that user to update it.`
+    : `That username is already used by ${holder.name} (${status} account). Choose another username.`;
+}
+// Which unique identity a Prisma P2002 (unique violation) hit, or null for any other error.
+function uniqueViolationIdentity(err: unknown): "email" | "username" | null {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") return null;
+  const target = String((err.meta as { target?: unknown } | undefined)?.target ?? "");
+  return /username/i.test(target) ? "username" : "email";
+}
+
 export async function createUser(input: UserInput) {
   const admin = await requirePermission("user-management", "create");
   const email = input.email.trim().toLowerCase();
@@ -894,10 +912,16 @@ export async function createUser(input: UserInput) {
   if (input.password.length < 8) return { ok: false, error: "Password must be at least 8 characters." };
   if (!username) return { ok: false, error: "Username is required." };
   if (username.includes("@")) return { ok: false, error: "Username can't contain \"@\" — that's what the email field is for." };
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) return { ok: false, error: "A user with that email already exists." };
-  const usernameTaken = await prisma.user.findUnique({ where: { username } });
-  if (usernameTaken) return { ok: false, error: "That username is already taken." };
+  // 2026-10-17 "email already assigned" investigation: the lookup is CASE-INSENSITIVE (a legacy row
+  // saved as "Ali@Faraj.cd" must still block "ali@faraj.cd" — the login lookup lowercases, so two
+  // rows differing only in case would be one unreachable account) and the message NAMES the account
+  // holding the email and its status, so an admin who believes the email is new can find the
+  // existing (possibly inactive, locked or differently spelled) account in the list instead of
+  // being told only that "a user already exists".
+  const existing = await findUserByIdentity("email", email);
+  if (existing) return { ok: false, error: identityTakenMessage("email", existing) };
+  const usernameTaken = await findUserByIdentity("username", username);
+  if (usernameTaken) return { ok: false, error: identityTakenMessage("username", usernameTaken) };
   const role = await prisma.role.findUnique({ where: { id: input.roleId } });
   if (!role) return { ok: false, error: "Unknown role." };
   // Same privilege-escalation guard as updateUser's role-change path — "user-management:create"
@@ -909,12 +933,22 @@ export async function createUser(input: UserInput) {
   }
   const passwordHash = await bcrypt.hash(input.password, 10);
   const allBranches = ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) || input.allBranches;
-  const u = await prisma.user.create({
-    data: {
-      name: input.name.trim(), email, username, passwordHash, roleId: role.id, allBranches,
-      branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
-    },
-  });
+  let u;
+  try {
+    u = await prisma.user.create({
+      data: {
+        name: input.name.trim(), email, username, passwordHash, roleId: role.id, allBranches,
+        branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
+      },
+    });
+  } catch (err) {
+    // Two admins creating the same login at once: the checks above both pass, the database's own
+    // unique index (User.email / User.username) stops the loser — surface it as the same clear
+    // message instead of a generic failure. Nothing partial exists: the create is one row.
+    const taken = uniqueViolationIdentity(err);
+    if (taken) { const holder = await findUserByIdentity(taken, taken === "email" ? email : username); return { ok: false, error: holder ? identityTakenMessage(taken, holder) : (taken === "email" ? "A user with that email already exists." : "That username is already taken.") }; }
+    throw err;
+  }
   await audit(admin.id, "create", "User", `${u.name} (${role.name})`, u.id);
   revalidatePath("/users");
   revalidatePath("/settings");
@@ -955,22 +989,31 @@ export async function updateUser(input: UserUpdateInput) {
     if (remainingAdmins === 0) return { ok: false, error: "Can't remove the last remaining administrator's admin role." };
   }
 
-  const dupe = await prisma.user.findUnique({ where: { email } });
-  if (dupe && dupe.id !== input.id) return { ok: false, error: "A user with that email already exists." };
-  const usernameDupe = await prisma.user.findUnique({ where: { username } });
-  if (usernameDupe && usernameDupe.id !== input.id) return { ok: false, error: "That username is already taken." };
+  const dupe = await findUserByIdentity("email", email);
+  if (dupe && dupe.id !== input.id) return { ok: false, error: identityTakenMessage("email", dupe) };
+  const usernameDupe = await findUserByIdentity("username", username);
+  if (usernameDupe && usernameDupe.id !== input.id) return { ok: false, error: identityTakenMessage("username", usernameDupe) };
 
   const allBranches = ADMIN_TIER_ROLE_KEYS.includes(role.key as RoleKey) || input.allBranches;
-  const u = await prisma.$transaction(async (tx) => {
-    await tx.userBranch.deleteMany({ where: { userId: input.id } });
-    return tx.user.update({
-      where: { id: input.id },
-      data: {
-        name: input.name.trim(), email, username, roleId: role.id, active: input.active, allBranches,
-        branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
-      },
+  let u;
+  try {
+    u = await prisma.$transaction(async (tx) => {
+      await tx.userBranch.deleteMany({ where: { userId: input.id } });
+      return tx.user.update({
+        where: { id: input.id },
+        data: {
+          name: input.name.trim(), email, username, roleId: role.id, active: input.active, allBranches,
+          branches: allBranches ? undefined : { create: input.branchIds.map((branchId) => ({ branchId })) },
+        },
+      });
     });
-  });
+  } catch (err) {
+    // A concurrent save took this email/username first — the transaction rolled back (branch rows
+    // included); report it as the same clear message rather than a generic failure.
+    const taken = uniqueViolationIdentity(err);
+    if (taken) { const holder = await findUserByIdentity(taken, taken === "email" ? email : username); return { ok: false, error: holder ? identityTakenMessage(taken, holder) : (taken === "email" ? "A user with that email already exists." : "That username is already taken.") }; }
+    throw err;
+  }
   if (!input.active) await prisma.session.deleteMany({ where: { userId: input.id } });
   await audit(admin.id, "update", "User", `${u.name} (${role.name})`, u.id);
   revalidatePath("/users");

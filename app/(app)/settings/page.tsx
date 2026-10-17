@@ -13,6 +13,7 @@ import EditBranchForm from "@/components/branches/EditBranchForm";
 import DeleteBranchButton from "@/components/branches/DeleteBranchButton";
 import LogoUpload from "@/components/settings/LogoUpload";
 import ChangePasswordForm from "@/components/settings/ChangePasswordForm";
+import MyAccountCard from "@/components/settings/MyAccountCard";
 import CashResetPanel from "@/components/settings/CashResetPanel";
 import SystemResetPanel from "@/components/settings/SystemResetPanel";
 import AuditChangeViewer from "@/components/settings/AuditChangeViewer";
@@ -99,6 +100,8 @@ export default async function SettingsPage() {
 
           <section id="account" style={{ marginTop: canViewSettings ? 32 : 0 }}>
             <h3 style={{ fontSize: 16, marginBottom: 8 }}>My Account</h3>
+            {/* Own details from the SESSION user (checkPageAccess above) — never a client-supplied id. */}
+            <MyAccountCard userId={user.id} />
             <ChangePasswordForm />
           </section>
 

@@ -219,6 +219,27 @@ callers) rather than writing a new formula inline.
   against the real database by intercepting the rate module (the timeline itself is never written).
   tests/branchStockCarryingValue.test.ts's "L" is scoped to its own transfer (set of pre-existing
   snapshot lines before = after), since real approvals legitimately carry snapshots.
+- **User Management: email uniqueness, account creation + password, own account (2026-10-17):**
+  investigation of "the system says the email is already assigned although it is new" and "user
+  creation / password setup not working" — guarded by tests/userAccountManagement.test.ts (real DB).
+  Verified by code and tests: the Add User flow is admin-set temporary password → bcrypt hash →
+  `createUser` → the user signs in with email OR username (lowercased) + that password through the
+  one `login` action; `resetUserPassword` (generated) / `setUserPassword` (chosen) replace it and
+  revoke sessions; nothing is ever stored in plaintext. No defect was found in that chain in this
+  environment (the local DB had no case/duplicate anomalies; production data could not be
+  inspected). What WAS changed: (1) `createUser`/`updateUser` check email AND username
+  CASE-INSENSITIVELY (`findUserByIdentity` — a legacy "Ali@…" row must block "ali@…", since login
+  lowercases and two case-variants would be one unreachable account) and the duplicate message now
+  NAMES the holder and its status ("already used by Kabongo M. (inactive account)…") so an admin who
+  believes an email is new can find the existing — possibly inactive/locked — account; (2) a
+  concurrent duplicate (both pre-checks pass, the DB unique index stops the loser) is caught
+  (`uniqueViolationIdentity`, P2002) and reported with the same message instead of a generic
+  failure — exactly one account ever exists; (3) Settings → My Account now shows the signed-in
+  user's own details (`components/settings/MyAccountCard.tsx`: name, username, email, role, branch
+  access, status, last sign-in) from the SESSION user id only (checkPageAccess) — no client id, no
+  password hash/sessions/overrides, read-only, for every authenticated user; editing stays in User
+  Management under its permissions. Permissions re-verified: every user action requires the
+  user-management permission server-side; self-guards (own role / deactivate / lock / delete) hold.
 - **Declarer Dispatch driver details simplified (2026-10-09):** the form shows Driver /
   Transporter and the chosen driver's read-only Phone No. only — the separate Driver Name display
   and the Advance / Advance currency inputs are gone. The selected Driver record is the single
