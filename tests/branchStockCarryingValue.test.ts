@@ -218,12 +218,19 @@ describe("4. nothing else moved (real database) — balances, cash, ledger, base
       await prisma.product.findMany({ where: { NOT: { name: { startsWith: tag } } }, orderBy: { id: "asc" }, select: { id: true, baseCost: true, currency: true } }),
       await prisma.branchGoodsDispatchLine.findMany({ where: { dispatch: { NOT: { notes: tag } } }, orderBy: { id: "asc" } }),
     ]);
-    const before = await snap();
+    // L is scoped to THIS test's operation (2026-10-17): "the transfer below gives no PRE-EXISTING line a snapshot" —
+    // compared as the set of non-fixture lines carrying a snapshot before vs after, never as "the whole database
+    // holds zero snapshots": any dispatch legitimately approved since the 2026-10-07 snapshot logic (real business
+    // data in the shared test database) carries one by design and must not fail this test.
+    const snapshotIds = async () => (await prisma.branchGoodsDispatchLine.findMany({ where: { inventoryUnitCost: { not: null }, dispatch: { NOT: { notes: tag } } }, select: { id: true }, orderBy: { id: "asc" } })).map((l) => l.id);
+    const before = await snap(); const snapshotsBefore = await snapshotIds();
     const p = await product("NOTHING-ELSE", 5); await buy(p, 10, 1_000);
     const branch = await prisma.branch.create({ data: { name: `${tag} Quiet Branch`, type: "branch" } });
-    await approve(await submittedDispatch(branch.id, branch.name, [{ p, qty: 4, price: 1_500 }]), branch.id);
+    const own = await submittedDispatch(branch.id, branch.name, [{ p, qty: 4, price: 1_500 }]);
+    await approve(own, branch.id);
     assert.equal(await snap(), before);
-    assert.deepEqual(await prisma.branchGoodsDispatchLine.count({ where: { inventoryUnitCost: { not: null }, dispatch: { NOT: { notes: tag } } } }), 0, "L: no pre-existing line was given a snapshot");
+    assert.deepEqual(await snapshotIds(), snapshotsBefore, "L: no pre-existing line was given a snapshot by this transfer");
+    assert.equal((await prisma.branchGoodsDispatchLine.findFirstOrThrow({ where: { dispatchId: own } })).inventoryUnitCost, 1_000, "the transfer's OWN line got its snapshot (Central's carrying cost)");
   });
 });
 

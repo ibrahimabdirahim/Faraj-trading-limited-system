@@ -54,3 +54,30 @@ export function defaultCentralPriceIn(p: CentralPricedProduct | null | undefined
   if (converted == null) return null;
   return currency === "USD" ? Math.round(converted * 100) / 100 : Math.round(converted);
 }
+
+// SUPPLIER PURCHASE autofill (owner decision, 2026-10-17 — the one BEFORE-Central form that now has a
+// default): when a product is picked on the Purchase form, its unit price defaults to the product's
+// most recent ELIGIBLE purchase price — getLatestPurchasePriceByProduct (lib/distribution.ts): the
+// latest non-voided Supplier Purchase line for that exact product with a real unit cost, carried on
+// the options as lastPurchasePrice/lastPurchaseCurrency. Purchases have no draft/approval lifecycle
+// (voiding is their one terminal state), so "non-voided" IS the eligibility rule. Never the catalog
+// baseCost, never a Central price, never a guess: a product with no eligible history → null and the
+// field is left empty for the user. Same currency → that price exactly; other currency → converted
+// at the FORM's own rate (same convertOneWay + rounding as the other defaults); no rate → null, never
+// the other currency's bare number under this currency's symbol. The default is a starting value the
+// user may overwrite; saving it never touches the product or any historical purchase.
+export function lastPurchasePrice(p: PricedProduct | null | undefined): { amount: number; currency: "CDF" | "USD" } | null {
+  if (!p) return null;
+  const amount = p.lastPurchasePrice, currency = p.lastPurchaseCurrency;
+  if (!amount || amount <= 0 || (currency !== "CDF" && currency !== "USD")) return null;
+  return { amount, currency };
+}
+
+export function defaultLastPurchasePriceIn(p: PricedProduct | null | undefined, currency: "CDF" | "USD", rate: number | null | undefined): number | null {
+  const last = lastPurchasePrice(p);
+  if (!last) return null;
+  if (last.currency === currency) return last.amount;
+  const converted = convertOneWay(last.amount, last.currency, rate && rate > 0 ? rate : null);
+  if (converted == null) return null;
+  return currency === "USD" ? Math.round(converted * 100) / 100 : Math.round(converted);
+}

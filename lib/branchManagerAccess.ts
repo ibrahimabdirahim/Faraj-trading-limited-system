@@ -5,6 +5,10 @@ import { getSingleAssignedBranch } from "./branchAccess";
 import type { Module, Action } from "./permissionTypes";
 
 export const BRANCH_MANAGER_ROLE_KEY = "branch_manager";
+// lib/branchPriceLock.ts (plain module — no server-only import, so pure helpers and their tests can use
+// it) carries the same key; this type-level check fails the build if the two literals ever diverge.
+import { BRANCH_MANAGER_ROLE_KEY as PRICE_LOCK_ROLE_KEY } from "./branchPriceLock";
+((same: typeof PRICE_LOCK_ROLE_KEY) => same)(BRANCH_MANAGER_ROLE_KEY);
 
 // The ONE page guard every /branch-manager/* route runs (2026-09-23). In order:
 //   1. authentication + the module permission the page needs — checkPageAccess, exactly like

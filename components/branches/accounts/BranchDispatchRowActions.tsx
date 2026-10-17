@@ -7,6 +7,7 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { submitBranchGoodsDispatch, approveBranchGoodsDispatch, unapproveBranchGoodsDispatch, rejectBranchGoodsDispatch, cancelBranchGoodsDispatch, deleteBranchGoodsDispatch } from "@/app/actions";
 import { branchDispatchNumber } from "@/lib/format";
 import RecordBranchDispatchForm from "./RecordBranchDispatchForm";
+import { isBranchDispatchEditable } from "@/lib/branchPriceLock";
 import BranchDispatchDetailModal from "./BranchDispatchDetailModal";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -71,11 +72,12 @@ function ReasonModal({ title, description, confirmLabel, onConfirm, onClose, onS
 }
 
 export default function BranchDispatchRowActions({
-  row, branches, canEdit, canApprove, canDelete, products, canCreateProduct, tz,
+  row, branches, canEdit, canApprove, canDelete, products, canCreateProduct, tz, lockPrices = false,
 }: {
   row: BranchDispatchRow; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
+  lockPrices?: boolean; // Branch Manager pages — see RecordBranchDispatchForm
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -132,9 +134,11 @@ export default function BranchDispatchRowActions({
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
-      {["draft", "rejected"].includes(row.status) && canEdit && (
+      {/* Editable until approved (2026-10-17): draft, submitted (pending approval) and rejected —
+          isBranchDispatchEditable is the same list updateBranchGoodsDispatch enforces. */}
+      {isBranchDispatchEditable(row.status) && canEdit && (
         <RecordBranchDispatchForm
-          branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz}
+          branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz} lockPrices={lockPrices}
           dispatch={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines }}
         />
       )}

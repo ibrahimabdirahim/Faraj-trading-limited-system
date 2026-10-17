@@ -75,7 +75,12 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
   // Branch Manager "Receive Goods" (2026-10-01): the dashboard tile lands on the page with ?new=1 and
   // this SAME form opens at once — no second click. Nothing else about the form changes.
   autoOpen?: boolean;
-}>(function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz, embedded, autoOpen = false }, ref) {
+  // BRANCH MANAGER PRICE LOCK (2026-10-17): the Branch Manager pages pass true — the unit price is
+  // Head Office's figure (the price stored on the record, else the current Central Stock price): shown
+  // read-only, never typed. The server enforces the same for a Branch Manager caller
+  // (applyHeadOfficePricesForBranchManager, app/actions.ts), so this is presentation, not the guard.
+  lockPrices?: boolean;
+}>(function RecordBranchDispatchForm({ branches, dispatch, products = [], canCreateProduct = false, tz, embedded, autoOpen = false, lockPrices = false }, ref) {
   const router = useRouter();
   // Embedded: the dispatch this wizard session already saved (or reopened) — a second Continue
   // updates THAT record, never creates another.
@@ -199,7 +204,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
       if (!hasName && !hasQtyText && !hasPriceText) continue;
       if (!hasName) return "Enter a product or description for every row.";
       if (!hasQtyText || parseQty(l.quantity) <= 0) return "Quantity must be greater than zero for every product.";
-      if (!hasPriceText || parseNum(l.unitPrice) <= 0) return "Unit price must be greater than zero for every product.";
+      if (!hasPriceText || parseNum(l.unitPrice) <= 0) return lockPrices ? `${l.productName.trim()} has no Head Office price yet — Head Office must set its price before it can be received.` : "Unit price must be greater than zero for every product.";
     }
     // Central Stock availability — the same rule the server enforces (checkCentralStockAvailability).
     return centralStockLinesIssue(stockLines, central);
@@ -382,12 +387,16 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                             reads this string on every calculation/submit. */}
                         <input
                           className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.unitPrice}
-                          onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: e.target.value, autoFilled: false } : x)); setError(null); }}
-                          placeholder="Enter price manually"
+                          onChange={(e) => { if (lockPrices) return; setLines(lines.map((x, j) => j === i ? { ...x, unitPrice: e.target.value, autoFilled: false } : x)); setError(null); }}
+                          placeholder={lockPrices ? "Set by Head Office" : "Enter price manually"}
+                          readOnly={lockPrices} disabled={lockPrices} aria-readonly={lockPrices || undefined}
+                          title={lockPrices ? "Unit prices are set by Head Office" : undefined}
                         />
                       </div>
                       <UnitValueEquivalent amount={parseNum(l.unitPrice)} currency={currency as "CDF" | "USD"} rate={rateNum} />
-                      {l.autoFilled && <div className="txf-cell-note">Auto-filled from Central Stock price</div>}
+                      {lockPrices
+                        ? <div className="txf-cell-note">{l.productId && !l.unitPrice.trim() ? "No Head Office price yet" : "Price set by Head Office"}</div>
+                        : l.autoFilled && <div className="txf-cell-note">Auto-filled from Central Stock price</div>}
                     </td>
                     <td className="num" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</td>
                     <td><button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button></td>
@@ -416,7 +425,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
         {totalValue > 0 && (
           <div className="field-row txf-grid txf-grid-2">
             <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-              <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 3000" /></div></div>
+              <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { if (lockPrices) return; setExchangeRate(e.target.value); }} placeholder={lockPrices ? "Company rate" : "e.g. 3000"} readOnly={lockPrices} disabled={lockPrices} title={lockPrices ? "The company's current exchange rate is applied by Head Office" : undefined} /></div></div>
             <div className="fg"><label className="field-label">Converted Total ({currency === "USD" ? "CDF" : "USD"})</label>
               <div className="cur-input" style={{ opacity: 0.75 }}>
                 <span className="pre">{currency === "USD" ? "FC" : "$"}</span>

@@ -162,6 +162,63 @@ callers) rather than writing a new formula inline.
   does among plain dialogs) — pre-existing, unrelated to the viewport work, left as is. No physical
   iPhone was available: the iOS zoom/keyboard behaviours themselves (what fires those events) are
   verified by rule; real-device acceptance is pending.
+- **Goods Received editable until approved · Branch Manager price lock · Purchase last-price
+  autofill (owner decisions, 2026-10-17):** guarded by tests/goodsReceivedEditingAndPurchaseAutofill.test.ts.
+  (1) "Goods Received" on the branch side IS the Branch Goods Dispatch (`/branch-manager/receive-goods`
+  renders the Admin Goods Dispatch workflow); its related payment is the Branch Payment. A dispatch
+  can now be corrected in every pre-approval status — `BRANCH_DISPATCH_EDITABLE_STATUSES =
+  draft | submitted | rejected` (lib/branchPriceLock.ts, shared by `updateBranchGoodsDispatch` and
+  the row actions): same record, same number, lines + draft stock movements fully replaced, version
+  bumped; the write is `updateMany` guarded by status AND version so a stale form or a just-approved
+  record is never overwritten (STALE_VERSION_ERROR); a submitted record stays submitted (the approver
+  sees the corrected content), rejected returns to draft as before. Approved is locked ("Unapprove it
+  first"), approval still requires `submitted` + the Central Stock gate. Branch Payment was already
+  editable while unlocked and locked by approval — unchanged, pinned. No permission widened.
+  (2) A Branch Manager (Role.key `branch_manager`) enters QUANTITIES; unit prices on the branch side
+  are Head Office's. Receive Goods and Goods Settlement forms show the price/unit value read-only
+  (`lockPrices`, passed only by the /branch-manager pages — Admin pages keep editable prices before
+  approval), and the server enforces it for that role regardless of the client:
+  `applyHeadOfficePricesForBranchManager` (create/updateBranchGoodsDispatch) replaces every line's
+  price with the price already stored on the record for that product, else the CURRENT Central Stock
+  price in the dispatch currency at the dispatch's rate (`resolveHeadOfficeDispatchPrices`); no
+  Central price / no rate / free-text line → explicit error, never 0 or the client's number.
+  `lockSettlementUnitValues` (create/updateBranchGoodsSettlement) drops the manager's unit values so
+  `resolveBranchSettlementLineCosts`' existing Central default applies (stored values kept on edit).
+  Costing, valuation, the gate, approval and balances never see these helpers.
+  (3) SUPPLIER PURCHASE autofill — supersedes the 2026-10-08 note that the Purchase form has no
+  price default: picking a product fills its unit price from the product's most recent ELIGIBLE
+  purchase — `getLatestPurchasePriceByProduct` (latest non-voided line with unitCost > 0; purchases
+  have no approval lifecycle, void is their one terminal state), carried on
+  `getPurchaseProductOptions()` (catalogue + lastPurchasePrice/Currency, NO Central price) and
+  applied by `defaultLastPurchasePriceIn` (lib/productDefaultPrice.ts: same currency → the price;
+  other currency → converted at the form's rate; no rate / no history → empty field, never baseCost,
+  never a guess). Only a product CHANGE autofills (`autofillChangedProducts` in
+  RecordPurchaseForm; a row count change never re-prices), the value stays editable, the options load
+  with the page (no late async fill), and saving writes only the purchase — never the product or any
+  historical purchase. Not supplier-specific: the lookup is per product, as the data model is.
+  **Audit fixes (2026-10-17, tests/branchDispatchEditRacesAndRateLock.test.ts — real database):**
+  (A) `updateBranchGoodsDispatch`'s claim is `where: { id, version, status: existing.status }` and every
+  lifecycle action on a dispatch (submit / approve / unapprove / reject / cancel) bumps `version`, so
+  a form that did not see a status change is refused as stale (STALE_VERSION_ERROR): a submission is
+  never undone to draft, a rejection never cleared, by a stale save. A form that knowingly edits a
+  rejected record still returns it to draft for resubmission (pre-existing transition). Daily-reports-
+  only recorders (no branches:edit) keep their pre-existing rule — own DRAFTS only. (B) For the
+  Branch Manager role the rate is never the client's: `companyRateForBranchManager()`
+  (getCurrentExchangeRate, lib/currencySettlement.ts — the same timeline the forms prefill) converts a
+  cross-currency Central price and is snapshotted as the record's `exchangeRate` (an accounting input:
+  foldBranchGoodsBalance converts with it) — on dispatches AND settlements (create/update); no company
+  rate → no rate stored and a cross-currency Central price is refused with an explicit error. The forms
+  show the rate read-only under `lockPrices`. Admin behaviour unchanged. Duplicate lines of one product
+  are matched to stored prices IN ORDER (k-th line ↔ k-th stored line), never one borrowed price. A
+  stored price/unit value is kept only while the record keeps its currency — re-expressing a dispatch
+  or settlement in the other currency reprices every line from Central at the company rate (a CDF
+  figure is never saved under a USD record unconverted). With NO company rate: same-currency
+  dispatches save at the Central price with `exchangeRate: null`; cross-currency dispatches are
+  refused; an itemized settlement is refused either way ("Enter the exchange rate." — its effect is
+  applied in both currencies, existing rule) — tests/branchManagerNoCompanyRate.test.ts proves this
+  against the real database by intercepting the rate module (the timeline itself is never written).
+  tests/branchStockCarryingValue.test.ts's "L" is scoped to its own transfer (set of pre-existing
+  snapshot lines before = after), since real approvals legitimately carry snapshots.
 - **Declarer Dispatch driver details simplified (2026-10-09):** the form shows Driver /
   Transporter and the chosen driver's read-only Phone No. only — the separate Driver Name display
   and the Advance / Advance currency inputs are gone. The selected Driver record is the single

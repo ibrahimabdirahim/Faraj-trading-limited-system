@@ -326,6 +326,11 @@ describe("wiring", () => {
 
   test("14: product search is untouched — the purchase table still uses the full product list through ProductQuickEntry", () => {
     assert.match(table, /<ProductQuickEntry\s+products=\{products\}/);
-    assert.match(read("app/(app)/suppliers/purchases/page.tsx"), /prisma\.product\.findMany\(\{ orderBy: \{ name: "asc" \}, select:/);
+    // 2026-10-17: the page now builds its list through getPurchaseProductOptions (lib/distribution.ts) —
+    // still the FULL catalogue (`prisma.product.findMany({ orderBy: { name: "asc" } … })` inside it), plus each
+    // product's last eligible purchase price for the Purchase form's autofill.
+    assert.match(read("app/(app)/suppliers/purchases/page.tsx"), /getPurchaseProductOptions\(\),/);
+    const dist = read("lib/distribution.ts");
+    assert.match(dist.slice(dist.indexOf("export async function getPurchaseProductOptions")), /^\s*prisma\.product\.findMany\(\{ orderBy: \{ name: "asc" \}, select: \{ id: true, name: true, unit: true, barcode: true \} \}\),/m);
   });
 });

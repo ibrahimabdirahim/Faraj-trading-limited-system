@@ -37,8 +37,8 @@ export default async function BranchManagerGoodsSettlementPage({ searchParams }:
   const branches = [{ id: branch.id, name: branch.name }];
   return (
     <>
-      <PageHeader title="Goods Settlement" subtitle={`${branch.name} · settle dispatched goods`} actions={canCreate ? <RecordBranchGoodsSettlementForm branches={branches} tz={tz} autoOpen={autoOpen} /> : undefined} />
-      <BranchGoodsSettlementsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
+      <PageHeader title="Goods Settlement" subtitle={`${branch.name} · settle dispatched goods`} actions={canCreate ? <RecordBranchGoodsSettlementForm branches={branches} tz={tz} autoOpen={autoOpen} lockPrices /> : undefined} />
+      <BranchGoodsSettlementsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} lockPrices />
     </>
   );
 }

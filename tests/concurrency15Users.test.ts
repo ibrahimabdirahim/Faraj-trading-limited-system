@@ -210,7 +210,7 @@ describe("H. approve vs edit / approve vs delete — the precondition travels in
     for (const [name, guard] of [
       ["updateDailyReport", "locked: false"], ["updateDeclarerPayment", "locked: false"], ["updateSupplierPayment", "locked: false"], ["updateCustomerPayment", "locked: false"], ["updateCurrencyConversion", "locked: false"], ["updateBranchPayment", "locked: false"],
       ["updateSupplierPurchase", "voidedAt: null"], ["updateCustomerSale", "voidedAt: null"],
-      ["updateSupplierGoodsSettlement", 'status: { in: ["draft", "rejected"] }'], ["updateCompanyExpense", 'status: { in: ["draft", "rejected"] }'], ["updateBranchGoodsDispatch", 'status: { in: ["draft", "rejected"] }'], ["updateBranchGoodsSettlement", 'status: { in: ["draft", "rejected"] }'],
+      ["updateSupplierGoodsSettlement", 'status: { in: ["draft", "rejected"] }'], ["updateCompanyExpense", 'status: { in: ["draft", "rejected"] }'], ["updateBranchGoodsDispatch", 'status: existing.status'], ["updateBranchGoodsSettlement", 'status: { in: ["draft", "rejected"] }'],
     ] as const) assert.ok(fn(name).includes(`version: input.version, ${guard} }`), `${name}: claim asserts ${guard}`);
     // The only claims still written as a bare `version` check are the non-financial Task/Goal ones.
     const bare = [...actions.matchAll(/version: input\.version \},/g)].length;

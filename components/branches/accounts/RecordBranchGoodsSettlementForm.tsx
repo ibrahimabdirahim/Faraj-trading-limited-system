@@ -68,8 +68,12 @@ function defaultUnitValue(opt: StockOption | undefined, goodsCurrency: "CDF" | "
 // balance context uses, so the "new outstanding balance" preview cannot disagree with what is saved.
 // `autoOpen` (2026-10-01, Branch Manager "Goods Settlement"): the dashboard tile lands on the page
 // with ?new=1 and this SAME form opens at once — no second click. Nothing else about the form changes.
-export default function RecordBranchGoodsSettlementForm({ branches, settlement, trigger, tz, autoOpen = false }: {
+export default function RecordBranchGoodsSettlementForm({ branches, settlement, trigger, tz, autoOpen = false, lockPrices = false }: {
   branches: Branch[]; settlement?: EditingSettlement; trigger?: React.ReactNode; tz: string; autoOpen?: boolean;
+  // BRANCH MANAGER PRICE LOCK (2026-10-17): Branch Manager pages pass true — the unit value is Head
+  // Office's (the stored value, else the Central Stock default), shown read-only. The server applies the
+  // same for a Branch Manager caller (lockSettlementUnitValues, app/actions.ts).
+  lockPrices?: boolean;
 }) {
   const router = useRouter();
   const editing = !!settlement;
@@ -242,7 +246,7 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
               <div className="fg"><label className="field-label">Date</label>
                 <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
+                <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { if (lockPrices) return; setExchangeRate(e.target.value); setError(null); }} placeholder={lockPrices ? "Company rate" : "e.g. 2290"} readOnly={lockPrices} disabled={lockPrices} title={lockPrices ? "The company's current exchange rate is applied by Head Office" : undefined} /></div></div>
             </div>
           </section>
 
@@ -307,7 +311,11 @@ export default function RecordBranchGoodsSettlementForm({ branches, settlement, 
                         <td className="num">
                           <div className="cur-input">
                             <span className="pre">{currencyLabel}</span>
-                            <input className="num" style={{ textAlign: "right" }} placeholder="0" value={l.unitCost} onChange={(e) => { updateLine(i, { unitCost: e.target.value }); setError(null); }} />
+                            {/* Branch Manager (lockPrices): Head Office's value, read-only. Everyone else: the
+                                editable input exactly as before (2026-09-21 "make Unit Price editable"). */}
+                            {!lockPrices
+                              ? <input className="num" style={{ textAlign: "right" }} placeholder="0" value={l.unitCost} onChange={(e) => { updateLine(i, { unitCost: e.target.value }); setError(null); }} />
+                              : <input className="num" style={{ textAlign: "right" }} placeholder="Set by Head Office" value={l.unitCost} readOnly disabled aria-readonly title="Unit values are set by Head Office" />}
                           </div>
                           <UnitValueEquivalent amount={parseNum(l.unitCost)} currency={goodsCurrency} rate={rateVal} />
                         </td>

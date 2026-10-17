@@ -23,7 +23,8 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
+import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues } from "@/lib/branchPriceLock";
+import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -7125,10 +7126,48 @@ async function requireBranchDispatchRecorder(action: "view" | "create" | "edit")
   throw new Error("You do not have permission to do this.");
 }
 
+// BRANCH MANAGER PRICE LOCK (2026-10-17): a Branch Manager records quantities; the unit price of
+// every line is Head Office's — the price already stored on this record for that product, else the
+// current Central Stock price in the dispatch's currency (lib/branchPriceLock.ts). Whatever price
+// the client sent is discarded, so the read-only field in the form is enforced here too. Any other
+// role is returned unchanged: Admin-side users edit prices before approval exactly as before.
+async function applyHeadOfficePricesForBranchManager(
+  user: { roleRef?: { key: string } | null }, input: BranchGoodsDispatchInput, existingLines: { productId: string | null; unitPrice: number }[],
+): Promise<{ ok: true; input: BranchGoodsDispatchInput } | { ok: false; error: string }> {
+  if (user.roleRef?.key !== BRANCH_MANAGER_ROLE_KEY) return { ok: true, input };
+  const currency: "CDF" | "USD" = input.currency === "USD" ? "USD" : "CDF";
+  // AUTHORITATIVE RATE (audit fix, 2026-10-17): the record's exchangeRate is an accounting input
+  // (foldBranchGoodsBalance converts the dispatch's value to the other currency with it) and the
+  // Central price is converted with it — so for this role it is the COMPANY's current rate
+  // (getCurrentExchangeRate — the same timeline the forms prefill from), snapshotted onto the record
+  // like every other transaction's rate; the client's figure is never used. None configured → the
+  // record carries no rate (single-currency effect, never fabricated) and any cross-currency Central
+  // price is refused with an explicit error inside resolveHeadOfficeDispatchPrices.
+  const companyRate = await companyRateForBranchManager();
+  const central = await getCentralStockPrices();
+  const r = resolveHeadOfficeDispatchPrices(input.lines ?? [], existingLines, central, currency, companyRate);
+  if (!r.ok) return r;
+  return { ok: true, input: { ...input, exchangeRate: companyRate ?? undefined, lines: r.lines.map((l) => ({ ...l, productId: l.productId ?? undefined })) } };
+}
+
+// The company's current CDF↔USD rate for a Branch Manager's protected conversions (lib/currencySettlement.ts
+// — append-only timeline, "current" = latest effectiveAt). undefined when none is configured.
+async function companyRateForBranchManager(): Promise<number | undefined> {
+  const row = await getCurrentExchangeRate();
+  return row && row.rate > 0 ? row.rate : undefined;
+}
+
 export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput) {
   const { user } = await requireBranchDispatchRecorder("create");
   const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
   if (futureDateError) return { ok: false, error: futureDateError };
+  // Authorization before data shaping: a caller not assigned to the target branch is refused as such,
+  // before the price lock can answer with a pricing error (the full check on the validated branch
+  // still runs below, exactly as before).
+  if (input.branchId) { const early = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId); if (early) return early; }
+  const priced = await applyHeadOfficePricesForBranchManager(user, input, []);
+  if (!priced.ok) return priced;
+  input = priced.input;
   const v = await validateBranchDispatchInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
@@ -7182,10 +7221,23 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
   if (futureDateError) return { ok: false, error: futureDateError };
   const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id: input.id }, include: { lines: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
-  if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected dispatches can be edited." };
-  if (viaDailyReport && existing.createdById !== user.id) return { ok: false, error: "You can only edit a draft dispatch you recorded yourself." };
+  // EDITABLE UNTIL APPROVED (2026-10-17 "Goods Received editable before approval"): a draft, a
+  // SUBMITTED (pending approval) or a rejected dispatch can be corrected in place — same record,
+  // same number, version bumped so a stale form can never overwrite a newer save (STALE_VERSION_ERROR
+  // below). Approved is locked: it has already moved Central Stock and the branch's balance, and only
+  // unapprove (branches:edit) reopens it. Cancelled is terminal.
+  if (!(BRANCH_DISPATCH_EDITABLE_STATUSES as readonly string[]).includes(existing.status)) return { ok: false, error: existing.status === "approved" ? "This dispatch is approved and locked. Unapprove it first to make changes." : "Only draft, submitted or rejected dispatches can be edited." };
+  // A daily-reports-only recorder (no branches:edit) keeps the pre-existing rule: ONLY a DRAFT they
+  // created themselves — the 2026-10-17 widening to submitted/rejected applies to branches:edit holders.
+  if (viaDailyReport && (existing.createdById !== user.id || existing.status !== "draft")) return { ok: false, error: "You can only edit a draft dispatch you recorded yourself." };
   const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (existingBranchError) return existingBranchError;
+  // A stored price is kept only while the dispatch keeps its currency: re-expressing the dispatch in the
+  // other currency means every line is priced afresh from Central at the company rate (a CDF figure must
+  // never be saved under a USD dispatch unconverted).
+  const priced = await applyHeadOfficePricesForBranchManager(user, input, existing.currency === input.currency ? existing.lines : []);
+  if (!priced.ok) return priced;
+  input = { ...input, exchangeRate: priced.input.exchangeRate, lines: priced.input.lines };
   const v = await validateBranchDispatchInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
@@ -7198,12 +7250,19 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
     d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, v.warehouse.id, async (tx) => {
       const stock = await checkCentralStockAvailability(v.lines, { client: tx });
       if (!stock.ok) throw new RejectedError(stock.error);
+      // ATOMIC GUARD (audit fix, 2026-10-17): the claim matches only the exact status read above AND
+      // the version the form was opened with. Every lifecycle action (submit / approve / unapprove /
+      // reject / cancel) bumps `version`, so a status change after the form was opened — or after the
+      // read above — makes this claim miss and the save is refused as stale: a submission is never
+      // undone to draft, a rejection is never cleared, by a form that didn't see it.
       const claim = await tx.branchGoodsDispatch.updateMany({
-        where: { id: input.id, version: input.version, status: { in: ["draft", "rejected"] } },
+        where: { id: input.id, version: input.version, status: existing.status },
         data: {
           branchId: input.branchId, warehouseId: v.warehouse.id, date: v.date, currency: input.currency, totalValue: v.totalValue, notes: input.notes || "",
           exchangeRate: input.exchangeRate ?? null,
-          status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
+          // A pending (submitted) dispatch stays pending — the approver sees the corrected content;
+          // a rejected one returns to draft as before.
+          status: existing.status === "submitted" ? "submitted" : "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
           version: { increment: 1 },
         },
       });
@@ -7238,7 +7297,7 @@ export async function submitBranchGoodsDispatch(id: string) {
   if (existing.status !== "draft") return { ok: false, error: "Only draft dispatches can be submitted." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "submitted", submittedAt: new Date() } });
+  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "submitted", submittedAt: new Date(), version: { increment: 1 } } });
   await audit(user.id, "submit", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} submitted for approval`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -7291,7 +7350,7 @@ export async function approveBranchGoodsDispatch(id: string) {
         await tx.branchGoodsDispatchLine.update({ where: { id: l.id }, data: { inventoryUnitCost: c.unitCost, inventoryCostCurrency: c.currency } });
       }
       balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
-      const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date() } });
+      const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "submitted" }, data: { status: "approved", approvedById: user.id, approvedAt: new Date(), version: { increment: 1 } } });
       if (claim.count === 0) throw new RejectedError("This dispatch was already processed by someone else.");
     });
   } catch (err) {
@@ -7332,7 +7391,7 @@ export async function unapproveBranchGoodsDispatch(id: string) {
       if (!current) throw new RejectedError("Dispatch not found.");
       if (current.status !== "approved") throw new RejectedError("Only approved dispatches can be unapproved.");
       balanceBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
-      const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "approved" }, data: { status: "submitted", approvedById: null, approvedAt: null } });
+      const claim = await tx.branchGoodsDispatch.updateMany({ where: { id, status: "approved" }, data: { status: "submitted", approvedById: null, approvedAt: null, version: { increment: 1 } } });
       if (claim.count === 0) throw new RejectedError("This dispatch was already changed by someone else.");
     });
   } catch (err) {
@@ -7360,7 +7419,7 @@ export async function rejectBranchGoodsDispatch(id: string, reason?: string) {
   if (existing.status !== "submitted") return { ok: false, error: "Only submitted dispatches can be rejected." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "" } });
+  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "rejected", rejectedById: user.id, rejectedAt: new Date(), rejectionReason: reason || "", version: { increment: 1 } } });
   await audit(user.id, "reject", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} rejected${reason ? ` — ${reason}` : ""}`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -7373,7 +7432,7 @@ export async function cancelBranchGoodsDispatch(id: string, reason?: string) {
   if (!["draft", "submitted"].includes(existing.status)) return { ok: false, error: "Only draft or submitted dispatches can be cancelled." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "" } });
+  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "cancelled", cancelledById: user.id, cancelledAt: new Date(), cancellationReason: reason || "", version: { increment: 1 } } });
   await audit(user.id, "cancel", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} cancelled${reason ? ` — ${reason}` : ""}`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -7574,6 +7633,11 @@ export async function createBranchGoodsSettlement(input: BranchGoodsSettlementIn
   const user = await requirePermission("branches", "create");
   const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
   if (futureDateError) return { ok: false, error: futureDateError };
+  // BRANCH MANAGER PRICE LOCK (2026-10-17): the manager's lines carry no unit value of their own —
+  // the server default (Central Stock price, resolveBranchSettlementLineCosts) applies, never the client's —
+  // and the settlement's rate is the COMPANY's current rate (audit fix: the client's rate is never an input
+  // to a protected value or to the settlement's cross-currency effect for this role).
+  if (user.roleRef?.key === BRANCH_MANAGER_ROLE_KEY) input = { ...input, exchangeRate: await companyRateForBranchManager(), lines: lockSettlementUnitValues(input.lines ?? [], []) };
   const v = await validateBranchSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);
@@ -7639,6 +7703,8 @@ export async function updateBranchGoodsSettlement(input: BranchGoodsSettlementIn
   if (!["draft", "rejected"].includes(existing.status)) return { ok: false, error: "Only draft or rejected settlements can be edited." };
   const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (existingBranchError) return existingBranchError;
+  // BRANCH MANAGER PRICE LOCK (2026-10-17): stored unit values stay, new lines take the server default.
+  if (user.roleRef?.key === BRANCH_MANAGER_ROLE_KEY) input = { ...input, exchangeRate: await companyRateForBranchManager(), lines: lockSettlementUnitValues(input.lines ?? [], existing.currency === input.currency ? existing.lines : []) };
   const v = await validateBranchSettlementInput(input);
   if ("error" in v) return { ok: false, error: v.error };
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, v.branch.id);

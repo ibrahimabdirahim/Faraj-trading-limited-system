@@ -21,6 +21,7 @@ import { fetchMergedBranchPayments } from "../lib/branchPaymentsList";
 import { getBranchStatement } from "../lib/statementBuilders";
 import { getBranchExpenseRecords, isBranchExpenseTableMissing } from "../lib/branchExpenseRecords";
 import { parseBusinessDate } from "../lib/businessDate";
+import { getCentralStockPrices } from "../lib/distribution";
 import { BRANCH_MANAGER_NAV } from "../components/layout/Sidebar";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
@@ -193,22 +194,31 @@ describe("4. Receive Goods = the existing Goods Dispatch action and rows (real d
     asManager();
     const before = await prisma.branchGoodsDispatch.count();
     const balanceBefore = (await getBranchGoodsBalanceOnly(fx!.mine.id)).balanceCdf;
-    // 2026-10-07 Central Stock availability gate: a dispatch must name a catalogue product that Central
-    // Stock actually holds. A typed-only product (no Central Stock) is refused, and so is more than on hand.
+    // 2026-10-17 Branch Manager price lock (lib/branchPriceLock.ts): for THIS role the server replaces every
+    // line's price with Head Office's — so a typed-only line (no catalogue product → no Head Office price) is
+    // refused by the lock itself, before the 2026-10-07 Central Stock gate ever runs.
     const typed = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productName: `${tag} maize`, quantity: 10, unitPrice: 1_000 }] });
-    assert.equal(typed.ok, false); assert.match((typed as { error: string }).error, /^Insufficient central stock\. This product is not currently available in central stock\./);
+    assert.equal(typed.ok, false); assert.match((typed as { error: string }).error, /^Select a registered product for ".* maize" — prices are set by Head Office/);
     const central = (await prisma.branch.findFirstOrThrow({ where: { type: "warehouse", active: true }, orderBy: { sortOrder: "asc" } }));
     const maize = await prisma.product.create({ data: { name: `${tag} maize`, baseCost: 1_000, currency: "CDF", unit: "bags", status: "Active" } });
     await prisma.stockReceipt.create({ data: { branchId: central.id, productId: maize.id, quantity: 12, date: new Date("2026-09-20T00:00:00.000Z") } });
+    // Head Office's price for the manager's lines is the CURRENT Central Stock price (getCentralStockPrices —
+    // the figure the Central Stock screen shows; a receipt enters the engine at the catalogue cost).
+    const hq = (await getCentralStockPrices()).get(maize.id)?.unitCost;
+    assert.ok(hq && hq > 0, "the fixture product carries a Central price");
+    // 2026-10-07 Central Stock availability gate, unchanged: more than on hand is refused.
     const tooMany = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 13, unitPrice: 1_000 }] });
     assert.equal(tooMany.ok, false); assert.equal((tooMany as { error: string }).error, `Insufficient central stock. Available: 12 bags. Requested: 13 bags. (${maize.name})`);
-    const ok = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 10, unitPrice: 1_000 }] });
+    // The client sends a WRONG price (5 000) — the lock stores Head Office's price instead: total 10 × hq.
+    const ok = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 10, unitPrice: 5_000 }] });
     assert.equal(ok.ok, true, (ok as { error?: string }).error);
     const denied = await A().createBranchGoodsDispatch({ branchId: fx!.other.id, date: "2026-09-23", currency: "CDF", notes: "", lines: [{ productName: "x", quantity: 1, unitPrice: 1 }] });
     assert.equal(denied.ok, false); assert.match((denied as { error: string }).error, /not assigned/);
     assert.equal(await prisma.branchGoodsDispatch.count(), before + 1, "exactly one new dispatch");
     const row = await prisma.branchGoodsDispatch.findFirstOrThrow({ where: { branchId: fx!.mine.id, notes: `${tag} rg` }, include: { lines: true } });
-    assert.deepEqual([row.status, row.totalValue, row.lines.length, row.createdById], ["draft", 10_000, 1, fx!.managerId], "the existing lifecycle: created as a draft, totals computed server-side");
+    assert.deepEqual([row.status, row.totalValue, row.lines.length, row.createdById], ["draft", 10 * hq!, 1, fx!.managerId], "the existing lifecycle: created as a draft, totals computed server-side — at Head Office's price, not the client's 5 000");
+    assert.equal(row.lines[0].unitPrice, hq, "Branch Manager price lock: the stored unit price is Head Office's, never the client's");
+    assert.notEqual(row.lines[0].unitPrice, 5_000);
     const adminList = await prisma.branchGoodsDispatch.findMany({ where: {}, select: { id: true } });
     assert.ok(adminList.some((d) => d.id === row.id), "Admin's unrestricted Goods Dispatched query holds the manager's row");
     assert.equal((await getBranchGoodsBalanceOnly(fx!.mine.id)).balanceCdf, balanceBefore, "a draft never moves the balance — approval stays with the admin tier");

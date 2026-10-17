@@ -21,6 +21,8 @@ export const dynamic = "force-dynamic";
 // BranchGoodsDispatch rows Admin sees under Branches → Accounts → Goods Dispatched. The only
 // adaptation: the form is offered the manager's one server-resolved branch (locked), and `?new=1`
 // (the dashboard tile) opens the form at once. Edit / approve / delete follow the role's own grants.
+// PRICE LOCK (2026-10-17): `lockPrices` — the Branch Manager enters quantities; unit prices are Head
+// Office's (read-only here, enforced server-side for this role in create/updateBranchGoodsDispatch).
 export default async function BranchManagerReceiveGoodsPage({ searchParams }: { searchParams: Promise<{ new?: string }> }) {
   const { user, allowed, branch } = await requireBranchManagerPage("branches", "view");
   if (!allowed) return <AccessDenied module="Goods Dispatched" />;
@@ -46,9 +48,9 @@ export default async function BranchManagerReceiveGoodsPage({ searchParams }: { 
       <PageHeader
         title="Receive Goods"
         subtitle={`${branch.name} · goods dispatched from Head Office to your branch`}
-        actions={canCreate ? <RecordBranchDispatchForm branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz} autoOpen={autoOpen} /> : undefined}
+        actions={canCreate ? <RecordBranchDispatchForm branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz} autoOpen={autoOpen} lockPrices /> : undefined}
       />
-      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} />
+      <BranchDispatchesTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} lockPrices />
     </div>
   );
 }

@@ -40,10 +40,11 @@ function goodsSummaryOf(r: { lines: { productName: string; quantity: number }[] 
 }
 
 export default function BranchGoodsSettlementsTable({
-  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, tz,
+  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, tz, lockPrices = false,
 }: {
   rows: BranchGoodsSettlementRow[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; tz: string;
+  lockPrices?: boolean; // Branch Manager pages — passed through to each row's edit form
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query, same
   // established pattern as GoodsSettlementsTable/BranchDispatchesTable.
@@ -141,7 +142,7 @@ export default function BranchGoodsSettlementsTable({
                   <td className="num" style={{ fontWeight: 600 }}>{r.amountUsd > 0 ? `$${fmt(r.amountUsd, 2)}` : "—"}</td>
                   <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                   <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                  <td><BranchGoodsSettlementRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} /></td>
+                  <td><BranchGoodsSettlementRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} lockPrices={lockPrices} /></td>
                 </tr>
               ))}
             </tbody>

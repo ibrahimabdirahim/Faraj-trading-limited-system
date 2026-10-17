@@ -771,6 +771,23 @@ export async function getDispatchProductOptions() {
   });
 }
 
+// The product list the SUPPLIER PURCHASE form needs (owner decision, 2026-10-17 "autofill the last
+// product price"): the catalogue plus each product's most recent eligible purchase price
+// (getLatestPurchasePriceByProduct — latest non-voided line with a real unit cost), which the form
+// reads through defaultLastPurchasePriceIn (lib/productDefaultPrice.ts) when a product is picked.
+// Deliberately NOT getDispatchProductOptions: a purchase happens BEFORE Central Stock, so the
+// Central price is never offered to it (tests/centralStockPriceAutofill.test.ts pins that).
+export async function getPurchaseProductOptions() {
+  const [products, latest] = await Promise.all([
+    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+    getLatestPurchasePriceByProduct(),
+  ]);
+  return products.map((p) => {
+    const lp = latest.get(p.id);
+    return { ...p, lastPurchasePrice: lp?.unitCost, lastPurchaseCurrency: lp?.currency };
+  });
+}
+
 // THE current Central Stock price of every product that has one (2026-10-08 "autofill from the
 // Central Stock price"): the same unitCost/costCurrency the Central Stock screen shows, read from
 // the one canonical reader in ONE call for the whole catalogue — only for products with a costed

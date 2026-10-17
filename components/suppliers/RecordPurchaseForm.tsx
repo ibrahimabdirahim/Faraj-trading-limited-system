@@ -8,6 +8,7 @@ import { resizeToDataUrl } from "@/lib/image";
 import { fmt, todayInZone, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
+import { defaultLastPurchasePriceIn } from "@/lib/productDefaultPrice";
 import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import TransportSection, { EMPTY_TRANSPORT_DRAFT, transportDraftFrom, type ExistingTransport, type TransportDraft } from "./TransportSection";
@@ -110,7 +111,26 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
     setCurrency(newCurrency);
   }
 
-  function updateLines(next: PurchaseLine[]) {
+  // LAST PURCHASE PRICE AUTOFILL (owner decision, 2026-10-17): when a row's PRODUCT changes, its unit
+  // price defaults to that product's most recent eligible purchase price (lastPurchasePrice on the
+  // options — getPurchaseProductOptions: latest non-voided line with a real unit cost), expressed in
+  // this form's currency at this form's own rate (defaultLastPurchasePriceIn); no eligible history, or
+  // the other currency with no rate → the field is emptied, never left holding the previous product's
+  // number. Only a product change triggers this — typing a price, a quantity, a fee, adding or removing
+  // a row (the length guard) never overwrites what the user typed. The options are loaded with the
+  // page, so there is no request that could land late and fill the wrong product's price.
+  function autofillChangedProducts(next: PurchaseLine[]): PurchaseLine[] {
+    if (next.length !== lines.length) return next;
+    return next.map((l, i) => {
+      if (!l.productId || lines[i]?.productId === l.productId) return l;
+      const product = productList.find((p) => p.id === l.productId);
+      const price = defaultLastPurchasePriceIn(product, currency as "CDF" | "USD", rateNum);
+      return { ...l, unitCost: price != null ? String(price) : "" };
+    });
+  }
+
+  function updateLines(incoming: PurchaseLine[]) {
+    const next = autofillChangedProducts(incoming);
     setLines(next);
     setError(null);
     const total = next.reduce((a, l) => a + calculateLineTotal(parseNum(l.quantity), parseNum(l.unitCost)), 0);

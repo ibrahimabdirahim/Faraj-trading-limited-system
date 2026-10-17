@@ -48,11 +48,12 @@ function goodsSummaryOf(r: { lines: { productName: string; quantity: number }[] 
 }
 
 export default function BranchDispatchesTable({
-  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct, tz,
+  rows: initialRows, branches, canEdit, canApprove, canDelete, canExport, products, canCreateProduct, tz, lockPrices = false,
 }: {
   rows: BranchDispatchRow[]; branches: Branch[];
   canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
+  lockPrices?: boolean; // Branch Manager pages — passed through to each row's edit form
 }) {
   // useLoadMore gives "Load more" pagination past the page's own capped initial query (previously
   // there was no way to see dispatches beyond the first 300) and also handles the delete-without-
@@ -156,7 +157,7 @@ export default function BranchDispatchesTable({
                     <td className="num" style={{ fontWeight: 600 }}>{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
-                    <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} tz={tz} /></td>
+                    <td><BranchDispatchRowActions row={r} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} products={products} canCreateProduct={canCreateProduct} tz={tz} lockPrices={lockPrices} /></td>
                   </tr>
                 );
               })}

@@ -555,8 +555,10 @@ describe("§9 SCOPE: the Branch Manager UI wraps the EXISTING Daily Report workf
     }
     // The workflow pages compose the Admin components verbatim.
     assert.match(read("app/(app)/branch-manager/payments/page.tsx"), /<RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} autoOpen=\{autoOpen\} submitLabel="Make Payment" \/>/);
-    assert.match(read("app/(app)/branch-manager/goods-settlement/page.tsx"), /<RecordBranchGoodsSettlementForm branches=\{branches\} tz=\{tz\} autoOpen=\{autoOpen\} \/>/);
-    assert.match(read("app/(app)/branch-manager/receive-goods/page.tsx"), /<RecordBranchDispatchForm branches=\{branches\} products=\{products\} canCreateProduct=\{canCreateProduct\} tz=\{tz\} autoOpen=\{autoOpen\} \/>/, "Receive Goods IS the Admin Goods Dispatch form");
+    // 2026-10-17 Branch Manager price lock: the SAME forms, plus the one presentation prop `lockPrices`
+    // (unit price / unit value read-only for the manager — enforced server-side for the role).
+    assert.match(read("app/(app)/branch-manager/goods-settlement/page.tsx"), /<RecordBranchGoodsSettlementForm branches=\{branches\} tz=\{tz\} autoOpen=\{autoOpen\} lockPrices \/>/);
+    assert.match(read("app/(app)/branch-manager/receive-goods/page.tsx"), /<RecordBranchDispatchForm branches=\{branches\} products=\{products\} canCreateProduct=\{canCreateProduct\} tz=\{tz\} autoOpen=\{autoOpen\} lockPrices \/>/, "Receive Goods IS the Admin Goods Dispatch form");
   });
   test("New Daily Report is removed from every screen (2026-10-01): no launcher button, no ?new=1 quick action, no wizard mount — history, edit, delete and export remain", () => {
     for (const f of ["components/branch-manager/BranchQuickActions.tsx", "components/layout/Topbar.tsx", "app/(app)/layout.tsx", "app/(app)/branches/page.tsx"]) {

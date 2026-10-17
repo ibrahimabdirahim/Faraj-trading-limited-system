@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getSupplierIdsWithBalance } from "@/lib/metrics";
+import { getPurchaseProductOptions } from "@/lib/distribution";
 import { fmtDateInput } from "@/lib/format";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import RecordPurchaseForm from "@/components/suppliers/RecordPurchaseForm";
@@ -31,7 +32,9 @@ export default async function PurchasesPage() {
     prisma.declarer.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, status: true } }),
     prisma.goodsReceipt.findMany({ orderBy: [{ date: "desc" }, { id: "desc" }], take: 300, select: { id: true, supplierId: true, date: true, declarerId: true, branch: { select: { name: true } } } }),
     getSupplierIdsWithBalance(),
-    prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, barcode: true } }),
+    // Catalogue + each product's most recent eligible purchase price (owner decision, 2026-10-17):
+    // picking a product on the Purchase form defaults its unit price to the last price actually paid.
+    getPurchaseProductOptions(),
   ]);
   const activeSuppliers = allSuppliers.filter((s) => s.status === "Active");
   const activeDeclarers = allDeclarers.filter((d) => d.status === "Active");
