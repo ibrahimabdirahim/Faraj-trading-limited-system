@@ -60,7 +60,12 @@ export type DeclarerUnitCostSource = "average-landed-purchase-cost" | "no-purcha
 // transportCost is OPTIONAL (undefined/missing treated as 0) so every existing caller/line that
 // predates transport-aware landed cost — including every purchase that never recorded transport —
 // needs no change and keeps computing exactly the same landedCost as before.
-export type LandedCostLine = { quantity: number; unitCost: number; declarationFee: number; transportCost?: number; currency: string };
+// `exchangeRate` (2026-10-19 "purchase-rate valuation"): the line's OWN recorded CDF-per-USD rate — the
+// SupplierPurchase.exchangeRate snapshotted when that purchase was entered (or the rate a Set New
+// Price recorded) — used ONLY to express this line's landed cost in the other currency
+// (landedCostInOtherCurrency below). Optional: an Opening Goods line has none; a purchase entered
+// without a rate has none. Never today's company rate.
+export type LandedCostLine = { quantity: number; unitCost: number; declarationFee: number; transportCost?: number; currency: string; exchangeRate?: number | null };
 export type AverageLandedPurchaseCost = {
   supplierPrice: number; declarationFee: number; transportCost: number; landedCost: number; currency: string;
   // Σqty of the pool that supplied the figures (0 when there is no purchase history).
@@ -110,4 +115,80 @@ export function declarerStockValue(quantity: number, cost: Pick<DeclarerUnitCost
     cdf: cur === "CDF" ? native : (convertOneWay(native, "USD", currentRate) ?? 0),
     usd: cur === "USD" ? native : (convertOneWay(native, "CDF", currentRate) ?? 0),
   };
+}
+
+// ---- The pool's landed cost in the OTHER currency, at the PURCHASE rates (2026-10-19) ----
+// Owner rule: the exchange rate for a declarer's stock valuation is the rate recorded on the relevant
+// Supplier Purchase, never the company's general timeline. Under the established costing method
+// above (one perpetual quantity-weighted average per purchase currency, remaining quantity =
+// purchased − dispatched, no per-batch depletion) the only faithful "other currency" figure is the
+// SAME weighted average taken over each contributing line's landed cost converted at THAT line's own
+// recorded rate:  Σ qty × (unit + fee) × r_line + Σ transport_line × r_line, over the chosen pool's
+// lines, ÷ Σ qty — each purchase keeps its own rate for ever, so editing a later purchase (or the
+// company rate) can never revalue an earlier one. A pool line with no usable rate (none recorded,
+// an Opening Goods line, a non-finite or non-positive value) makes the figure UNAVAILABLE (null):
+// nothing is estimated, averaged across rates, or borrowed from the company timeline. Lines outside
+// the chosen pool (the excluded minority currency) take no part, exactly as in the unit cost itself.
+export function usableRate(rate: number | null | undefined): number | null {
+  return rate != null && Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+export type LandedCostInOtherCurrency = { unitCost: number | null; currency: DisplayCurrency; linesWithoutRate: number; poolLines: number };
+export function landedCostInOtherCurrency(lines: LandedCostLine[], pool: { currency: string; poolQuantity: number }, target: DisplayCurrency): LandedCostInOtherCurrency {
+  const poolCurrency: DisplayCurrency = pool.currency === "USD" ? "USD" : "CDF";
+  if (!(pool.poolQuantity > 0)) return { unitCost: null, currency: target, linesWithoutRate: 0, poolLines: 0 };
+  let qty = 0, value = 0, linesWithoutRate = 0, poolLines = 0;
+  for (const l of lines) {
+    if (!(l.quantity > 0) || l.currency !== pool.currency) continue;
+    poolLines++;
+    const r = usableRate(l.exchangeRate);
+    if (r == null) { linesWithoutRate++; continue; }
+    const lineValue = l.quantity * (l.unitCost + l.declarationFee) + (l.transportCost ?? 0); // in the pool currency
+    const converted = lineValue === 0 ? 0 : convertOneWay(lineValue, poolCurrency, r);
+    if (converted == null) { linesWithoutRate++; continue; }
+    qty += l.quantity; value += converted;
+  }
+  if (linesWithoutRate > 0 || !(qty > 0)) return { unitCost: null, currency: target, linesWithoutRate, poolLines };
+  return { unitCost: value / qty, currency: target, linesWithoutRate: 0, poolLines };
+}
+
+// ---- Declarer Stock in ONE display currency (2026-10-19 "Declarer Stock currency selector") ----
+// A declarer's rows each carry their own pool currency (DeclarerStockRow.currency) and, since the
+// purchase-rate rule above, their value in the other currency at the recorded purchase rates
+// (`valueAtPurchaseRates`, null when unavailable). Showing the declarer in one chosen currency means:
+// rows already in that currency are exact (`native`); rows in the other currency contribute their
+// purchase-rate value and are counted separately (`converted`) so the UI can mark them; a nonzero
+// other-currency row whose value is unavailable is `unconvertible`: the valuation is then INCOMPLETE
+// and must be shown as unavailable ("—"), never as a partial number or a silent 0. A genuine zero
+// needs no rate and stays a real 0, distinct from "missing". Nothing is ever added across currencies
+// without conversion, and no company rate is involved. Pure; tests/declarerStockCurrencySelector.test.ts.
+export type DisplayCurrency = "CDF" | "USD";
+export type CurrencyValuation = {
+  currency: DisplayCurrency;
+  native: number; converted: number; total: number;
+  nativeRows: number; convertedRows: number; unconvertibleRows: number;
+  complete: boolean;
+};
+export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null> };
+export function declarerValuationIn(rows: ValuedRow[], currency: DisplayCurrency): CurrencyValuation {
+  let native = 0, converted = 0, nativeRows = 0, convertedRows = 0, unconvertibleRows = 0;
+  for (const r of rows) {
+    const from: DisplayCurrency = r.currency === "USD" ? "USD" : "CDF";
+    if (from === currency) { native += r.stockValue; nativeRows++; continue; }
+    if (r.stockValue === 0) { convertedRows++; continue; } // zero is zero in any currency — no rate needed
+    const v = r.valueAtPurchaseRates[currency];
+    if (v == null || !Number.isFinite(v)) { unconvertibleRows++; continue; }
+    converted += v; convertedRows++;
+  }
+  const complete = unconvertibleRows === 0;
+  return { currency, native: native + 0, converted: converted + 0, total: complete ? native + converted + 0 : 0, nativeRows, convertedRows, unconvertibleRows, complete };
+}
+
+// What a table cell shows for one CurrencyValuation: the money text, or "—" when incomplete, plus
+// the note that tells converted/incomplete apart from an exact figure. `money` is the app's one
+// currency formatter (lib/format.ts) — whole francs, dollars with cents.
+export function valuationCell(v: CurrencyValuation, money: (n: number, c: DisplayCurrency) => string): { text: string; note: string | null; missing: boolean } {
+  if (!v.complete) {
+    return { text: "—", note: `${v.unconvertibleRows} product${v.unconvertibleRows === 1 ? "" : "s"} priced in ${v.currency === "USD" ? "CDF" : "USD"} — no recorded purchase exchange rate to express ${v.unconvertibleRows === 1 ? "it" : "them"} in ${v.currency}`, missing: true };
+  }
+  return { text: money(v.total, v.currency), note: v.convertedRows > 0 && v.converted !== 0 ? `includes ${money(v.converted, v.currency)} converted at the recorded purchase exchange rates` : null, missing: false };
 }

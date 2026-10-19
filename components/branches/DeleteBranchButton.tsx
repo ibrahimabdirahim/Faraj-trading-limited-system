@@ -102,9 +102,7 @@ export default function DeleteBranchButton({ branch, visible }: { branch: { id: 
               {!loading && preview && preview.hasDependents && (
                 <>
                   <p style={{ fontSize: 13.5 }}>
-                    <b>{preview.branchName}</b> cannot be permanently deleted — it has historical or operational
-                    records linked to it. Deleting it would risk losing real business history, so Faraj OS blocks
-                    this instead of removing that data silently.
+                    <b>{preview.branchName}</b> cannot be permanently deleted — it has records linked to it.
                   </p>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 16px", fontSize: 12.5, color: "var(--text-2)", margin: "10px 0", padding: "10px 12px", background: "var(--surface-2)", borderRadius: 10 }}>
                     {preview.dependents.map((d) => (

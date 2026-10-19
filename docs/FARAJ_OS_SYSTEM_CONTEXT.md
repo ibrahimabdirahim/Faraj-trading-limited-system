@@ -240,6 +240,89 @@ callers) rather than writing a new formula inline.
   password hash/sessions/overrides, read-only, for every authenticated user; editing stays in User
   Management under its permissions. Permissions re-verified: every user action requires the
   user-management permission server-side; self-guards (own role / deactivate / lock / delete) hold.
+- **Declarer Stock display-currency selector (2026-10-19):** the Inventory → Declarer Stock summary
+  row used to print every native-currency total of a declarer joined into ONE cell ("1,200,000 CDF ·
+  800 USD") — a presentation defect; the aggregation beneath (`totalValueByCurrency`, per-currency
+  native sums) was never blended and is unchanged. Each `DeclarerStockGroup` now also carries
+  `valueIn.CDF/USD` (`declarerValuationIn`, lib/declarerStockCost.ts — pure): rows whose pool is in
+  the chosen currency are exact (`native`); nonzero rows in the other currency enter ONLY through
+  the current company rate (`getCurrentExchangeRate`, the same rate/direction/rounding every row's
+  own `stockValueCdf/Usd` already uses) and are counted as `converted`; a nonzero other-currency row
+  with no company rate makes the valuation `complete:false` → the cell shows "—" (never a partial
+  figure, never the other currency's number, never a silent 0); a genuine net-zero is a real "0 FC"/
+  "$0", distinct from missing. The card has a `CurrencySelect` (components/shared — listbox roles,
+  keyboard, touch, checkmark, code + Settings name: "USD — US Dollar", "CDF — Congolese Franc"; the
+  options are the system's two book currencies, lib/currencyOptions.ts); the initial selection is
+  the company's Primary currency (Settings), the selection is view state only (never persisted). The
+  heading reads "Stock Value (USD|CDF)", every cell shows that currency only (an "incl. converted"
+  note marks company-rate conversions), and the total row ("Total (CDF)", n declarers, aggregate
+  units) sums COMPLETE valuations only and says "k of n declarers valued" when some can't be
+  expressed. The declarer's "View All" dialog follows the same selection per row and in its total.
+  Product counts, quantities, status, sorting, View All / Declarer Dispatch, the Central/Branch
+  tables and the summary cards (USD valuation snapshots — already single-currency) are untouched;
+  no costing, landed-cost or snapshot logic changed. tests/declarerStockCurrencySelector.test.ts.
+  **Rate source (owner rule, 2026-10-19, same day):** the other-currency figure uses the exchange
+  rates RECORDED ON THE PURCHASES, never the company timeline. Under the established costing method
+  (one perpetual quantity-weighted average per purchase currency; remaining = purchased − dispatched)
+  that is `landedCostInOtherCurrency` (lib/declarerStockCost.ts): the same weighted average over the
+  chosen pool's lines, each line's landed value (goods + fee + line transport) converted at ITS own
+  `SupplierPurchase.exchangeRate` (a Set New Price restart line carries the rate recorded with it;
+  Opening Goods has none) — so a later purchase's or the company's rate can never revalue an earlier
+  purchase. Any pool line without a usable rate (none, ≤ 0, non-finite, Opening Goods) → the figure
+  is UNAVAILABLE ("—"), never estimated or borrowed. Carried per row as
+  `DeclarerStockRow.valueAtPurchaseRates.{CDF,USD}`; `DeclarerStockGroup.valueIn` and the table /
+  dialog read only that. `stockValueCdf/stockValueUsd` on the row (company-rate display convention,
+  2026-09-18) are unchanged and still feed the Declarer Stock Report / General Report — an owner
+  decision is pending on whether those should move to purchase rates as well.
+  tests/declarerStockPurchaseRateValuation.test.ts (real DB, known values).
+  **Opening Goods exchange rate (2026-10-19):** `DeclarerOpeningStock.exchangeRate Float?` (migration
+  `20261019120000_declarer_opening_stock_exchange_rate`, additive, nullable — existing rows keep NULL,
+  nothing is back-filled). Entered on the Declarer form's Opening Goods section ("Exchange rate
+  (optional)", FC/$ — one figure for the set, stored per line), validated server-side in
+  `parseDeclarerOpeningStockLines` (finite > 0 or empty), saved by the full-replace upsert, shown on
+  the declarer detail and the stock audit trail, prefilled only from the saved record (never today's
+  company rate). The reader puts it on the opening line of the pool, so an opening line WITH a rate
+  joins the other-currency weighted conversion like a purchase line; WITHOUT one the pool's
+  other-currency value is unavailable ("—") while its native value stands.
+  **Report audit (2026-10-19) — Owner decision pending:** the Declarer Stock Report
+  (`declarerStockTable`, lib/reports.ts: "Stock Value USD / Stock Value CDF") and the General Report's
+  "Declarer Stock" line (`getManagementSummary` → `getAllDeclarerStockRows().totalValueCdf/Usd`) sum each
+  row's `stockValueUsd/stockValueCdf` — exact in the pool currency, the OTHER currency at the CURRENT
+  company rate (the 2026-09-18 "both currencies" convention, explicitly documented in code as a display
+  convention). The Central Stock Report's USD/CDF columns use the same company-rate convention. The
+  owner's purchase-rate rule was stated for the Declarer Stock table; whether the two reports (and, for
+  consistency, the Central Stock report columns) should move to transaction-level rates — which would
+  also make some report cells "unavailable" where a pool line has no recorded rate — is NOT settled by
+  existing requirements, code or tests, so their calculations were left unchanged. Both totals were
+  reconciled to the rows they sum (tests/declarerOpeningGoodsRate.test.ts).
+- **Stock-protection errors standardized · Opening Goods reductions guarded · Product deletion
+  (2026-10-19):** guarded by tests/stockProtectionDeletion.test.ts (real DB) + stockGuardMessages
+  unit tests. (1) ONE wording whenever a change would take Declarer Stock negative —
+  `declarerStockNegativeMessage` (lib/stockGuardMessages.ts): "Cannot save this change — {product}
+  would go negative in Declarer Stock (available: {available}, this change would remove {removing}).
+  Some of this purchase's stock has likely already been dispatched to Central Stock." — quantities
+  formatted like the Central guard's (whole numbers bare, decimals to 2 places), EVERY affected
+  product reported (one sentence per product, newline-separated; dialogs render `pre-line`), values
+  always the server's. Built by `checkDeclarerStockReduction` (lib/distribution.ts), which
+  `checkPurchaseStockReduction` (Supplier Purchase void = "Delete purchase", and edit) now calls, and
+  which `saveDeclarerOpeningStock` (create/updateDeclarer) calls too — Opening Goods is Declarer Stock,
+  so removing or shrinking a line is a reduction and was previously unguarded; the guard runs inside
+  LOCK.DECLARER_STOCK and `updateDeclarer` saves Opening Goods FIRST so a refusal changes nothing.
+  Purchase void/edit now hold LOCK.DECLARER_STOCK for every declarer involved (sorted) BEFORE
+  LOCK.WAREHOUSE_STOCK (which stays the last lock taken), so they cannot race a Declarer Dispatch
+  approval past the guard. The shared delete dialog, the purchase form and toasts wrap the full text
+  (no truncating style existed; `pre-line` + `overflow-wrap:anywhere` make multi-line messages
+  explicit). Not changed: `deleteSupplierPurchase` (only an already-voided purchase, already out of
+  stock), `deleteDeclarer` (refused while any purchase/payment/dispatch/opening goods exist),
+  dispatch delete/unapprove (they INCREASE Declarer Stock). (2) Product deletion: a product is
+  referenced by 13 tables (3 of them `onDelete: Cascade` — StockReceipt, BranchPrice,
+  DistributionLine), so `deleteProduct` (products:delete, own password, audited) hard-deletes ONLY a
+  product nothing references and with no opening quantity — the delete is itself conditioned on every
+  relation being empty (`deleteMany … none: {}`) and a P2003 is translated, never cascaded. Any other
+  product is protected: `getProductDeletionPreview` lists what references it with counts and
+  `DeleteProductButton` (Products table and Central Stock rows) offers the existing lifecycle
+  alternative, `setProductStatus(id, "Inactive")` (products:edit, audited). No new lifecycle
+  mechanism; costing, valuation and history untouched.
 - **Declarer Dispatch driver details simplified (2026-10-09):** the form shows Driver /
   Transporter and the chosen driver's read-only Phone No. only — the separate Driver Name display
   and the Advance / Advance currency inputs are gone. The selected Driver record is the single
@@ -559,6 +642,48 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-19 — Two UI text corrections (presentation only).** (1) Branches → Goods Dispatched
+  form: the `Auto-filled from Central Stock price` cell note is gone; the auto-fill (authoritative
+  Central Stock price, same currency, `autoFilled` flag cleared on manual edit) and the Branch
+  Manager price-lock notes are unchanged. The supplier Goods Settlement form keeps its own note.
+  (2) Dashboard dual-currency cards (`DualCurrencyStat`: Available Cash, Supplier/Branch
+  Outstanding, Total Stock Value) no longer show the `Negative Balance` badge — the signed red
+  amount already says it; the red class and negative flags are untouched. `NegativeBalanceBadge`
+  stays on Finance (Available Cash) and Branches (outstanding panel/overview table). Guarded by
+  tests/twoTextCorrections.test.ts.
+- **2026-10-19 — System-wide UI text cleanup (presentation only).** Wording that restated a
+  visible title, column or value was removed or shortened; no business logic, permission, API,
+  model or validation/authorization message changed. Removed: the `incl. converted at purchase
+  rates` / `at purchase rates` / `incl. converted` notes under Declarer Stock values (Inventory
+  summary cells + total row, group modal rows + total) — the explanation survives only as the
+  `title` tooltip; the unavailable-valuation indicators (`no valuation in <currency>`,
+  `no purchase rate`, `N not valued in <currency>`, `k of n declarers valued`) are unchanged.
+  Removed 18 page-header subtitles that restated the title (Customers ×3, Expenses, Expenses
+  Report, Finance, Reports ×4, Inventory, Valuations, Adjustments, Products, Audit Log, Branch
+  Accounts, My Branch, Report History) plus the hand-rolled Settings and report-workspace heads; Health Check and Monthly Branch Profit subtitles were
+  shortened because they carry a rule. Card descriptions: Central Stock, Branch Stock, Reports
+  (statements) removed; Opening Cash Balance, weekly chart, Branch-to-Branch, Currency Conversion
+  History, Branch Expenses, Declarer Stock shortened (financial clarification kept). Empty states
+  shortened (Products, Reorder levels, General/Settlement expenses, Branch-to-Branch) and the stale
+  "Daily Report's Expenses step" wording on Branch Expenses replaced. Helper text shortened: My
+  Account, Opening Goods notice (DeclarerForm), Delete Branch blocked paragraph. **Second pass
+  (same day):** form-workspace subtitles that only restated the title removed (Add/Edit Branch,
+  Inventory Valuation, Customer, Record Sale, Receive Customer Payment, Branch-to-Branch, Goods
+  Dispatch, Receive Payment/Give Cash, Record Purchase, Declarer Dispatch); subtitles that state a
+  rule kept (Branch Expense, Profit Adjustment, both Opening Balance forms, Branch Goods
+  Settlement, New Expense). Notices that repeated the form subtitle shortened to the rule only
+  (Opening Cash Balance, both branch opening balances, Declarer Dispatch destination, Stock
+  Adjustment sign rule, Customer opening-balance sign rule, Profit Adjustment sign rule, New
+  Expense section lines/notices). Hand-rolled page heads trimmed (Branch Payments, Settlement
+  Report, branch Goods Settlement, Tasks, Business Goals, Task/Goal Detail, Trash, supplier Goods
+  Settlement, Purchases, Transport); count subtitles (Suppliers, Branches, Users) keep only the count.
+  Settings: duplicate "exchange rate is display-only" paragraph removed (the rate row says it),
+  timezone/health-check/AI-analytics blurbs shortened. Captions: Drivers List, Transport
+  Obligations, Branch Expense monthly summary, Driver Profile section captions, product/branch
+  transaction-history labels, Branch Manager motivational line. Pins updated in
+  tests/formWorkspace, transactionFormDesign (ordering now anchors on `ws-title`), transportTabs.
+  Guarded by tests/uiTextCleanup.test.ts; tests/expensesReport + expensesPageSimplified pins
+  updated to the new header shape.
 - **2026-10-07 — Expenses Report is ONE unified transaction table (owner decision).** The
   Currency control no longer hides anything; it chooses how amounts are expressed. Columns are
   `Date | Description | Expense | Balance` (Expense = the transaction's amount, Balance = the

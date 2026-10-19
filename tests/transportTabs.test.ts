@@ -57,7 +57,7 @@ describe("the tab strip — the Payments page's segmented switch, Drivers List a
     const obligations = code("components/suppliers/TransportPayableTable.tsx");
     assert.doesNotMatch(obligations, /TransportPaymentsPanel|TransportPaymentHistorySection|flattenTransportPaymentHistory|TransportByDriver|foldTransportByDriver/, "the Transactions tab embeds neither a payments list nor a drivers list");
     assert.match(obligations, /<h3 style=\{\{ fontSize: 17, fontWeight: 700, margin: 0 \}\}>Transport Obligations<\/h3>/);
-    assert.match(obligations, /Recorded transport costs — separate from the saved payments above/);
+    assert.match(obligations, /Separate from the payments above/);
     assert.match(obligations, /placeholder="Search driver, dispatch, transport…"/);
     assert.match(code("components/suppliers/SavedTransportPaymentsPanel.tsx"), /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/, "+ Pay Transport at the top right of the saved-payments header (2026-10-01: moved from the obligations list)");
     assert.match(obligations, /<th>Dispatch \/ Transport<\/th>/); assert.match(obligations, /<th>Source Status<\/th>/);
@@ -70,7 +70,7 @@ describe("Drivers List tab — every Managed Driver, Outstanding folded per driv
   const panel = code("components/suppliers/DriversListPanel.tsx");
   test("header + subtitle, search, + Add Driver (existing DriverForm, inventory:edit), columns Driver · Driver No. · Outstanding · Status · Actions (View → /inventory/drivers/[id], Edit → existing DriverForm), display-only pagination", () => {
     assert.match(panel, /<h3 style=\{\{ fontSize: 17, fontWeight: 700, margin: 0 \}\}>Drivers List<\/h3>/);
-    assert.match(panel, /Manage drivers and their transport balances/);
+    assert.doesNotMatch(panel, /Manage drivers and their transport balances/, "2026-10-19 UI text cleanup: the heading alone");
     assert.match(panel, /placeholder="Search driver, driver no…"/);
     assert.match(panel, /\{canManageDrivers && <DriverForm \/>\}/, "+ Add Driver is the existing form, permission-gated");
     assert.match(panel, /<thead><tr>\{h\("Driver", "name"\)\}\{h\("Driver No\.", "driverNo"\)\}\{h\("Outstanding", "outstanding", "num"\)\}\{h\("Status", "status"\)\}<th>Actions<\/th><\/tr><\/thead>/);

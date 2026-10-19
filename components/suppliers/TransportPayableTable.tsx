@@ -79,7 +79,7 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
         <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
           <div className="kpi-ico" style={{ width: 40, height: 40, borderRadius: 12, background: "var(--brand-soft)", color: "var(--brand)" }}><Icon name="truck" size={18} /></div>
-          <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Transport Obligations</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Recorded transport costs — separate from the saved payments above</div></div>
+          <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Transport Obligations</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Separate from the payments above</div></div>
         </div>
         {/* Page-level Pay Transport (driver → outstanding → obligation → amount) and the existing
             Record Transport entry point — both gated on suppliers:create. */}

@@ -44,7 +44,6 @@ export default async function InventoryValuationsPage() {
     <>
       <PageHeader
         title="Inventory Valuation History"
-        subtitle="Every saved valuation, every branch and period — not just the current figure"
         actions={<Link href="/inventory" className="btn"><Icon name="history" className="ico" size={15} />Back to Inventory</Link>}
       />
       <ValuationHistoryTable rows={rows} canExport tz={tz} />

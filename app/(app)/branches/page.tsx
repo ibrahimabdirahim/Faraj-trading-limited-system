@@ -75,7 +75,7 @@ export default async function BranchesPage() {
     <>
       <PageHeader
         title="Branches"
-        subtitle={`${metrics.length} active locations · Overall branch performance`}
+        subtitle={`${metrics.length} active location${metrics.length === 1 ? "" : "s"}`}
         actions={<>{canCreateValuation && <ValuationForm branches={metrics.map((m) => ({ id: m.id, name: m.name }))} tz={tz} />}</>}
       />
       <BranchAccountsTabs />

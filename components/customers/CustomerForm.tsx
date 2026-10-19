@@ -76,7 +76,6 @@ export default function CustomerForm({ customer, trigger }: { customer?: Custome
         <FormWorkspace
           icon="users"
           title={editing ? "Edit Customer" : "Add Customer"}
-          subtitle={editing ? "Update this customer's account details" : "Create a customer account"}
           onClose={() => setOpen(false)}
           bodyClassName="txf"
           footer={<><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Add Customer"}</button></>}
@@ -111,7 +110,7 @@ export default function CustomerForm({ customer, trigger }: { customer?: Custome
 
           <section className="txf-section">
             <div className="txf-section-head"><h4>Opening Balance</h4></div>
-            <div className="txf-help">Optional — what this customer already owed Faraj before being entered into Faraj OS (a positive amount = the customer owes Faraj; type a leading “-” only if Faraj owes the customer)</div>
+            <div className="txf-help">Optional — balance before Faraj OS (a positive amount = the customer owes Faraj; type a leading “-” only if Faraj owes the customer)</div>
             <div className="field-row txf-grid">
               <div className="fg"><label className="field-label">CDF</label>
                 <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={f.openingBalanceCdf} onChange={(e) => set("openingBalanceCdf", e.target.value)} placeholder="0" /></div></div>

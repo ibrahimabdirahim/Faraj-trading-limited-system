@@ -16,11 +16,12 @@ export const dynamic = "force-dynamic";
 export default async function ProductsPage() {
   const { user, allowed } = await checkPageAccess("products", "view");
   if (!allowed) return <AccessDenied module="Products" />;
-  const [canCreateProduct, canEditProduct, canExport, tz] = await Promise.all([
+  const [canCreateProduct, canEditProduct, canExport, tz, canDeleteProduct] = await Promise.all([
     hasPermission(user.id, "products", "create"),
     hasPermission(user.id, "products", "edit"),
     hasPermission(user.id, "products", "export"),
     getConfiguredTimezone(),
+    hasPermission(user.id, "products", "delete"),
   ]);
 
   // Independent queries, run in parallel — previously sequential, stacking their latencies on
@@ -60,7 +61,6 @@ export default async function ProductsPage() {
     <>
       <PageHeader
         title="Products"
-        subtitle="Catalogue with base cost set by Head Office · selling price per branch"
         actions={<>
           <ToastButton title="Import Excel" label="Import Excel" icon="download" notImplemented />
           {canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}
@@ -95,6 +95,7 @@ export default async function ProductsPage() {
         })}
         categories={categories.map((c) => ({ id: c.id, name: c.name }))}
         canEdit={canEditProduct}
+        canDelete={canDeleteProduct}
         canExport={canExport}
         tz={tz}
       />

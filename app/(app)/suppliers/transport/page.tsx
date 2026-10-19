@@ -39,7 +39,7 @@ export default async function TransportPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Transport</div><div className="page-sub">Drivers and saved transport payments</div></div>
+        <div><div className="page-title">Transport</div></div>
       </div>
       <SupplierTabs />
       <TransportWorkspace rows={rows} drivers={drivers} openingBalances={openingBalances} sources={sources} canCreate={canCreate} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} canManageDrivers={canManageDrivers} tz={tz} />

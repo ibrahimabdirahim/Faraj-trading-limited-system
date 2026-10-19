@@ -12,6 +12,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
 import AddProductForm from "@/components/products/AddProductForm";
 import EditProductForm from "@/components/products/EditProductForm";
+import DeleteProductButton from "@/components/products/DeleteProductButton";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 
 export type ProductRow = {
@@ -44,12 +45,14 @@ const SORTERS = {
 };
 
 export default function ProductsTable({
-  products, categories, canEdit, canExport, tz,
+  products, categories, canEdit, canExport, tz, canDelete = false,
 }: {
   products: ProductRow[];
   tz: string;
   categories: { id: string; name: string }[];
   canEdit: boolean;
+  // products:delete (2026-10-19) — shows the Delete Product action (DeleteProductButton); the server decides.
+  canDelete?: boolean;
   canExport?: boolean;
 }) {
   const [{ q, category, status }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
@@ -77,7 +80,7 @@ export default function ProductsTable({
 
   if (products.length === 0) {
     return (
-      <EmptyState icon="box" title="No products yet" description="Head Office adds the catalogue and sets each item's base cost. Import your existing list from Excel, or add products one by one." action={<AddProductForm categories={categories} />} />
+      <EmptyState icon="box" title="No products yet" description="Import your existing list from Excel, or add products one by one." action={<AddProductForm categories={categories} />} />
     );
   }
 
@@ -136,6 +139,7 @@ export default function ProductsTable({
                   <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                     <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(p)}><Icon name="eye" size={15} /></button>
                     {canEdit && <EditProductForm product={p} categories={categories} tz={tz} />}
+                    {canDelete && <DeleteProductButton product={{ id: p.id, name: p.name, status: p.status }} canMarkInactive={canEdit} />}
                   </td>
                 </tr>
               ))}

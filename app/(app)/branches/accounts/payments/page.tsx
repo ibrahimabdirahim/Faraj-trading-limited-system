@@ -61,7 +61,7 @@ export default async function BranchPaymentsPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Branch Payments</div><div className="page-sub">Payments received from branches, cash given to branches, and transfers between branches — one list at a time</div></div>
+        <div><div className="page-title">Branch Payments</div></div>
       </div>
       <BranchAccountsTabs />
       {/* Branch Payment | Give Cash (2026-09-22) — two switchable tabs instead of two tables stacked

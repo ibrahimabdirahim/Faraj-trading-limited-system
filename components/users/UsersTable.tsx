@@ -65,7 +65,7 @@ export default function UsersTable({ users, roles, branches, currentUserId, canC
     <>
       <PageHeader
         title="User Management"
-        subtitle={`${users.length} user${users.length === 1 ? "" : "s"} · roles, permissions and branch access`}
+        subtitle={`${users.length} user${users.length === 1 ? "" : "s"}`}
         actions={canCreate && <AddUserForm branches={branches} roles={roles} />}
       />
 

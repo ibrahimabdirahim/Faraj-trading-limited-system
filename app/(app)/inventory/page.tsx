@@ -15,6 +15,7 @@ import WarehouseStockTable from "@/components/inventory/WarehouseStockTable";
 import BranchStockTable from "@/components/inventory/BranchStockTable";
 import DeclarerStockTable from "@/components/inventory/DeclarerStockTable";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
+import { getSettings } from "@/lib/settings";
 import DeclarerDispatchForm from "@/components/suppliers/DeclarerDispatchForm";
 import AddProductForm from "@/components/products/AddProductForm";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -35,7 +36,7 @@ export default async function InventoryPage() {
   // comment on setBranchPrice in app/actions.ts. canViewBranchPricing gates the column entirely
   // (e.g. the Warehouse Manager role has no grant on this module at all); canEditBranchPricing
   // further narrows to WHICH branches, resolved into editableBranchIds below.
-  const [canAdjustStock, canCreateProduct, canEditProduct, canViewBranchPricing, canEditBranchPricing, canRecordTransport, tz, currentRateRow] = await Promise.all([
+  const [canAdjustStock, canCreateProduct, canEditProduct, canViewBranchPricing, canEditBranchPricing, canRecordTransport, tz, currentRateRow, canDeleteProduct] = await Promise.all([
     hasPermission(user.id, "inventory", "edit"),
     hasPermission(user.id, "products", "create"),
     hasPermission(user.id, "products", "edit"),
@@ -46,6 +47,7 @@ export default async function InventoryPage() {
     hasPermission(user.id, "suppliers", "create"),
     getConfiguredTimezone(),
     getCurrentExchangeRate(),
+    hasPermission(user.id, "products", "delete"),
   ]);
 
   // Branches (not warehouses — a warehouse is the shared central resource every branch draws
@@ -132,6 +134,8 @@ export default async function InventoryPage() {
   // (quantity, never a currency value), so this can never disagree with what the per-declarer
   // sections below add up to; never a second "all declarers" calculation.
   const declarerStockTotalQuantity = declarerStockGroups.reduce((a, g) => a + g.totalQuantity, 0);
+  // The company's Primary currency (Settings) — the Declarer Stock card's initial display currency.
+  const settings = await getSettings();
 
   const latestMonthly: Record<string, number> = {};
   let warehouse = 0;
@@ -144,7 +148,6 @@ export default async function InventoryPage() {
     <>
       <PageHeader
         title="Inventory"
-        subtitle="Declarer, central & branch stock · valuations · movement history"
         actions={<>{canAdjustStock && <StockAdjustmentForm branches={adjustmentBranches} products={allProducts} canCreateProduct={canCreateProduct} />}{canAdjustStock && <DeclarerDispatchForm declarers={activeDeclarers} drivers={activeDrivers} canRecordTransport={canRecordTransport} currentRate={currentRateRow?.rate ?? null} tz={tz} />}<Link href="/inventory/adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link><Link href="/inventory/valuations" className="btn"><Icon name="history" className="ico" size={15} />Valuation History</Link>{canCreateProduct && <AddProductForm categories={categories.map((c) => ({ id: c.id, name: c.name }))} />}</>}
       />
 
@@ -171,13 +174,14 @@ export default async function InventoryPage() {
           groups={declarerStockGroups}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
           tz={tz}
+          defaultCurrency={settings.primaryCurrency}
         />
       </div>
       <div style={{ marginTop: 16 }}>
         <WarehouseStockTable
           warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
-          tz={tz}
+          tz={tz} canDelete={canDeleteProduct}
         />
       </div>
       <div style={{ marginTop: 16 }}>

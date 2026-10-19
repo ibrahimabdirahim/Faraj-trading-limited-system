@@ -35,7 +35,7 @@ export default function ValuationForm({ branches, defaultPeriodType = "weekly", 
     <>
       {trigger ? trigger(() => setOpen(true)) : <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Enter inventory value</button>}
       {open && (
-        <FormWorkspace icon="inventory" title="Inventory Valuation" subtitle="Record a branch's periodic stock valuation" onClose={() => setOpen(false)} bodyClassName="txf"
+        <FormWorkspace icon="inventory" title="Inventory Valuation" onClose={() => setOpen(false)} bodyClassName="txf"
           footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save valuation"}</button></>}>
           <section className="txf-section">
             <div className="txf-section-head"><h4>Valuation Information</h4></div>

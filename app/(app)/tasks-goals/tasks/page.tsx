@@ -32,7 +32,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Tasks &amp; Reminders</div><div className="page-sub">Manage daily actions, follow-ups and important business activities.</div></div>
+        <div><div className="page-title">Tasks &amp; Reminders</div></div>
       </div>
       {items.length > 0 && (
         <ManagementSuggestions items={items} canCreate={canCreate} users={users} branches={branches} suppliers={suppliers} />

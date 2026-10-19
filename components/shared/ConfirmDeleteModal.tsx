@@ -55,7 +55,9 @@ export default function ConfirmDeleteModal({
               autoFocus
             />
           </div>
-          {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+          {/* The full server message, always — several lines when more than one product is affected
+              (lib/stockGuardMessages.ts), never clipped or ellipsised. */}
+          {error && <p role="alert" style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10, whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{error}</p>}
         </div>
         <div className="modal-foot">
           <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>

@@ -28,7 +28,7 @@ export default async function MyAccountCard({ userId }: { userId: string }) {
     <div className="set-row" data-testid="my-account-card">
       <div className="info" style={{ flex: 1 }}>
         <h4>My account details</h4>
-        <p>The account you are signed in as. To change your name, email, role or branch access, ask an administrator (User Management).</p>
+        <p>To change your name, email, role or branch access, ask an administrator.</p>
         <dl className="my-account-grid">
           {rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{v}</dd></div>))}
         </dl>

@@ -179,7 +179,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
             <div className="modal-head"><Icon name="transfer" size={20} stroke={2} />
-              <div className="ws-title"><h3>{editing ? "Edit Declarer Dispatch" : "Declarer Dispatch"}</h3><div className="ws-subtitle">Dispatch goods to a declarer with transporter details</div></div>
+              <div className="ws-title"><h3>{editing ? "Edit Declarer Dispatch" : "Declarer Dispatch"}</h3></div>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             {/* 2026-10-06: the same .txf section / lined-table design as Record Purchase (app/globals.css).
                 Presentation only — fields, stock checks, calculations and the save logic are untouched. */}
@@ -253,7 +253,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
 
               <div className="notice txf-info">
                 <Icon name="info" className="ico" size={16} />
-                <div>Destination is always Central Stock — pure inventory movement, no supplier/declarer debt or payment is created here.</div>
+                <div>Destination is always Central Stock — no supplier or declarer balance or payment is created.</div>
               </div>
               </section>
 

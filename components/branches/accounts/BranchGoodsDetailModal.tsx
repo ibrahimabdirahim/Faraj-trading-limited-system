@@ -130,7 +130,7 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
                 </div>
               )}
 
-              <label className="field-label">Transaction history (CDF) — approved only, running balance</label>
+              <label className="field-label">Transaction history (CDF) — approved only</label>
               {ledgerCdf.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No approved CDF activity yet.</div>
               ) : (
@@ -154,7 +154,7 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
 
               {ledgerUsd.length > 0 && (
                 <>
-                  <label className="field-label">Transaction history (USD) — approved only, running balance</label>
+                  <label className="field-label">Transaction history (USD) — approved only</label>
                   <div className="table-wrap">
                     <table>
                       <thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Change</th><th>Balance After</th></tr></thead>

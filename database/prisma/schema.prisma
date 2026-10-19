@@ -1979,6 +1979,13 @@ model DeclarerOpeningStock {
   unitCost    Float    @default(0)
   currency    String   @default("CDF")
   goodsValue  Float    @default(0)
+  // Optional CDF-per-USD rate recorded WITH this opening line (2026-10-19 "Opening Goods exchange
+  // rate") — the same direction and meaning as SupplierPurchase.exchangeRate: the only rate that may
+  // ever express this line's landed value in the other currency (lib/declarerStockCost.ts
+  // landedCostInOtherCurrency). Null (every row before this field, and any line entered without one)
+  // means the line is valued in its own currency only; it is NEVER back-filled from the company
+  // timeline or a later purchase.
+  exchangeRate Float?
   date        DateTime
   notes       String   @default("")
   createdById String?

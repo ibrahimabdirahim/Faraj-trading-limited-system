@@ -119,7 +119,7 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                     {detail.openingStock.map((r) => (
                       <div className="review-line" key={r.id}>
                         <span className="rl">{r.productName} <span style={{ color: "var(--muted)" }}>({fmtDate(r.date)})</span></span>
-                        <span className="rv num">{fmt(r.quantity)} {r.unit} × {unitMoney(r.unitCost, r.currency as "CDF" | "USD")} = {money(r.goodsValue, r.currency as "CDF" | "USD")}</span>
+                        <span className="rv num">{fmt(r.quantity)} {r.unit} × {unitMoney(r.unitCost, r.currency as "CDF" | "USD")} = {money(r.goodsValue, r.currency as "CDF" | "USD")}{r.exchangeRate != null && <span style={{ color: "var(--muted)", fontWeight: 500 }}> · rate {fmt(r.exchangeRate)} FC/$</span>}</span>
                       </div>
                     ))}
                   </div>

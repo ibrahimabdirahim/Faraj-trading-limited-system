@@ -24,7 +24,7 @@ export default async function AuditLogPage() {
 
   return (
     <>
-      <PageHeader title="Audit Log" subtitle="Every recorded action across the system — who did what, when, and from where" />
+      <PageHeader title="Audit Log" />
       <AuditLogTable
         initialItems={firstPage.items}
         initialHasMore={firstPage.hasMore}

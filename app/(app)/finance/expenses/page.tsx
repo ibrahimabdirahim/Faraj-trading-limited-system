@@ -70,7 +70,7 @@ export default async function ExpensesPage() {
   return (
     <>
       <PageHeader
-        title="Expenses" subtitle="Manage and track all company expenses in one place."
+        title="Expenses"
         actions={<>
           <Link href="/finance/expenses/categories" className="btn"><Icon name="coins" className="ico" size={15} />Manage Categories</Link>
           {/* Expenses Report (2026-10-02) — filters, summary and exports over the SAME rows these two tabs list. */}

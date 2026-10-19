@@ -58,7 +58,6 @@ export default function MonthlyBranchProfitTrashTable({ rows, tz }: { rows: Dele
       <div className="card"><div className="empty">
         <Icon name="trash" className="ico" size={44} stroke={1.5} />
         <div style={{ fontWeight: 640, fontSize: 15, color: "var(--text)" }}>Trash is empty</div>
-        <div style={{ margin: "4px auto 0", maxWidth: 360 }}>Deleted Monthly Branch Profit entries show up here, so Branch Performance history is never lost by mistake.</div>
       </div></div>
     );
   }

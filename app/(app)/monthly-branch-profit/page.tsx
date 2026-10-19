@@ -75,7 +75,7 @@ export default async function MonthlyBranchProfitPage() {
     <>
       <PageHeader
         title="Monthly Branch Performance"
-        subtitle="The official month-end profit each branch reports to Head Office, alongside its real operational activity"
+        subtitle="Official month-end profit per branch, beside its operational activity"
         actions={<>
           <Link href="/monthly-branch-profit/trash" className="btn"><Icon name="trash" className="ico" size={15} />Trash{trashedCount > 0 ? ` (${trashedCount})` : ""}</Link>
           {canEdit && <BranchOpeningBalanceForm branches={branches} existing={openingBalances} tz={tz} />}

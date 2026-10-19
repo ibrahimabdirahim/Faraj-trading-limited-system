@@ -67,7 +67,7 @@ export default function OpeningBalanceForm({ existing, tz }: { existing: Existin
             <div className="modal-body">
               <div className="notice" style={{ margin: "0 0 16px" }}>
                 <Icon name="info" className="ico" size={18} />
-                <div>The company&apos;s one-time starting cash position. It feeds into Available Cash only — it never counts as Cash Collected Today, Total Cash Collected, or a Daily Report.</div>
+                <div>Feeds Available Cash only — never counted as Cash Collected.</div>
               </div>
               <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", marginBottom: 6, letterSpacing: ".04em" }}>
                 OPENING CASH — enter CDF, USD, or both. Type a minus sign (e.g. -164890000) if the company started with an outstanding liability instead of cash on hand.

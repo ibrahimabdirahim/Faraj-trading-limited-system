@@ -96,7 +96,7 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
         >
           <div className="notice txf-info" style={{ marginBottom: 20 }}>
             <Icon name="info" className="ico" size={18} />
-            <div>What this branch already owed for goods before it was ever entered into Faraj OS. Feeds this branch&apos;s Outstanding Balance here; unrelated to Branch Performance&apos;s own Opening Balance.</div>
+            <div>Feeds this branch&apos;s Outstanding Balance — unrelated to Branch Performance&apos;s Opening Balance.</div>
           </div>
           <section className="txf-section">
             <div className="txf-section-head"><h4>Branch</h4></div>
@@ -110,7 +110,7 @@ export default function BranchGoodsOpeningBalanceForm({ branches, existing, edit
           </section>
           <section className="txf-section">
             <div className="txf-section-head"><h4>Opening Balance</h4></div>
-            <div className="txf-help">Enter the amount(s) this branch already owed (or was owed), then choose the direction. Enter CDF, USD, or both.</div>
+            <div className="txf-help">CDF, USD, or both — then choose the direction.</div>
             {/* Explicit direction toggle (2026-09-14 fix) — replaces relying on someone typing a
                 literal "-" into a plain amount field to mean "this branch owes us", which is
                 backwards from how anyone naturally types a debt amount and was the root cause of

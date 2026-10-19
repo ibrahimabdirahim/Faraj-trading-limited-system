@@ -236,7 +236,7 @@ describe("2. page — statement layout, controls, permissions, exports (source)"
     for (const n of ['name="type"', 'name="status"', 'name="q"']) assert.ok(!page.includes(n), `${n} is not a statement control`);
     for (const l of [">Expense Category</label>", ">Date</label>", ">Currency</label>"]) assert.ok(page.includes(l), l);
     assert.match(page, /<button type="submit" form="exr-form" className="btn btn-primary">.*View Report<\/button>/);
-    assert.match(page, /title="Expenses Report"/); assert.match(page, /subtitle="View and print a simple expense statement"/);
+    assert.match(page, /title="Expenses Report"/); assert.doesNotMatch(page, /subtitle=/, "2026-10-19 UI text cleanup: the Expenses Report header carries no subtitle");
     assert.match(page, /<Link href="\/finance\/expenses" className="btn">← Back to Expenses<\/Link>/);
     assert.match(page, /<Link href="\/finance">Finance<\/Link>.*<Link href="\/finance\/expenses">Expenses<\/Link>.*Expenses Report/);
     assert.match(page, /isValidBusinessDate\(sp\.from\)/); assert.match(page, /const today = todayInZone\(tz\);/, "business timezone, never the browser's");

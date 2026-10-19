@@ -57,7 +57,7 @@ export default async function PurchasesPage() {
     // children lay out.
     <div className="wide-page">
       <div className="page-head">
-        <div><div className="page-title">Purchases</div><div className="page-sub">Supplier invoices &amp; outstanding balance</div></div>
+        <div><div className="page-title">Purchases</div></div>
         <div className="head-actions">{canCreate && <RecordPurchaseForm suppliers={activeSuppliers} declarers={activeDeclarers} goodsReceipts={goodsReceiptOptions} products={products} canCreateProduct={canCreateProduct} canRecordTransport={canCreate} tz={tz} />}</div>
       </div>
       <SupplierTabs />

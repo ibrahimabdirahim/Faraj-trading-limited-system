@@ -39,7 +39,6 @@ export default async function StockAdjustmentsPage() {
     <>
       <PageHeader
         title="Stock Adjustment History"
-        subtitle="Every manual stock correction — physical count discrepancies, damaged or lost goods"
         actions={<Link href="/inventory" className="btn"><Icon name="history" className="ico" size={15} />Back to Inventory</Link>}
       />
       <StockAdjustmentsTable rows={rows} canExport />

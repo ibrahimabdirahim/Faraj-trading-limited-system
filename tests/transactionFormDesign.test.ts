@@ -20,8 +20,8 @@ describe("1. one design for both forms", () => {
   test("both bodies carry .txf and are laid out as titled section cards, in the order the document reads", () => {
     for (const f of [purchase, dispatch]) { assert.match(f, /<div className="modal-body txf">/); assert.match(f, /<div className="ws-title"><h3>/); }
     const order = (src: string, markers: string[]) => markers.reduce((prev, m) => { const i = src.indexOf(m, prev); assert.ok(i >= 0, `"${m}" missing or out of order`); return i; }, 0);
-    order(purchase, ["Record a supplier purchase and add products", "<h4>Purchase Information</h4>", "<TransactionProductLines", "<h4>Amount &amp; Currency</h4>", "<h4>Additional Information</h4>", 'className="modal-foot"']);
-    order(dispatch, ["Dispatch goods to a declarer with transporter details", "<h4>Driver Details</h4>", "<h4>Dispatch Information</h4>", "Products &amp; quantity", "<h4>Reference &amp; Notes</h4>", 'className="modal-foot"']);
+    order(purchase, ["<div className=\"ws-title\">", "<h4>Purchase Information</h4>", "<TransactionProductLines", "<h4>Amount &amp; Currency</h4>", "<h4>Additional Information</h4>", 'className="modal-foot"']);
+    order(dispatch, ["<div className=\"ws-title\">", "<h4>Driver Details</h4>", "<h4>Dispatch Information</h4>", "Products &amp; quantity", "<h4>Reference &amp; Notes</h4>", 'className="modal-foot"']);
     assert.equal((purchase.match(/<section className="txf-section">/g) ?? []).length, (purchase.match(/<\/section>/g) ?? []).length);
     assert.equal((dispatch.match(/<section className="txf-section">/g) ?? []).length, (dispatch.match(/<\/section>/g) ?? []).length);
   });
@@ -71,7 +71,7 @@ describe("3. nothing the forms do has changed", () => {
     // 2026-10-09 simplification: the Driver Name display and the Advance / Advance currency inputs are gone; the selected Driver / Transporter is the one source of the driver's details.
     for (const s of [">Driver / Transporter</label>", ">Phone No.</label>", ">Dispatch Date</label>", ">Arrival Date (optional)</label>",
       ">Declarer</label>", "Products &amp; quantity", 'htmlFor="dd-currency">Currency</label>', ">Reference (optional)</label>", ">Notes</label>", "View full driver details", "Add driver", "Add Product",
-      "Destination is always Central Stock — pure inventory movement, no supplier/declarer debt or payment is created here.", "Insufficient Declarer Stock.", "exceedingLine(l)", "dispatchSummaryTotals(", "lineTransportFromPerUnit(",
+      "Destination is always Central Stock — no supplier or declarer balance or payment is created.", "Insufficient Declarer Stock.", "exceedingLine(l)", "dispatchSummaryTotals(", "lineTransportFromPerUnit(",
       "Total Amount (goods)", "Grand Total", "<DriverForm onCreated={setDriverId}", "<DriverDetailModal", "max={todayInZone(tz)}", "<DateFieldError error={error} />", "disabled={saving || hasExceedingLine}"]) assert.ok(dispatch.includes(s), s);
     // 2026-10-07 currency unification: every money column is headed with the selected currency's symbol — no Value FC / Value $ pair.
     for (const s of ["<th>Product</th>", ">Qty</th>", ">Price ({S})</th>", "Transport / Unit ({S})", "Total Transport ({S})", ">Value ({S})</th>", ">Total ({S})</th>"]) assert.ok(dispatch.includes(s), s);

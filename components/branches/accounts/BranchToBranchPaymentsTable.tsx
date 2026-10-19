@@ -151,12 +151,12 @@ export default function BranchToBranchPaymentsTable({ rows: initialRows, branche
   const fetchAllExportRows = () => getBranchToBranchExportData(serverFilters ?? {}).then((d) => d.rows.map(toExport));
 
   if (rows.length === 0 && !serverFilters) {
-    return <EmptyState icon="transfer" title="No branch-to-branch payments yet" description="Record a transfer of value from one branch account to another. ONE transaction moves both balances once approved." />;
+    return <EmptyState icon="transfer" title="No branch-to-branch payments yet" description="Record a transfer of value from one branch account to another." />;
   }
   const active = !!serverFilters;
   return (
     <div className="card">
-      <div className="card-head"><div><h3>Branch to Branch Payments</h3><div className="sub">One transaction per transfer — the FROM branch&apos;s balance goes down, the TO branch&apos;s goes up, once approved. Not a Branch Payment, not Give Cash, never a Faraj cash movement.</div></div></div>
+      <div className="card-head"><div><h3>Branch to Branch Payments</h3><div className="sub">One transfer moves both branch balances once approved — never a Faraj cash movement</div></div></div>
       <div style={{ padding: "0 16px 16px" }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
           <div className="fg" style={{ minWidth: 220 }}><label className="field-label">Search</label><SearchInput value={q} onChange={(v) => setFilter("q", v)} placeholder="Search reference, branch, method…" /></div>

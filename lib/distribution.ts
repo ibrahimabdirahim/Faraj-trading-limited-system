@@ -26,6 +26,7 @@ import { prisma } from "./db";
 import { fmt, fmtDateInput, unitMoney, parseBusinessDate, endOfBusinessDate, warehouseDisplayName, branchGoodsSettlementNumber, goodsSettlementNumber } from "./format";
 import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
+import { declarerStockNegativeMessages, type DeclarerStockShortfall } from "./stockGuardMessages";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost } from "./stockCosting";
 import { branchStockValuation } from "./branchStockValuation";
@@ -377,22 +378,36 @@ export async function checkPurchaseStockReduction(
   };
   if (oldDeclarerId) for (const l of oldLines) bump(oldDeclarerId, l.productId, -l.quantity);
   if (newDeclarerId) for (const l of newLines) bump(newDeclarerId, l.productId, l.quantity);
-  if (declarerDeltas.size > 0) {
-    const { getDeclarerStockMap } = await import("./declarers");
-    const stockMaps = await getDeclarerStockMap([...declarerDeltas.keys()], client);
-    for (const [declarerId, perProduct] of declarerDeltas) {
-      const current = stockMaps.get(declarerId) ?? new Map<string, number>();
-      for (const [productId, delta] of perProduct) {
-        if (delta >= 0) continue;
-        const onHand = current.get(productId) ?? 0;
-        if (onHand + delta < 0) {
-          const product = await client.product.findUnique({ where: { id: productId }, select: { name: true } });
-          return `Cannot save this change — ${product?.name ?? "a product"} would go negative in Declarer Stock (available: ${onHand}, this change would remove ${-delta}). Some of this purchase's stock has likely already been dispatched to Central Stock.`;
-        }
-      }
+  return checkDeclarerStockReduction(client, declarerDeltas);
+}
+
+// THE Declarer Stock negative guard (2026-10-19 — shared by every path that can reduce a declarer's
+// stock: Supplier Purchase void/edit through checkPurchaseStockReduction above, and Opening Goods
+// reduction/removal through saveDeclarerOpeningStock). `declarerDeltas`: declarerId → productId →
+// signed quantity change. Reads the authoritative on-hand figure (getDeclarerStockMap — the same
+// source every Declarer Stock screen and dispatch check uses) inside the CALLER's transaction, which
+// must hold LOCK.DECLARER_STOCK for each declarer so a concurrent dispatch/void/edit cannot pass on
+// stale quantities. Returns EVERY product that would go negative, in the one standardized wording
+// (lib/stockGuardMessages.ts), or null. Allowed at exactly zero; the 1e-9 tolerance only absorbs IEEE
+// residue on decimal quantities, never a business rounding.
+export async function checkDeclarerStockReduction(client: PrismaOrTx, declarerDeltas: Map<string, Map<string, number>>): Promise<string | null> {
+  const reducing = [...declarerDeltas.entries()].filter(([, perProduct]) => [...perProduct.values()].some((d) => d < 0));
+  if (reducing.length === 0) return null;
+  const { getDeclarerStockMap } = await import("./declarers");
+  const stockMaps = await getDeclarerStockMap(reducing.map(([declarerId]) => declarerId), client);
+  const productIds = new Set<string>();
+  for (const [, perProduct] of reducing) for (const [productId, delta] of perProduct) if (delta < 0) productIds.add(productId);
+  const products = new Map((await client.product.findMany({ where: { id: { in: [...productIds] } }, select: { id: true, name: true } })).map((p) => [p.id, p.name]));
+  const shortfalls: DeclarerStockShortfall[] = [];
+  for (const [declarerId, perProduct] of reducing) {
+    const current = stockMaps.get(declarerId) ?? new Map<string, number>();
+    for (const [productId, delta] of perProduct) {
+      if (delta >= 0) continue;
+      const onHand = current.get(productId) ?? 0;
+      if (onHand + delta < -1e-9) shortfalls.push({ productName: products.get(productId) ?? "a product", available: onHand, removing: -delta });
     }
   }
-  return null;
+  return declarerStockNegativeMessages(shortfalls);
 }
 
 // unitCost is the product's Central Stock price in its own catalog currency (costCurrency): the

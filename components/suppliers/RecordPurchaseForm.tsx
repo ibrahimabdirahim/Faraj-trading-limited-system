@@ -223,7 +223,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
               Layout only — no field, validation, or save logic changed. */}
           <div className="modal modal-ws">
             <div className="modal-head"><Icon name="finance" size={20} stroke={2} />
-              <div className="ws-title"><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3><div className="ws-subtitle">Record a supplier purchase and add products</div></div>
+              <div className="ws-title"><h3>{editing ? "Edit Purchase" : "Record Purchase"}</h3></div>
               <button type="button" className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             {/* 2026-10-06 "professional lined-table form design": .txf (app/globals.css) lays this body out as
                 section cards with compact rectangular fields and a square-cell product grid — the same
@@ -380,7 +380,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 </div>
               </div>
               </section>
-              {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}
+              {error && <p role="alert" style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10, whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{error}</p>}
             </div>
             <div className="modal-foot"><button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button type="button" className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : editing ? "Save changes" : "Record purchase"}</button></div>
           </div>

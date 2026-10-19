@@ -39,7 +39,6 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
   return (
     <div>
       <h3 style={{ fontSize: 16, marginBottom: 4 }}>Currencies & Company</h3>
-      <p style={{ color: "var(--muted)", fontSize: 13, margin: "0 0 8px" }}>Every figure is tracked in both CDF and USD. The exchange rate is used only for combined display totals.</p>
       <div className="set-row"><div className="info"><h4>Company name</h4><p>Shown on reports and exports</p></div>
         <input className="field" style={{ maxWidth: 240 }} value={f.companyName} onChange={(e) => set("companyName", e.target.value)} /></div>
       <div className="set-row"><div className="info"><h4>Company address</h4><p>Shown in the header of every report</p></div>
@@ -52,7 +51,7 @@ export default function SettingsForm({ initial }: { initial: { companyName: stri
         <input className="field" style={{ maxWidth: 200 }} value={f.companyRegistrationNumber} onChange={(e) => set("companyRegistrationNumber", e.target.value)} placeholder="e.g. CD/KOL/RCCM/…" /></div>
       <div className="set-row"><div className="info"><h4>Tax number</h4><p>Optional — shown in report headers when set</p></div>
         <input className="field" style={{ maxWidth: 200 }} value={f.companyTaxNumber} onChange={(e) => set("companyTaxNumber", e.target.value)} placeholder="e.g. NIF …" /></div>
-      <div className="set-row"><div className="info"><h4>Timezone</h4><p>Used for every displayed timestamp — the top-bar clock, Recent Business Activity, Audit Log, exports</p></div>
+      <div className="set-row"><div className="info"><h4>Timezone</h4><p>Used for every displayed timestamp</p></div>
         <select className="field" style={{ maxWidth: 260 }} value={f.companyTimezone} onChange={(e) => set("companyTimezone", e.target.value)}>
           {TIMEZONE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select></div>

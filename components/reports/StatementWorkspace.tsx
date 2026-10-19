@@ -167,7 +167,7 @@ export default function StatementWorkspace({
     <>
       <div className="card statement-workspace no-print" style={{ marginBottom: 18 }}>
         <div className="card-head" style={{ padding: "14px 16px 10px" }}>
-          <div><h3 style={{ fontSize: 15 }}>Reports</h3><div className="sub">Business financial statements</div></div>
+          <div><h3 style={{ fontSize: 15 }}>Reports</h3></div>
           <Link href="/reports/statement-history" className="btn" style={{ marginLeft: "auto" }}><Icon name="history" size={14} className="ico" />Saved Statements</Link>
         </div>
         <div className="statement-filters">

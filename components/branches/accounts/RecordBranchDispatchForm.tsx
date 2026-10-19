@@ -22,7 +22,7 @@ type Branch = { id: string; name: string };
 // the source of truth, typed or picked — never required to match the Products table. productId
 // is an optional link to a registered product, set only via ProductQuickEntry (search/select/
 // quick-create); it never causes a Product/inventory record to be created beyond that link.
-// autoFilled is purely a UI hint ("Auto-filled from Central Stock price") — it never changes what
+// autoFilled is purely a UI flag (no visible note since the 2026-10-19 text cleanup) — it never changes what
 // gets saved. Set the moment a product with a saved price (its own most recent, non-voided
 // Supplier Purchase price — ProductOption.lastPurchasePrice/lastPurchaseCurrency — falling back
 // to Product.baseCost only if it's never been purchased; see that type's own comment) is
@@ -266,8 +266,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
   useImperativeHandle(ref, () => ({ submit: save }));
 
   const heading = editing && !embedded ? "Edit Goods Dispatch" : "Goods Dispatched";
-  const subheading = "Create and record goods dispatched to a branch";
-  const title = <><Icon name="truck" size={20} stroke={2} /><div className="ws-title"><h3>{heading}</h3><div className="ws-subtitle">{subheading}</div></div></>;
+  const title = <><Icon name="truck" size={20} stroke={2} /><div className="ws-title"><h3>{heading}</h3></div></>;
 
   // The form itself — rendered unchanged in both places (the transaction-form design:
   // section cards, compact fields, the lined product grid — see .txf in app/globals.css).
@@ -293,7 +292,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
           unavailable, never a fabricated 0. */}
       <section className="txf-section">
         <div className="txf-section-head"><h4>CURRENT OUTSTANDING BALANCE</h4></div>
-        <div className="txf-help">Current outstanding balance for this branch (before this dispatch)</div>
+        <div className="txf-help">Before this dispatch</div>
         <div className="txf-stats">
           <div className="txf-stat"><span>CDF</span><b className="num">{balanceLoading ? "…" : balance ? fmt(balance.balanceCdf) : "—"}</b></div>
           <div className="txf-stat"><span>USD</span><b className="num">{balanceLoading ? "…" : balance ? `$${fmt(balance.balanceUsd, 2)}` : "—"}</b></div>
@@ -394,9 +393,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                         />
                       </div>
                       <UnitValueEquivalent amount={parseNum(l.unitPrice)} currency={currency as "CDF" | "USD"} rate={rateNum} />
-                      {lockPrices
-                        ? <div className="txf-cell-note">{l.productId && !l.unitPrice.trim() ? "No Head Office price yet" : "Price set by Head Office"}</div>
-                        : l.autoFilled && <div className="txf-cell-note">Auto-filled from Central Stock price</div>}
+                      {lockPrices && <div className="txf-cell-note">{l.productId && !l.unitPrice.trim() ? "No Head Office price yet" : "Price set by Head Office"}</div>}
                     </td>
                     <td className="num" title="Quantity × Unit Price — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</td>
                     <td><button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button></td>
@@ -421,7 +418,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
 
       <section className="txf-section">
         <div className="txf-section-head"><h4>Total Goods Dispatched &amp; New Outstanding Balance</h4></div>
-        <div className="txf-help">Calculated live from the products above — Current Balance + this dispatch</div>
+        <div className="txf-help">Current Balance + this dispatch</div>
         {totalValue > 0 && (
           <div className="field-row txf-grid txf-grid-2">
             <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
@@ -475,7 +472,6 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
         <FormWorkspace
           icon="truck"
           title={heading}
-          subtitle={subheading}
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"

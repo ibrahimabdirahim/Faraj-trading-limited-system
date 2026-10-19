@@ -68,7 +68,7 @@ export default async function MyBranchPage() {
   if (!allowed) return <AccessDenied module="Dashboard" />;
   return (
     <>
-      <PageHeader title="My Branch" subtitle="Your branch's current position, information and latest activity." />
+      <PageHeader title="My Branch" />
       <Suspense fallback={<Skeleton />}>
         <Body userId={user.id} roleKey={user.roleRef?.key} />
       </Suspense>

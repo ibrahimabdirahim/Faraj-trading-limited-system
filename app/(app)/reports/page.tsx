@@ -110,7 +110,6 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         title="Management Reports"
-        subtitle="Key financial overview and cash flow analysis for Faraj Trading Limited"
         actions={
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <span className="tag neutral" style={{ fontSize: 12.5, padding: "6px 12px" }}>{formatLocalDate(generatedAt, tz)}</span>

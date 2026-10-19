@@ -31,7 +31,6 @@ export default async function CustomersPage() {
     <>
       <PageHeader
         title="Customers"
-        subtitle="Customer accounts, sales, payments and statements"
         actions={canCreate && <CustomerForm />}
       />
       <CustomerTabs />

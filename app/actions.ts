@@ -24,6 +24,7 @@ import {
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
 import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues } from "@/lib/branchPriceLock";
+import { checkDeclarerStockReduction } from "@/lib/distribution";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
@@ -662,6 +663,84 @@ export async function updateProduct(input: ProductUpdateInput) {
     },
   });
   await audit(user.id, "update", "Product", input.name);
+  revalidatePath("/products");
+  revalidatePath("/inventory");
+  return { ok: true };
+}
+
+// ---- Product deletion (2026-10-19 "allow safe Central Stock product deletion") ----
+// A product is a catalogue row that thirteen transaction/stock tables point at (schema: Product's
+// relations — purchase lines, sale lines, stock receipts, movements, dispatch lines, settlement lines,
+// branch prices, price changes, opening goods, distribution and daily-report lines). Several of
+// those are `onDelete: Cascade` (StockReceipt, BranchPrice, DistributionLine) and the rest SetNull or
+// Restrict — so a hard delete of a product WITH history would silently erase stock receipts and
+// orphan the lines that reference it in purchases, sales, dispatches and reports. Rule: a product may
+// be permanently deleted ONLY when nothing references it and it carries no opening quantity; any
+// other product is protected and the supported alternative is the existing lifecycle status
+// (Product.status "Inactive" — EditProductForm/updateProduct already own it), which hides it from
+// pickers while every record that mentions it stays intact. The preview below tells the user exactly
+// which, with counts, so the Delete button is never misleading.
+export type ProductDeletionPreview = {
+  ok: true; id: string; name: string; status: string; openingQuantity: number;
+  blockers: { label: string; count: number }[];
+  deletable: boolean;
+} | { ok: false; error: string };
+
+const PRODUCT_REFERENCE_LABELS: { key: string; label: string }[] = [
+  { key: "purchaseLines", label: "Supplier purchase lines" }, { key: "declarerOpeningStock", label: "Declarer opening goods" },
+  { key: "declarerDispatchLines", label: "Declarer dispatch lines" }, { key: "receipts", label: "Stock receipts" },
+  { key: "movements", label: "Stock movements" }, { key: "priceChanges", label: "Set New Price records" },
+  { key: "branchDispatchLines", label: "Branch goods dispatch lines" }, { key: "branchSettlementLines", label: "Branch goods settlement lines" },
+  { key: "goodsSettlementLines", label: "Supplier goods settlement lines" }, { key: "customerSaleLines", label: "Customer sale lines" },
+  { key: "prices", label: "Branch selling prices" }, { key: "distributionLines", label: "Distribution lines" }, { key: "dailyReportReceiptLines", label: "Daily report receipt lines" },
+];
+
+export async function getProductDeletionPreview(productId: string): Promise<ProductDeletionPreview> {
+  await requirePermission("products", "view");
+  const p = await prisma.product.findUnique({
+    where: { id: productId },
+    select: { id: true, name: true, status: true, openingQuantity: true, _count: { select: Object.fromEntries(PRODUCT_REFERENCE_LABELS.map((r) => [r.key, true])) as Record<string, true> } },
+  });
+  if (!p) return { ok: false, error: "Product not found." };
+  const counts = p._count as unknown as Record<string, number>;
+  const blockers = PRODUCT_REFERENCE_LABELS.map((r) => ({ label: r.label, count: counts[r.key] ?? 0 })).filter((b) => b.count > 0);
+  if (p.openingQuantity !== 0) blockers.push({ label: "Opening quantity on hand", count: p.openingQuantity });
+  return { ok: true, id: p.id, name: p.name, status: p.status, openingQuantity: p.openingQuantity, blockers, deletable: blockers.length === 0 };
+}
+
+export async function deleteProduct(id: string, password: string): Promise<{ ok: true } | { ok: false; error: string; blockers?: { label: string; count: number }[] }> {
+  const user = await requirePermission("products", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const preview = await getProductDeletionPreview(id);
+  if (!preview.ok) return preview;
+  if (!preview.deletable) {
+    return { ok: false, blockers: preview.blockers, error: `${preview.name} can't be deleted — it is referenced by ${preview.blockers.map((b) => `${b.count} ${b.label.toLowerCase()}`).join(", ")}. Deleting it would break stock history and the transactions that mention it. Mark the product Inactive instead: it disappears from product pickers while every record stays intact.` };
+  }
+  try {
+    // The database's own foreign keys are the last word: a reference created between the preview
+    // and this delete is refused here (P2003), never cascaded through.
+    const gone = await prisma.product.deleteMany({ where: { id, openingQuantity: 0, purchaseLines: { none: {} }, declarerOpeningStock: { none: {} }, declarerDispatchLines: { none: {} }, receipts: { none: {} }, movements: { none: {} }, priceChanges: { none: {} }, branchDispatchLines: { none: {} }, branchSettlementLines: { none: {} }, goodsSettlementLines: { none: {} }, customerSaleLines: { none: {} }, prices: { none: {} }, distributionLines: { none: {} }, dailyReportReceiptLines: { none: {} } } });
+    if (gone.count === 0) return { ok: false, error: `${preview.name} was changed by someone else (a transaction now references it) — refresh and try again.` };
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === "P2003" || err.code === "P2014")) return { ok: false, error: `${preview.name} is referenced by other records and can't be deleted. Mark it Inactive instead.` };
+    throw err;
+  }
+  await audit(user.id, "delete", "Product", preview.name);
+  revalidatePath("/products");
+  revalidatePath("/inventory");
+  return { ok: true };
+}
+
+// The supported alternative to deleting a product with history: its lifecycle status (the same field
+// EditProductForm edits). products:edit, like every other product change; audited.
+export async function setProductStatus(id: string, status: "Active" | "Inactive"): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = await requirePermission("products", "edit");
+  if (status !== "Active" && status !== "Inactive") return { ok: false, error: "Status must be Active or Inactive." };
+  const p = await prisma.product.findUnique({ where: { id }, select: { id: true, name: true, status: true } });
+  if (!p) return { ok: false, error: "Product not found." };
+  if (p.status === status) return { ok: true };
+  await prisma.product.update({ where: { id }, data: { status, updatedById: user.id } });
+  await audit(user.id, "update", "Product", `${p.name}: status ${p.status} → ${status}`);
   revalidatePath("/products");
   revalidatePath("/inventory");
   return { ok: true };
@@ -1802,7 +1881,15 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       if (input.transport) recordedTransport = await syncLineTransport(tx, { purchaseId: input.id }, lineTransportTotal(lines), input.transport, parseBusinessDate(input.date), user.id);
       return tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
     };
-    p = centralBranch ? await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runUpdate) : await prisma.$transaction(runUpdate);
+    // Stock locks (2026-10-19): every declarer whose stock this edit can reduce — the purchase's current
+    // declarer (losing these lines) and the new one (gaining them) — in a fixed sorted order, then the
+    // Central Branch LAST (lib/txRetry.ts's rule), so the Declarer Stock guard inside runUpdate cannot
+    // race a concurrent dispatch approval, void or edit past stale quantities.
+    const before = await prisma.supplierPurchase.findUnique({ where: { id: input.id }, select: { declarerId: true } });
+    const declarerIds = [...new Set([before?.declarerId, input.declarerId || null].filter((x): x is string => !!x))].sort();
+    const locks: [number, string][] = declarerIds.map((d) => [LOCK.DECLARER_STOCK, d] as [number, string]);
+    if (centralBranch) locks.push([LOCK.WAREHOUSE_STOCK, centralBranch.id]);
+    p = locks.length > 0 ? await withAdvisoryLocks(locks, runUpdate) : await prisma.$transaction(runUpdate);
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
@@ -2276,7 +2363,14 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
         if (stockError) throw new RejectedError(stockError);
         await tx.supplierPurchase.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
       };
-      if (centralBranch) await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, centralBranch.id, runVoid);
+      // Stock locks (2026-10-19): the purchase's declarer (if any) FIRST, the Central Branch LAST —
+      // LOCK.WAREHOUSE_STOCK is always the last lock taken (see lib/txRetry.ts), and a declarer-routed
+      // purchase's void reduces that declarer's stock, so it must not race a concurrent Declarer
+      // Dispatch approval (which holds LOCK.DECLARER_STOCK) past the negative-stock guard.
+      const locks: [number, string][] = [];
+      if (existing.declarerId) locks.push([LOCK.DECLARER_STOCK, existing.declarerId]);
+      if (centralBranch) locks.push([LOCK.WAREHOUSE_STOCK, centralBranch.id]);
+      if (locks.length > 0) await withAdvisoryLocks(locks, runVoid);
       else await prisma.$transaction(runVoid);
     } catch (err) {
       if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
@@ -2313,7 +2407,9 @@ function revalidateDeclarers() {
 // openingBalanceCdf/Usd below (that is money owed; this is inventory — see DeclarerOpeningStock's
 // own schema comment). unitCost here is a real, user-entered landed cost (never looked up from
 // today's catalog price), preserved exactly as entered.
-export type DeclarerOpeningStockLineInput = { productId: string; quantity: number; unitCost: number; currency: string };
+// `exchangeRate` (2026-10-19): optional CDF-per-USD rate recorded with the line — see DeclarerOpeningStock's
+// schema comment. Omitted/null = none recorded (the line is valued in its own currency only).
+export type DeclarerOpeningStockLineInput = { productId: string; quantity: number; unitCost: number; currency: string; exchangeRate?: number | null };
 
 export type DeclarerInput = {
   name: string; company: string; contactPerson: string; phone: string; status: string; notes: string;
@@ -2372,8 +2468,9 @@ async function saveDeclarerOpeningBalance(userId: string, declarerId: string, de
 // starting quantity with cost "unknown yet" — same tolerance createBranchGoodsSettlement's own
 // resolveBranchSettlementLineCosts extends elsewhere, just without a lookup to fall back on here
 // since this IS the source of the cost).
-function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] | undefined): { ok: true; data: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[] } | { ok: false; error: string } {
-  const data: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[] = [];
+type DeclarerOpeningStockLineData = { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number; exchangeRate: number | null };
+function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] | undefined): { ok: true; data: DeclarerOpeningStockLineData[] } | { ok: false; error: string } {
+  const data: DeclarerOpeningStockLineData[] = [];
   const seen = new Set<string>();
   for (const l of lines ?? []) {
     if (!l.productId) continue;
@@ -2383,7 +2480,14 @@ function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] |
     seen.add(l.productId);
     const unitCost = Number(l.unitCost) || 0;
     const currency = l.currency === "USD" ? "USD" : "CDF";
-    data.push({ productId: l.productId, quantity, unitCost, currency, goodsValue: calculateLineTotal(quantity, unitCost) });
+    // Optional recorded rate: absent/null/empty → none; anything else must be a finite positive FC-per-$ figure.
+    let exchangeRate: number | null = null;
+    if (l.exchangeRate !== undefined && l.exchangeRate !== null && String(l.exchangeRate).trim() !== "") {
+      const r = Number(l.exchangeRate);
+      if (!Number.isFinite(r) || r <= 0) return { ok: false, error: "Opening Goods exchange rate must be a positive number (FC per $), or left empty." };
+      exchangeRate = r;
+    }
+    data.push({ productId: l.productId, quantity, unitCost, currency, goodsValue: calculateLineTotal(quantity, unitCost), exchangeRate });
   }
   return { ok: true, data };
 }
@@ -2398,9 +2502,14 @@ function parseDeclarerOpeningStockLines(lines: DeclarerOpeningStockLineInput[] |
 // createDeclarer/updateDeclarer, for the exact same "one save call reconciles everything" shape).
 // A no-op (nothing deleted, nothing upserted) when `lines` is empty AND the declarer never had any
 // — never a spurious audit entry for a declarer with no Opening Goods at all.
-async function saveDeclarerOpeningStock(userId: string, declarerId: string, declarerName: string, dateStr: string, lines: { productId: string; quantity: number; unitCost: number; currency: string; goodsValue: number }[]) {
-  const existing = await prisma.declarerOpeningStock.findMany({ where: { declarerId } });
-  if (existing.length === 0 && lines.length === 0) return;
+// Returns null on success, or the standardized Declarer Stock error (lib/stockGuardMessages.ts) when the
+// new set would REDUCE a product's opening quantity below what has since been dispatched — Opening Goods
+// is part of Declarer Stock (getDeclarerStockMap), so removing or shrinking a line is a stock reduction
+// exactly like voiding a purchase, guarded by the same checkDeclarerStockReduction under
+// LOCK.DECLARER_STOCK (2026-10-19). The database is untouched when the guard refuses.
+async function saveDeclarerOpeningStock(userId: string, declarerId: string, declarerName: string, dateStr: string, lines: DeclarerOpeningStockLineData[]): Promise<string | null> {
+  const existing = await prisma.declarerOpeningStock.findMany({ where: { declarerId }, select: { id: true, productId: true, quantity: true } });
+  if (existing.length === 0 && lines.length === 0) return null;
   // formatLocalDateStamp(tz), never fmtDateInput(new Date()) (2026-09-16 "Trace One Wrong Date
   // Against Audit Log") — `new Date()` is the real-world instant, not a business date, so a
   // UTC-getter read of it (fmtDateInput) silently gave the WRONG calendar day during the
@@ -2411,18 +2520,30 @@ async function saveDeclarerOpeningStock(userId: string, declarerId: string, decl
   const date = parseBusinessDate(dateStr || formatLocalDateStamp(await getConfiguredTimezone()));
   const keepIds = new Set(lines.map((l) => l.productId));
   const toDelete = existing.filter((e) => !keepIds.has(e.productId));
-  await prisma.$transaction([
-    ...(toDelete.length > 0 ? [prisma.declarerOpeningStock.deleteMany({ where: { id: { in: toDelete.map((e) => e.id) } } })] : []),
-    ...lines.map((l) =>
-      prisma.declarerOpeningStock.upsert({
-        where: { declarerId_productId: { declarerId, productId: l.productId } },
-        create: { declarerId, productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, date, createdById: userId },
-        update: { quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, date, updatedById: userId },
-      })
-    ),
-  ]);
+  // Per-product quantity change of this replace-set: removed line → −existing, changed line → new − existing.
+  const deltas = new Map<string, number>();
+  for (const e of existing) deltas.set(e.productId, (deltas.get(e.productId) ?? 0) - e.quantity);
+  for (const l of lines) deltas.set(l.productId, (deltas.get(l.productId) ?? 0) + l.quantity);
+  try {
+    await withAdvisoryLock(LOCK.DECLARER_STOCK, declarerId, async (tx) => {
+      const stockError = await checkDeclarerStockReduction(tx, new Map([[declarerId, deltas]]));
+      if (stockError) throw new RejectedError(stockError);
+      if (toDelete.length > 0) await tx.declarerOpeningStock.deleteMany({ where: { id: { in: toDelete.map((e) => e.id) } } });
+      for (const l of lines) {
+        await tx.declarerOpeningStock.upsert({
+          where: { declarerId_productId: { declarerId, productId: l.productId } },
+          create: { declarerId, productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, exchangeRate: l.exchangeRate, date, createdById: userId },
+          update: { quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, exchangeRate: l.exchangeRate, date, updatedById: userId },
+        });
+      }
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return err.message;
+    throw err;
+  }
   const totalValue = lines.reduce((a, l) => a + l.goodsValue, 0);
   await audit(userId, "update", "DeclarerOpeningStock", `${declarerName}: ${lines.length} product${lines.length === 1 ? "" : "s"}, opening goods value ${totalValue.toLocaleString()}`);
+  return null;
 }
 
 export async function createDeclarer(input: DeclarerInput) {
@@ -2440,7 +2561,10 @@ export async function createDeclarer(input: DeclarerInput) {
   // distinct from an explicit empty array, which means "clear it" (see saveDeclarerOpeningStock's
   // own comment on why an empty replace-set is this feature's Delete). Protects any future caller
   // that doesn't know about this field from silently wiping out existing Opening Goods.
-  if (input.openingStockLines !== undefined) await saveDeclarerOpeningStock(user.id, d.id, d.name, input.openingStockDate ?? "", parsedStock.data);
+  if (input.openingStockLines !== undefined) {
+    const stockError = await saveDeclarerOpeningStock(user.id, d.id, d.name, input.openingStockDate ?? "", parsedStock.data);
+    if (stockError) return { ok: false, error: stockError }; // a brand-new declarer has nothing dispatched, so this cannot fire — kept for symmetry
+  }
   await audit(user.id, "create", "Declarer", d.name);
   revalidateDeclarers();
   revalidatePath("/products");
@@ -2456,12 +2580,19 @@ export async function updateDeclarer(input: DeclarerUpdateInput) {
   if (!parsedOpening.ok) return parsedOpening;
   const parsedStock = parseDeclarerOpeningStockLines(input.openingStockLines);
   if (!parsedStock.ok) return parsedStock;
+  const current = await prisma.declarer.findUnique({ where: { id: input.id }, select: { id: true, name: true } });
+  if (!current) return { ok: false, error: "Declarer not found." };
+  // Opening Goods FIRST: it is the one step the Declarer Stock guard can refuse (removing or shrinking a line
+  // whose goods were already dispatched) — refused, nothing else about the declarer is changed.
+  if (input.openingStockLines !== undefined) {
+    const stockError = await saveDeclarerOpeningStock(user.id, current.id, input.name.trim(), input.openingStockDate ?? "", parsedStock.data);
+    if (stockError) return { ok: false, error: stockError };
+  }
   const d = await prisma.declarer.update({
     where: { id: input.id },
     data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
   if (parsedOpening.data) await saveDeclarerOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
-  if (input.openingStockLines !== undefined) await saveDeclarerOpeningStock(user.id, d.id, d.name, input.openingStockDate ?? "", parsedStock.data);
   await audit(user.id, "update", "Declarer", d.name);
   revalidateDeclarers();
   revalidatePath("/products");

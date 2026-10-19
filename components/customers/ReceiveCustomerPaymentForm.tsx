@@ -125,7 +125,6 @@ export default function ReceiveCustomerPaymentForm({ customers, branches = [], p
         <FormWorkspace
           icon="coins"
           title={editing ? "Edit Payment" : "Receive Payment"}
-          subtitle="Record payment received from customer"
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"

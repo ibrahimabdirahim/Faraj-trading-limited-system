@@ -95,7 +95,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
       {canViewTransport && (
         <div className="card" style={{ padding: 16, marginBottom: 16 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
-            <div><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Transport History ({transports.length})</h3><div className="t-sub">Every Transport obligation whose dispatch names this driver</div></div>
+            <div><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Transport History ({transports.length})</h3></div>
             <Link href="/suppliers/transport" className="btn"><Icon name="truck" className="ico" size={14} />View all</Link>
           </div>
           {transports.length === 0 ? (
@@ -134,7 +134,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
 
       {canViewTransport && (
         <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-          <div style={{ marginBottom: 12 }}><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Payment History ({payments.length})</h3><div className="t-sub">Transport payments recorded against this driver&apos;s obligations</div></div>
+          <div style={{ marginBottom: 12 }}><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Payment History ({payments.length})</h3></div>
           {payments.length === 0 ? (
             <EmptyState icon="coins" title="No payments yet" description="Payments made with Pay Driver / Pay Transport will appear here." />
           ) : (
@@ -162,7 +162,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
       )}
 
       <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-        <div style={{ marginBottom: 12 }}><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Dispatches ({dispatchCount})</h3><div className="t-sub">Declarer Dispatches this driver was selected on</div></div>
+        <div style={{ marginBottom: 12 }}><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Dispatches ({dispatchCount})</h3></div>
         {dispatches.length === 0 ? (
           <EmptyState icon="transfer" title="No dispatches yet" description="Select this driver on a Declarer Dispatch to see it here." />
         ) : (

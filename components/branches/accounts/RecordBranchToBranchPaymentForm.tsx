@@ -123,7 +123,6 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
         <FormWorkspace
           icon="transfer"
           title="Branch to Branch Payment"
-          subtitle="Transfer value from one branch account to another branch account"
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"

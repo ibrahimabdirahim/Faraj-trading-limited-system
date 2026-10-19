@@ -53,7 +53,6 @@ export default async function CustomerPaymentsPage() {
     <>
       <PageHeader
         title="Payments"
-        subtitle="Customer payment history & remaining balance"
         actions={canCreate && <ReceiveCustomerPaymentForm customers={activeCustomers} branches={branches} tz={tz} />}
       />
       <CustomerTabs />

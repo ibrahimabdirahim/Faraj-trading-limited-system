@@ -24,7 +24,7 @@ export default async function HealthCheckPage() {
 
   return (
     <>
-      <PageHeader title="System Health Check" subtitle="Diagnostic reconciliation sweep — read-only, never modifies financial data" />
+      <PageHeader title="System Health Check" subtitle="Read-only — never modifies financial data" />
       <HealthCheckPanel tz={tz} />
       {/* TEMPORARY (2026-09-16 "Live Render Date/Time Diagnostic") — remove once the root cause
           of the reported production date discrepancy is confirmed and fixed, or fold permanently

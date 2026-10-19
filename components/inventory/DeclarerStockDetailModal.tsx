@@ -41,7 +41,7 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
               <div className="review-block">
                 <div className="review-line"><span className="rl">Declarer</span><span className="rv">{detail.declarerName}</span></div>
                 <div className="review-line"><span className="rl">Category</span><span className="rv">{detail.category ?? "—"}</span></div>
-                <div className="review-line"><span className="rl">Opening Stock</span><span className="rv num">{fmt(detail.openingQuantity)} {detail.unit}{detail.openingQuantity ? ` @ ${unitMoney(detail.openingUnitCost, cur(detail.openingCurrency))}` : ""}</span></div>
+                <div className="review-line"><span className="rl">Opening Stock</span><span className="rv num">{fmt(detail.openingQuantity)} {detail.unit}{detail.openingQuantity ? ` @ ${unitMoney(detail.openingUnitCost, cur(detail.openingCurrency))}` : ""}{detail.openingQuantity && detail.openingExchangeRate != null ? ` · rate ${fmt(detail.openingExchangeRate)} FC/$` : ""}</span></div>
                 <div className="review-line"><span className="rl">+ Purchases (this Declarer)</span><span className="rv num">{fmt(detail.purchasedQuantity)} {detail.unit}</span></div>
                 <div className="review-line"><span className="rl">− Approved Dispatches</span><span className="rv num">{fmt(detail.approvedDispatchedQuantity)} {detail.unit}</span></div>
                 <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>

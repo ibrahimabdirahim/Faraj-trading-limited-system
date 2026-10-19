@@ -91,7 +91,7 @@ export default function StockAdjustmentForm({ branches, products, canCreateProdu
             <div className="modal-head"><Icon name="transfer" size={20} stroke={2} /><h3>Stock Adjustment</h3>
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body">
-              <p style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 12 }}>Manually reconcile warehouse or branch stock — e.g. a physical count discrepancy or damaged/lost goods. Use a negative quantity to remove stock, positive to add it.</p>
+              <p style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 12 }}>A negative quantity removes stock, a positive one adds it.</p>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Branch / Warehouse</label>
                   <select className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)}>

@@ -198,7 +198,7 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
 
               <section className="txf-section">
                 <div className="txf-section-head">
-                  <h4>Amount</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Enter the amount per branch. A Deduction is stored as a negative adjustment; an Addition as positive.</div>
+                  <h4>Amount</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>A Deduction is stored as negative, an Addition as positive.</div>
                 </div>
                 <div className="field-row">
                   <div className="fg"><label className="field-label">Apply To</label>
@@ -220,7 +220,7 @@ export default function ProfitAdjustmentForm({ branches, tz, label = "Profit Adj
 
               <section className="txf-section">
                 <div className="txf-section-head">
-                  <h4>Branches</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Adjust any branch individually before applying. Recorded profit and existing adjustments for {MONTH_NAMES[f.month - 1]} {f.year} are shown for context only.</div>
+                  <h4>Branches</h4><div className="txf-help" style={{ flexBasis: "100%", margin: 0 }}>Recorded profit and existing adjustments for {MONTH_NAMES[f.month - 1]} {f.year} are shown for context only.</div>
                   <button type="button" className="btn" style={{ marginLeft: "auto" }} onClick={addAllSameAmount}><Icon name="plus" className="ico" size={14} />Add All Branches (Same Amount)</button>
                 </div>
                 <div className="table-wrap">

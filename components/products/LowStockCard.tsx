@@ -60,7 +60,7 @@ export default function LowStockCard({ rows, anyThresholdConfigured }: { rows: L
               <button className="close" onClick={() => setOpen(false)}><Icon name="x" size={18} /></button></div>
             <div className="modal-body" style={{ maxHeight: "65vh", overflowY: "auto" }}>
               {noThresholdsYet ? (
-                <EmptyState icon="alert" title="No reorder levels set" description="No product has a minimum stock level configured yet, so none can be flagged as low. Set one on a product to start tracking it here." />
+                <EmptyState icon="alert" title="No reorder levels set" description="Set a reorder level on a product to track it here." />
               ) : count === 0 ? (
                 <EmptyState icon="alert" title="Nothing to reorder" description="Every product with a reorder level is currently at or above it." />
               ) : (

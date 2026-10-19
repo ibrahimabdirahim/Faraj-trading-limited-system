@@ -25,7 +25,7 @@ export default async function MonthlyBranchProfitTrashPage() {
       <div className="page-head">
         <div>
           <div className="page-title">Monthly Branch Performance Trash</div>
-          <div className="page-sub">Deleted profit/loss entries — restore one to bring it back into the running Balance After chain</div>
+          <div className="page-sub">Restore an entry to return it to the Balance After chain</div>
         </div>
         <div className="head-actions">
           <Link href="/monthly-branch-profit" className="btn"><Icon name="trendUp" className="ico" size={15} />Back to Monthly Branch Performance</Link>

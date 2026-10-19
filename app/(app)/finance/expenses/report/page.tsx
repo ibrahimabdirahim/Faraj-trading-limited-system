@@ -58,7 +58,6 @@ export default async function ExpensesReportPage({ searchParams }: { searchParam
         </nav>
         <PageHeader
           title="Expenses Report"
-          subtitle="View and print a simple expense statement"
           actions={<Link href="/finance/expenses" className="btn">← Back to Expenses</Link>}
         />
       </div>

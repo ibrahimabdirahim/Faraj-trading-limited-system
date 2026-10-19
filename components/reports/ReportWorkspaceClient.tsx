@@ -102,7 +102,7 @@ export default function ReportWorkspaceClient({
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Reports</div><div className="page-sub">Configure, generate, and export any business report — a single reporting workspace</div></div>
+        <div><div className="page-title">Reports</div></div>
         <div className="head-actions">
           {autoGenerate && <Link href="/reports" className="btn"><Icon name="chevronDown" className="ico" size={13} style={{ transform: "rotate(90deg)" }} />Back to General Report</Link>}
           <Link href="/reports/history" className="btn"><Icon name="history" className="ico" size={15} />All Reports</Link>

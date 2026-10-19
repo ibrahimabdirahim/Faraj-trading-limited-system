@@ -44,7 +44,6 @@ export default async function BranchAccountsListPage() {
     <>
       <PageHeader
         title="Branch Accounts"
-        subtitle="Goods dispatched to each branch, payments received, and the remaining outstanding balance"
         actions={canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} tz={tz} />}
       />
       <BranchAccountsTabs />

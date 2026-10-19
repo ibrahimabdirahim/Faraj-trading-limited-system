@@ -41,7 +41,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
   if (reports.length === 0) {
     return (
       <>
-        <PageHeader title="Inventory Reports" subtitle="Stock value, movement and inventory-related reports" />
+        <PageHeader title="Inventory Reports" />
         <ReportsTabs />
         <AccessDenied module="Inventory Reports" reason="Inventory reports require access to Suppliers or Branches, and your role has neither." />
       </>
@@ -65,7 +65,7 @@ export default async function ReportsInventoryPage({ searchParams }: { searchPar
 
   return (
     <>
-      <PageHeader title="Inventory Reports" subtitle="Stock value, movement and inventory-related reports" />
+      <PageHeader title="Inventory Reports" />
       <ReportsTabs />
       <ReportWorkspaceClient
         reports={reports} suppliers={suppliers} declarers={declarers} branches={branches}

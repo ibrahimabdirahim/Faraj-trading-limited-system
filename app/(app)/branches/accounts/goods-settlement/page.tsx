@@ -41,7 +41,7 @@ export default async function BranchGoodsSettlementPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Goods Settlement</div><div className="page-sub">Return physical goods from a branch back to Central Stock</div></div>
+        <div><div className="page-title">Goods Settlement</div></div>
         <div className="head-actions">{canCreate && <RecordBranchGoodsSettlementForm branches={branches} tz={tz} />}</div>
       </div>
       <BranchAccountsTabs />

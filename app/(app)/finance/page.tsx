@@ -134,7 +134,6 @@ export default async function FinancePage() {
     <>
       <PageHeader
         title="Finance"
-        subtitle="Cash collection · profit & loss · daily, weekly and monthly summaries"
         actions={<>
           <Link href="/finance/expenses" className="btn"><Icon name="coins" className="ico" size={15} />Expenses</Link>
           {canExport && <ExportToolbar filename="finance-summary" title="Finance — Weekly Cash & Branch Expenses" columns={exportColumns} rows={exportRows} />}
@@ -143,7 +142,7 @@ export default async function FinancePage() {
 
       <div className="card" style={{ padding: 18, marginBottom: 16 }}>
         <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
-          <div><h3>Opening Cash Balance</h3><div className="sub">One company-wide starting cash position — feeds Available Cash only</div></div>
+          <div><h3>Opening Cash Balance</h3><div className="sub">Feeds Available Cash only</div></div>
           <div style={{ display: "flex", gap: 8 }}>
             {canAddConversion && <AddConvertedUsdForm tz={tz} />}
             {canManageOpening && (
@@ -212,7 +211,7 @@ export default async function FinancePage() {
 
       <div className="grid" style={{ gridTemplateColumns: "1.6fr 1fr", gap: 16 }}>
         <div className="card">
-          <div className="card-head"><div><h3>Cash collected vs branch expenses reported — this week</h3><div className="sub">Two independent series, CDF — branch expenses are reporting-only, never netted against cash</div></div></div>
+          <div className="card-head"><div><h3>Cash collected vs branch expenses reported — this week</h3><div className="sub">CDF · branch expenses are reporting-only, never netted against cash</div></div></div>
           <div className="chart-wrap"><AreaChart series={[{ data: days.map((d) => d.rev), color: "var(--good)" }, { data: days.map((d) => d.exp), color: "var(--warn)" }]} labels={days.map((d) => d.label)} /></div>
           <div className="legend"><span><i style={{ background: "var(--good)" }} />Cash collected</span><span><i style={{ background: "var(--warn)" }} />Branch expenses reported</span></div>
         </div>

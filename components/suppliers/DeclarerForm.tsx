@@ -61,6 +61,11 @@ export default function DeclarerForm({ declarer, products, canCreateProduct, tri
 
   const [stockCurrency, setStockCurrency] = useState<"CDF" | "USD">("CDF");
   const [stockDate, setStockDate] = useState("");
+  // Optional CDF-per-USD rate recorded WITH the Opening Goods lines (2026-10-19) — one figure for the set,
+  // saved on every line (DeclarerOpeningStock.exchangeRate). Only this rate may ever express these lines
+  // in the other currency; left empty, they are valued in their own currency only. Never prefilled from
+  // today's company rate: it must be the historical figure the opening goods were actually valued at.
+  const [stockRate, setStockRate] = useState("");
   const [stockLines, setStockLines] = useState<StockLine[]>([{ ...EMPTY_STOCK_LINE }]);
   const [stockLoaded, setStockLoaded] = useState(!editing);
 
@@ -76,6 +81,7 @@ export default function DeclarerForm({ declarer, products, canCreateProduct, tri
         if (cancelled) return;
         if (rows.length > 0) {
           setStockCurrency(rows[0].currency as "CDF" | "USD");
+          setStockRate(rows[0].exchangeRate != null ? String(rows[0].exchangeRate) : "");
           setStockDate(rows[0].date);
           setStockLines(rows.map((r) => ({ productId: r.productId, productName: r.productName, quantity: String(r.quantity), unitCost: String(r.unitCost) })));
         }
@@ -97,7 +103,7 @@ export default function DeclarerForm({ declarer, products, canCreateProduct, tri
 
   function reset() {
     setF(EMPTY);
-    setStockCurrency("CDF"); setStockDate(""); setStockLines([{ ...EMPTY_STOCK_LINE }]); setStockLoaded(true);
+    setStockCurrency("CDF"); setStockDate(""); setStockRate(""); setStockLines([{ ...EMPTY_STOCK_LINE }]); setStockLoaded(true);
   }
 
   async function save() {
@@ -113,7 +119,7 @@ export default function DeclarerForm({ declarer, products, canCreateProduct, tri
         // finished fetching yet (see saveDeclarerOpeningStock's own "undefined leaves it
         // untouched" comment in app/actions.ts).
         openingStockLines: stockLoaded
-          ? validStockLines.map((l) => ({ productId: l.productId!, quantity: parseQty(l.quantity), unitCost: parseNum(l.unitCost), currency: stockCurrency }))
+          ? validStockLines.map((l) => ({ productId: l.productId!, quantity: parseQty(l.quantity), unitCost: parseNum(l.unitCost), currency: stockCurrency, exchangeRate: stockRate.trim() === "" ? null : parseNum(stockRate) }))
           : undefined,
         openingStockDate: stockDate,
       };
@@ -182,13 +188,15 @@ export default function DeclarerForm({ declarer, products, canCreateProduct, tri
               </div>
               <div className="notice" style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}>
                 <Icon name="info" className="ico" size={16} />
-                <div>Inventory only — separate from the account balance above. Never creates a Supplier Purchase, never affects Supplier/Declarer balance. Adds directly to Declarer Stock.</div>
+                <div>Adds directly to Declarer Stock — never affects the Declarer&apos;s account balance and never creates a Supplier Purchase.</div>
               </div>
               <div className="field-row" style={{ marginTop: 8 }}>
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Effective date</label>
                   <input type="date" className="field num" value={stockDate} onChange={(e) => setStockDate(e.target.value)} /></div>
                 <div className="fg" style={{ maxWidth: 120 }}><label className="field-label">Currency</label>
                   <select className="field" value={stockCurrency} onChange={(e) => setStockCurrency(e.target.value as "CDF" | "USD")}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
+                <div className="fg" style={{ maxWidth: 170 }}><label className="field-label">Exchange rate (optional)</label>
+                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" placeholder="e.g. 2800" value={stockRate} onChange={(e) => setStockRate(e.target.value)} title="The CDF-per-USD rate these opening goods were valued at — lets Declarer Stock show them in the other currency. Leave empty if unknown; it is never guessed." /></div></div>
               </div>
 
               {!stockLoaded ? (

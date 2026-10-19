@@ -34,7 +34,7 @@ export default async function GoalsPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Business Goals</div><div className="page-sub">Plan, monitor and manage company objectives.</div></div>
+        <div><div className="page-title">Business Goals</div></div>
       </div>
       <GoalsBoard goals={goals} users={users} branches={branches} canCreate={canCreate} tz={tz} />
     </>

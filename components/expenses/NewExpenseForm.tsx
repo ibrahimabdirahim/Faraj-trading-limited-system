@@ -297,7 +297,7 @@ export default function NewExpenseForm({
               ) : (
                 <>
                   <section className="ws-section">
-                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name={general ? "finance" : "branch"} size={18} /></span><div><h4>Expense Information</h4><p>{general ? "When it was paid, its category, and what it was for" : "When it was paid, its category, and the branch it belongs to"}</p></div></div>
+                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name={general ? "finance" : "branch"} size={18} /></span><div><h4>Expense Information</h4></div></div>
                     <div className="field-row">
                       <div className="fg"><label className="field-label" htmlFor="exp-date">Date</label>
                         <input id="exp-date" type="date" className="field num" value={f.date} max={todayInZone(tz)} onChange={(e) => set("date", e.target.value)} /><DateFieldError error={error} /></div>
@@ -326,14 +326,14 @@ export default function NewExpenseForm({
                         <option value="increase">Increase — adds to the category balance</option>
                         <option value="decrease">Decrease — reduces the category balance</option>
                       </select>
-                      <div className="t-sub" style={{ marginTop: 5 }}>Only the Expenses Report&apos;s running balance for this category. Cash and branch balances are not affected by this choice.</div>
+                      <div className="t-sub" style={{ marginTop: 5 }}>Affects only the Expenses Report running balance — never cash or branch balances.</div>
                       {!general && <div className="t-sub" style={{ marginTop: 5 }}>In the Expenses Report statement an Expense Settlement always subtracts from the running balance.</div>}
                     </div>
                   </section>
 
                   {!general && f.branchId && (
                     <section className="ws-balance" aria-live="polite">
-                      <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Current Outstanding Balance</h4><p>{branch?.name ?? "This branch"} — what it owes Faraj right now, before this expense (positive = owes)</p></div></div>
+                      <div className="ws-section-head"><span className="ws-section-ico tone-warn"><Icon name="coins" size={18} /></span><div><h4>Current Outstanding Balance</h4><p>{branch?.name ?? "This branch"} — before this expense (positive = owes Faraj)</p></div></div>
                       {balanceFailed ? (
                         <div style={{ gridColumn: "2 / -1", color: "var(--crit)", fontSize: 12.5 }}>{balanceFailed}</div>
                       ) : (
@@ -346,7 +346,7 @@ export default function NewExpenseForm({
                   )}
 
                   <section className="ws-section">
-                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Amount</h4><p>{general ? "One amount in one currency — that is the cash that leaves; the rate only shows its equivalent" : "One amount in one currency — the exchange rate gives its equivalent in the other for the branch’s balance"}</p></div></div>
+                    <div className="ws-section-head"><span className="ws-section-ico tone-good"><Icon name="download" size={18} /></span><div><h4>Amount</h4><p>{general ? "One currency — the rate only shows its equivalent" : "One currency — the rate gives its equivalent for the branch’s balance"}</p></div></div>
                     <div className="field-row" style={{ marginBottom: 10 }}>
                       <div className="fg" style={{ maxWidth: 150 }}><label className="field-label" htmlFor="exp-currency">Currency</label>
                         <select id="exp-currency" className="field" value={f.currency} onChange={(e) => { set("currency", e.target.value); setError(null); }}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>
@@ -364,7 +364,7 @@ export default function NewExpenseForm({
                   </section>
 
                   <section className="ws-section">
-                    <div className="ws-section-head"><span className="ws-section-ico tone-info"><Icon name="camera" size={18} /></span><div><h4>Payment</h4><p>How it was paid, and the receipt if you have one</p></div></div>
+                    <div className="ws-section-head"><span className="ws-section-ico tone-info"><Icon name="camera" size={18} /></span><div><h4>Payment</h4></div></div>
                     <div className="field-row">
                       <div className="fg"><label className="field-label" htmlFor="exp-method">Payment Method</label>
                         <select id="exp-method" className="field" value={f.paymentMethod} onChange={(e) => set("paymentMethod", e.target.value)}>
@@ -388,7 +388,7 @@ export default function NewExpenseForm({
                       are valid, so a missing rate can never produce a misleading total. */}
                   {!general && f.branchId && amount > 0 && (
                     <section className="ws-section" aria-live="polite">
-                      <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="report" size={18} /></span><div><h4>Settlement Summary</h4><p>Effect on {branch?.name ?? "the branch"}&apos;s outstanding balance once this expense is approved</p></div></div>
+                      <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="report" size={18} /></span><div><h4>Settlement Summary</h4><p>Once approved</p></div></div>
                       <div className="review-block">
                         <div className="review-line"><span className="rl">Branch</span><span className="rv">{branch?.name ?? "—"}</span></div>
                         <div className="review-line"><span className="rl">Current Outstanding (CDF / USD)</span><span className="rv num">{balance ? `${fmt(balance.balanceCdf)} FC / $${fmt(balance.balanceUsd, 2)}` : balanceLoading ? "…" : "—"}</span></div>
@@ -406,7 +406,7 @@ export default function NewExpenseForm({
                         )}
                       </div>
                       <div className="notice" style={{ margin: "10px 0 0" }}><Icon name="info" className="ico" size={16} />
-                        <div>Projected figures are an estimate. The branch&apos;s balance changes only when this expense is <b>approved</b>, and the server recalculates it from the real records at that moment. An Expense Settlement does not affect Available Cash or the company Cash Flow.</div></div>
+                        <div>Projection only — the balance moves when this expense is <b>approved</b>, recalculated from the real records. An Expense Settlement never affects Available Cash.</div></div>
                     </section>
                   )}
 
@@ -414,7 +414,7 @@ export default function NewExpenseForm({
                       Available Cash in its own currency once approved. Never converted, never a branch. */}
                   {general && amount > 0 && (
                     <section className="ws-section" aria-live="polite">
-                      <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="report" size={18} /></span><div><h4>Cash Impact</h4><p>Effect on the company&apos;s Available Cash once this expense is approved</p></div></div>
+                      <div className="ws-section-head"><span className="ws-section-ico tone-purple"><Icon name="report" size={18} /></span><div><h4>Cash Impact</h4><p>Once approved</p></div></div>
                       <div className="review-block">
                         <div className="review-line"><span className="rl">Expense Amount ({currency})</span><span className="rv num">{showMoney(amount, currency)}</span></div>
                         <div className="review-line"><span className="rl">Exchange Rate</span><span className="rv num">{rateVal > 0 ? `1 USD = ${fmt(rateVal)} CDF` : "—"}</span></div>
@@ -423,7 +423,7 @@ export default function NewExpenseForm({
                         <div className="review-line"><span className="rl">Branch Balance Impact</span><span className="rv">None — a General Expense never affects a branch</span></div>
                       </div>
                       <div className="notice" style={{ margin: "10px 0 0" }}><Icon name="info" className="ico" size={16} />
-                        <div>Available Cash changes only when this expense is <b>approved</b>; it then appears in the company Cash Flow in {currency} — the equivalent above is informational only.</div></div>
+                        <div>The {otherCurrency} equivalent is informational only — Available Cash moves in {currency} once <b>approved</b>.</div></div>
                     </section>
                   )}
 

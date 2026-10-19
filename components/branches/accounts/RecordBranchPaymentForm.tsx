@@ -140,7 +140,6 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
         <FormWorkspace
           icon={giveCash ? "upload" : "download"}
           title={giveCash ? "Give Cash" : editing ? "Edit Payment" : submitLabel}
-          subtitle={giveCash ? "Record cash given to a branch" : "Record payment received from branch"}
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"
@@ -163,7 +162,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
           {balance && (
             <section className="txf-section">
               <div className="txf-section-head"><h4>Outstanding Balance</h4></div>
-              <div className="txf-help">Current outstanding balance for this branch (before this {giveCash ? "give cash" : "payment"})</div>
+              <div className="txf-help">Before this {giveCash ? "give cash" : "payment"}</div>
               <div className="txf-stats">
                 <div className="txf-stat"><span>CDF</span><b className="num">{balanceLoading ? "…" : fmt(balance.balanceCdf)}</b></div>
                 <div className="txf-stat"><span>USD</span><b className="num">${balanceLoading ? "…" : fmt(balance.balanceUsd, 2)}</b></div>
@@ -173,7 +172,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
 
           <section className="txf-section">
             <div className="txf-section-head"><h4>Payment Details</h4></div>
-            <div className="txf-help">Enter the amount {giveCash ? "given" : "received"} — CDF, USD, or both in the same {giveCash ? "transaction" : "payment"} — and the payment information</div>
+            <div className="txf-help">CDF, USD, or both in the same {giveCash ? "transaction" : "payment"}</div>
             <div className="field-row txf-grid">
               <div className="fg"><label className="field-label">{giveCash ? "Amount Given (CDF)" : "Amount Received (CDF)"}</label>
                 <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>

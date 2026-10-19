@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource, type LandedCostLine } from "./declarerStockCost";
+import { declarerValuationIn, landedCostInOtherCurrency, type CurrencyValuation, type DisplayCurrency, getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource, type LandedCostLine } from "./declarerStockCost";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
@@ -318,6 +318,13 @@ export type DeclarerStockRow = {
   // exact; the other is converted at the CURRENT company rate (declarerStockValue), 0 when no rate
   // exists — never fabricated. Nothing from a minority-currency pool is blended in.
   stockValueCdf: number; stockValueUsd: number;
+  // 2026-10-19 purchase-rate valuation: this row's value in EACH currency at the RECORDED purchase
+  // rates of the lines that make up its pool (landedCostInOtherCurrency): exact in the pool's own
+  // currency; in the other currency quantity × the pool's landed cost converted line by line at each
+  // purchase's own rate; null when any pool line has no usable recorded rate (never estimated, never
+  // the company rate). The Declarer Stock table/dialog read this; stockValueCdf/stockValueUsd above
+  // keep their pre-existing company-rate display convention for the reports that consume them.
+  valueAtPurchaseRates: Record<DisplayCurrency, number | null>;
   // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product, when one
   // exists — the pool restarted at it (see StockPriceChange's schema comment). Display only.
   priceSet: { unitCost: number; currency: string; date: string; quantity: number } | null;
@@ -349,10 +356,10 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     }),
     // Opening Goods joins the SAME pool a purchase line would — its unitCost is already a full
     // landed cost (it never passed through a customs declaration), so its declaration fee is 0.
-    prisma.declarerOpeningStock.findMany({ where: { declarerId }, select: { productId: true, quantity: true, unitCost: true, currency: true } }),
+    prisma.declarerOpeningStock.findMany({ where: { declarerId }, select: { productId: true, quantity: true, unitCost: true, currency: true, exchangeRate: true } }),
     getCurrentExchangeRate(),
     // Set New Price (2026-10-07): this declarer's own price changes, newest first per product.
-    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, createdAt: true } }),
+    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, createdAt: true, exchangeRate: true } }),
   ]);
   const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
   const rate = currentRate?.rate ?? null;
@@ -374,7 +381,8 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   };
   const linesByProduct = new Map<string, LandedCostLine[]>();
   const push = (productId: string, line: LandedCostLine) => linesByProduct.set(productId, [...(linesByProduct.get(productId) ?? []), line]);
-  for (const c of latestChange.values()) push(c.productId, { quantity: c.quantity, unitCost: c.unitCost, declarationFee: 0, transportCost: 0, currency: c.currency });
+  // A Set New Price restart line carries the rate recorded WITH that price (StockPriceChange.exchangeRate).
+  for (const c of latestChange.values()) push(c.productId, { quantity: c.quantity, unitCost: c.unitCost, declarationFee: 0, transportCost: 0, currency: c.currency, exchangeRate: c.exchangeRate });
   for (const l of lines) {
     if (!l.productId) continue;
     if (!afterChange(l.productId, l.purchase.date, l.purchase.createdAt)) continue;
@@ -385,9 +393,12 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     // "Inventory Value" preview uses. No rate and a currency mismatch -> 0, never fabricated.
     const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
     const transportCost = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
-    push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency });
+    // The purchase's OWN stored rate rides on the line: the only rate that may ever express this line in the other currency.
+    push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate });
   }
-  for (const o of opening) if (!latestChange.has(o.productId)) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency });
+  // An Opening Goods line carries the rate recorded WITH it (DeclarerOpeningStock.exchangeRate, 2026-10-19) —
+  // null for every line entered without one: that line is then valued in its own currency only.
+  for (const o of opening) if (!latestChange.has(o.productId)) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency, exchangeRate: o.exchangeRate });
 
   const rows: DeclarerStockRow[] = [];
   for (const [productId, quantity] of stockMap) {
@@ -396,10 +407,18 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     const landed = getDeclarerAverageLandedPurchaseCost(linesByProduct.get(productId) ?? [], p?.currency ?? "CDF");
     const cost = declarerUnitCost(landed);
     const value = declarerStockValue(quantity, cost, rate);
+    // Purchase-rate valuation (2026-10-19): exact in the pool currency; the other currency only through
+    // the pool's own lines' recorded rates (null = unavailable, shown as "—").
+    const poolCurrency: DisplayCurrency = cost.currency === "USD" ? "USD" : "CDF";
+    const otherCurrency: DisplayCurrency = poolCurrency === "USD" ? "CDF" : "USD";
+    const other = landedCostInOtherCurrency(linesByProduct.get(productId) ?? [], { currency: landed.currency, poolQuantity: landed.poolQuantity }, otherCurrency);
+    const valueAtPurchaseRates = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>;
+    valueAtPurchaseRates[poolCurrency] = value.native;
+    valueAtPurchaseRates[otherCurrency] = quantity === 0 ? 0 : other.unitCost == null ? null : quantity * other.unitCost + 0;
     rows.push({
       productId, productName: p?.name ?? "—", unit: p?.unit ?? "Unit",
       quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
-      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd,
+      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd, valueAtPurchaseRates,
       supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, transportCost: landed.transportCost, landedCost: landed.landedCost, landedCurrency: landed.currency,
       priceSet: (() => { const c = latestChange.get(productId); return c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null; })(),
     });
@@ -532,6 +551,11 @@ export type DeclarerStockGroup = {
   declarerId: string; declarerName: string;
   rows: (DeclarerStockRow & { category: string | null; status: string; deficit: boolean })[];
   totalQuantity: number; totalValueByCurrency: Map<string, number>;
+  // This declarer's stock expressed in EACH display currency (2026-10-19 currency selector —
+  // declarerValuationIn, lib/declarerStockCost.ts): exact for rows in that currency, the other
+  // currency's rows through their RECORDED PURCHASE RATES (row.valueAtPurchaseRates, counted
+  // separately), incomplete when a nonzero other-currency row has no such value. No company rate.
+  valueIn: Record<DisplayCurrency, CurrencyValuation>;
 };
 
 // THE canonical per-Declarer stock breakdown (2026-09-14 "Declarer Stock — complete fix") — for
@@ -570,6 +594,7 @@ export async function getDeclarerStockByDeclarer(): Promise<DeclarerStockGroup[]
     groups.push({
       declarerId: d.id, declarerName: d.name, rows,
       totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency,
+      valueIn: { CDF: declarerValuationIn(rows, "CDF"), USD: declarerValuationIn(rows, "USD") },
     });
   });
   return groups;
@@ -578,7 +603,7 @@ export async function getDeclarerStockByDeclarer(): Promise<DeclarerStockGroup[]
 export type DeclarerProductStockDetail = {
   declarerId: string; declarerName: string;
   productId: string; productName: string; unit: string; category: string | null; status: string;
-  openingQuantity: number; openingUnitCost: number; openingCurrency: string;
+  openingQuantity: number; openingUnitCost: number; openingCurrency: string; openingExchangeRate: number | null;
   // exchangeRate = THAT purchase's own stored rate (null when none was recorded) — display only.
   // transportCost is this line's own share of the purchase's transport, PER UNIT (the stored
   // SupplierPurchaseLine.transportCost is a line amount — this divides by quantity, same convention
@@ -630,7 +655,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
   return {
     declarerId, declarerName: declarer.name,
     productId, productName: product.name, unit: product.unit, category: product.category?.name ?? null, status: product.status,
-    openingQuantity: opening?.quantity ?? 0, openingUnitCost: opening?.unitCost ?? 0, openingCurrency: opening?.currency ?? product.currency,
+    openingQuantity: opening?.quantity ?? 0, openingUnitCost: opening?.unitCost ?? 0, openingCurrency: opening?.currency ?? product.currency, openingExchangeRate: opening?.exchangeRate ?? null,
     purchases: purchaseLines.map((l) => {
       const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
       // Converted into the purchase's own currency, THEN divided by this line's own quantity — a
@@ -710,6 +735,8 @@ export async function getDeclarationLinesForPurchase(purchaseId: string): Promis
 export type DeclarerOpeningStockRow = {
   id: string; productId: string; productName: string; unit: string;
   quantity: number; unitCost: number; currency: string; goodsValue: number; date: string; notes: string;
+  // The CDF-per-USD rate recorded with the line, null when none (2026-10-19).
+  exchangeRate: number | null;
 };
 
 export async function getDeclarerOpeningStockRows(declarerId: string): Promise<DeclarerOpeningStockRow[]> {
@@ -720,7 +747,7 @@ export async function getDeclarerOpeningStockRows(declarerId: string): Promise<D
   });
   return rows.map((r) => ({
     id: r.id, productId: r.productId, productName: r.product.name, unit: r.product.unit,
-    quantity: r.quantity, unitCost: r.unitCost, currency: r.currency, goodsValue: r.goodsValue,
+    quantity: r.quantity, unitCost: r.unitCost, currency: r.currency, goodsValue: r.goodsValue, exchangeRate: r.exchangeRate,
     date: fmtDateInput(r.date), notes: r.notes,
   }));
 }

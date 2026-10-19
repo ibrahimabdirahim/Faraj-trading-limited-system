@@ -130,7 +130,7 @@ export default function ProductDetailModal({ productId, productName, supplierPri
                 </div>
               )}
 
-              <label className="field-label">Transaction history — everything recorded for this product</label>
+              <label className="field-label">Transaction history</label>
               {historyLoading ? (
                 <div style={{ fontSize: 12.5, color: "var(--muted)", padding: "10px 0" }}>Loading…</div>
               ) : history.length === 0 ? (

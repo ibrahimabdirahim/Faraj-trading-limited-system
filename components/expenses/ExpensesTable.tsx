@@ -101,8 +101,8 @@ export default function ExpensesTable({
 
   if (rows.length === 0) {
     return general
-      ? <EmptyState icon="finance" title="No general expenses yet" description="Record a company expense with New General Expense — once approved it is deducted from Available Cash and appears in the company Cash Flow. It never affects a branch's balance." />
-      : <EmptyState icon="coins" title="No expense settlements yet" description="Record an expense against a branch with New Expense Settlement — once approved it is added to that branch's outstanding balance. It does not affect Available Cash." />;
+      ? <EmptyState icon="finance" title="No general expenses yet" description="Once approved, a general expense is deducted from Available Cash. It never affects a branch's balance." />
+      : <EmptyState icon="coins" title="No expense settlements yet" description="Once approved, an expense settlement is added to that branch's outstanding balance. It never affects Available Cash." />;
   }
 
   return (

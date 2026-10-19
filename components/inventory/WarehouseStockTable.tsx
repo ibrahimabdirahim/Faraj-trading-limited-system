@@ -6,6 +6,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import StatusBadge from "@/components/shared/StatusBadge";
 import SortableHeader, { makeSortableHeader } from "@/components/shared/SortableHeader";
 import EditProductForm from "@/components/products/EditProductForm";
+import DeleteProductButton from "@/components/products/DeleteProductButton";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 import SetStockPriceModal from "./SetStockPriceModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
@@ -47,12 +48,13 @@ const SORTERS = { quantity: (r: StockRow) => r.available };
 // view/edit implementation, never a second Inventory-specific one. There is deliberately no
 // delete action here — see the Products page for why (product deletion was removed entirely).
 export default function WarehouseStockTable({
-  warehouses, stockByWarehouse, productCatalog, categories, canEdit, canSetPrice = false, tz,
+  warehouses, stockByWarehouse, productCatalog, categories, canEdit, canSetPrice = false, tz, canDelete = false,
 }: {
   warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]>;
   productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
   // Set New Price (2026-10-07) — inventory "edit" (the same grant as a Stock Adjustment).
   canSetPrice?: boolean; tz: string;
+  canDelete?: boolean; // products:delete (2026-10-19) — Delete Product on a Central Stock row
 }) {
   const warehouseId = warehouses[0]?.id ?? "";
   const [q, setQ] = useState("");
@@ -92,7 +94,7 @@ export default function WarehouseStockTable({
   return (
     <div className="card">
       <div className="card-head">
-        <div><h3>Central Stock</h3><div className="sub">Quantity on hand and valuation, at inventory cost — no selling prices</div></div>
+        <div><h3>Central Stock</h3></div>
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
         <SearchInput value={q} onChange={setQ} placeholder="Search product…" width={220} />
@@ -142,6 +144,7 @@ export default function WarehouseStockTable({
                       {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}
                       {canSetPrice && product && r.available > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
                       {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
+                      {canDelete && product && <DeleteProductButton product={{ id: product.id, name: product.name, status: product.status }} canMarkInactive={canEdit} />}
                     </td>
                   </tr>
                 );

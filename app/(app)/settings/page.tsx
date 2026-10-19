@@ -57,7 +57,7 @@ export default async function SettingsPage() {
 
   return (
     <>
-      <div className="page-head"><div><div className="page-title">Settings</div><div className="page-sub">Company, branches, currencies and system configuration</div></div></div>
+      <div className="page-head"><div><div className="page-title">Settings</div></div></div>
       <div className="card set-grid">
         <div className="set-nav">
           {NAV.map((n, i) => <a key={n[0]} href={n[0]} className={i === 0 ? "on" : ""}><Icon name={n[2]} size={16} />{n[1]}</a>)}
@@ -131,14 +131,14 @@ export default async function SettingsPage() {
           {isAdminTier && (
             <section id="health-check" style={{ marginTop: 32 }}>
               <h3 style={{ fontSize: 16, marginBottom: 4 }}>System Health Check</h3>
-              <p style={{ fontSize: 13, color: "var(--muted)", marginBottom: 12 }}>Database, server, application, Faraj AI, and configuration status, plus a live financial-integrity sweep.</p>
+              <p style={{ fontSize: 13, color: "var(--muted)", marginBottom: 12 }}>System status and a live financial-integrity sweep.</p>
               <HealthCheckPanel tz={tz} />
             </section>
           )}
 
           {isAdminTier && (
             <section id="faraj-ai-analytics" style={{ marginTop: 32 }}>
-              <div className="set-row"><div className="info"><h4>Faraj AI Analytics</h4><p>Request volume, success rate, response time, local-handling rate, token usage, and intent breakdown for Faraj AI.</p></div>
+              <div className="set-row"><div className="info"><h4>Faraj AI Analytics</h4><p>Usage, success rate, response time and intent breakdown.</p></div>
                 <Link className="btn btn-primary" href="/faraj-ai-analytics"><Icon name="spark" className="ico" size={16} />Open Faraj AI Analytics</Link></div>
             </section>
           )}

@@ -41,7 +41,7 @@ export default async function ReportsOperationsPage({ searchParams }: { searchPa
   if (reports.length === 0) {
     return (
       <>
-        <PageHeader title="Operational Reports" subtitle="Transaction-level reports across suppliers, branches, declarers and customers" />
+        <PageHeader title="Operational Reports" />
         <ReportsTabs />
         <AccessDenied module="Operational Reports" reason="Operational reports require access to Suppliers, Branches, Customers, or Expenses, and your role has none of them." />
       </>
@@ -66,7 +66,7 @@ export default async function ReportsOperationsPage({ searchParams }: { searchPa
 
   return (
     <>
-      <PageHeader title="Operational Reports" subtitle="Transaction-level reports across suppliers, branches, declarers and customers" />
+      <PageHeader title="Operational Reports" />
       <ReportsTabs />
       <ReportWorkspaceClient
         reports={reports} suppliers={suppliers} declarers={declarers} branches={branches} customers={customers}

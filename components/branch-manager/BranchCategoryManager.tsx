@@ -63,7 +63,7 @@ export default function BranchCategoryManager({ categories, canManage }: { categ
             <button type="button" className="btn btn-primary" disabled={busy} onClick={create}>{busy ? "Saving…" : "Save category"}</button>
             <button type="button" className="btn" disabled={busy} onClick={() => { setAdding(false); setNewName(""); setError(null); }}>Cancel</button>
           </div>
-          <div className="t-sub" style={{ marginTop: 6 }}>Only for your branch. A name can&apos;t be used twice here — case and spacing don&apos;t matter.</div>
+          <div className="t-sub" style={{ marginTop: 6 }}>Must be unique for your branch (case and spacing ignored).</div>
         </div>
       )}
       {error && <div className="notice" role="alert" style={{ marginBottom: 12, borderColor: "var(--crit)", background: "var(--crit-soft)" }}><Icon name="alert" className="ico" size={16} /><div>{error}</div></div>}

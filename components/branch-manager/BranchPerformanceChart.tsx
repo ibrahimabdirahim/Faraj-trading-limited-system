@@ -36,7 +36,7 @@ export default function BranchPerformanceChart({ performance, branchActive }: { 
             )}
             <div className="bm-note">
               <Icon name="chart" size={18} />
-              <div><b>{branchActive ? "Your branch is active!" : "This branch is inactive."}</b><div className="bm-muted">Keep up the great work. Every report, every transaction moves us forward.</div></div>
+              <div><b>{branchActive ? "Your branch is active!" : "This branch is inactive."}</b></div>
             </div>
           </>
         );

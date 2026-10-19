@@ -57,7 +57,7 @@ export default function BranchExpenseMonthlySummary({ rows, branches, tz }: { ro
   return (
     <div className="card" style={{ padding: 16, marginBottom: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-        <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Branch Expense Summary — {MONTH_NAMES[month - 1]} {year}</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>How much each branch reported spending this month — reporting only</div></div>
+        <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Branch Expense Summary — {MONTH_NAMES[month - 1]} {year}</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Reporting only</div></div>
       </div>
 
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 }}>

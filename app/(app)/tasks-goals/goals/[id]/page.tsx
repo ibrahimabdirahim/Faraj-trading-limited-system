@@ -42,7 +42,7 @@ export default async function GoalDetailPage({ params }: { params: Promise<{ id:
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Goal Detail</div><div className="page-sub">Progress, history and management for this goal.</div></div>
+        <div><div className="page-title">Goal Detail</div></div>
       </div>
       <GoalDetailView goal={goal} activity={activity} relatedTasks={relatedTasks} canEdit={canEdit} canDelete={canDelete} canManage={canManage} users={users} branches={branches} tz={tz} />
     </>

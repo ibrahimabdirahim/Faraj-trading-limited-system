@@ -105,7 +105,6 @@ export default function BranchExpenseForm({ categories: initialCategories, tz, a
         >
           <section className="txf-section">
             <div className="txf-section-head"><h4>Expense Information</h4></div>
-            <div className="txf-help">When it was spent and which of your branch&apos;s categories it belongs to</div>
             <div className="field-row txf-grid txf-grid-2">
               <div className="fg"><label className="field-label" htmlFor="bxf-date">Date</label>
                 <input id="bxf-date" type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
@@ -133,14 +132,14 @@ export default function BranchExpenseForm({ categories: initialCategories, tz, a
                   <button type="button" className="btn" disabled={catSaving} onClick={() => { setCatOpen(false); setCatName(""); setCatError(null); }}>Cancel</button>
                 </div>
                 {catError && <p role="alert" className="bx-cat-error">{catError}</p>}
-                <div className="t-sub" style={{ marginTop: 6 }}>Only for your branch. The same name can&apos;t be used twice here (case and spacing don&apos;t matter).</div>
+                <div className="t-sub" style={{ marginTop: 6 }}>Must be unique for your branch (case and spacing ignored).</div>
               </div>
             )}
           </section>
 
           <section className="txf-section">
             <div className="txf-section-head"><h4>Amount</h4></div>
-            <div className="txf-help">One amount in one currency, exactly as it was spent — never converted</div>
+            <div className="txf-help">Exactly as it was spent — never converted</div>
             <div className="field-row txf-amount" style={{ gridTemplateColumns: "180px minmax(0,1fr)" }}>
               <div className="fg"><label className="field-label" htmlFor="bxf-currency">Currency</label>
                 <select id="bxf-currency" className="field" value={currency} onChange={(e) => setCurrency(e.target.value === "USD" ? "USD" : "CDF")}><option value="CDF">CDF</option><option value="USD">USD</option></select></div>

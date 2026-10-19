@@ -125,9 +125,17 @@ describe("UI — Central Stock / Branch Stock / Declarer Stock tables now render
     assert.match(branchTableSrc, /fmt\(r\.stockValueUsd, 2\)/);
   });
 
-  test("DeclarerStockGroupModal reads stockValueCdf/stockValueUsd (already on DeclarerStockRow), both rendered", () => {
-    assert.match(declarerGroupModalSrc, /fmt\(r\.stockValueCdf\)/);
-    assert.match(declarerGroupModalSrc, /fmt\(r\.stockValueUsd, 2\)/);
+  test("DeclarerStockGroupModal reads stockValueCdf/stockValueUsd (already on DeclarerStockRow) — since 2026-10-19 ONE of them per cell, chosen by the Declarer Stock card's display-currency selector", () => {
+    // 2026-10-19 owner decision ("Declarer Stock currency selector", tests/declarerStockCurrencySelector.test.ts)
+    // supersedes the 2026-09-18 "both rendered in one cell" presentation for THIS dialog: the two
+    // figures still come from the same per-row stockValueCdf/stockValueUsd, but the cell shows only the
+    // selected currency (and sorts by it) — never both currencies in one cell.
+    // …and since the same day's owner rule ("purchase-rate valuation"), the other-currency figure is the
+    // row's valueAtPurchaseRates (each pool line at ITS recorded purchase rate — lib/declarerStockCost.ts),
+    // not stockValueCdf/stockValueUsd, which keep their company-rate convention for the reports.
+    assert.match(declarerGroupModalSrc, /const v = r\.valueAtPurchaseRates\[currency\];/);
+    assert.match(declarerGroupModalSrc, /stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.CDF/); assert.match(declarerGroupModalSrc, /stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.USD/);
+    assert.doesNotMatch(declarerGroupModalSrc, /fmt\(r\.stockValueUsd, 2\)|r\.stockValueCdf : r\.stockValueUsd/);
   });
 
   test("General Report's own Central/Declarer Stock Report tables are untouched by this change (already dual-currency, pre-existing)", () => {

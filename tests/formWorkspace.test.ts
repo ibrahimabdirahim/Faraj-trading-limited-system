@@ -46,7 +46,7 @@ const DIALOGS = [
   "components/branches/accounts/BranchDispatchDetailModal.tsx", "components/branches/accounts/BranchDispatchRowActions.tsx", "components/branches/accounts/BranchGoodsDetailModal.tsx",
   "components/branches/accounts/BranchGoodsSettlementDetailModal.tsx", "components/branches/accounts/BranchGoodsSettlementRowActions.tsx", "components/branches/accounts/BranchPaymentDetailModal.tsx", "components/branches/accounts/BranchToBranchPaymentsTable.tsx",
   "components/branchProfit/BranchPerformanceReportModal.tsx", "components/customers/CustomerDetailModal.tsx", "components/customers/CustomerPaymentDetailModal.tsx", "components/customers/SaleDetailModal.tsx",
-  "components/inventory/DeclarerStockDetailModal.tsx", "components/inventory/DeclarerStockGroupModal.tsx", "components/inventory/SetStockPriceModal.tsx", "components/inventory/DriverDetailModal.tsx", "components/products/ProductDetailModal.tsx", "components/products/LowStockCard.tsx",
+  "components/inventory/DeclarerStockDetailModal.tsx", "components/inventory/DeclarerStockGroupModal.tsx", "components/inventory/SetStockPriceModal.tsx", "components/inventory/DriverDetailModal.tsx", "components/products/ProductDetailModal.tsx", "components/products/LowStockCard.tsx", "components/products/DeleteProductButton.tsx",
   // 2026-09-25 unified driver/transport workflow: read-only detail + a pick-an-obligation dialog (the payment itself is the existing RecordTransportPaymentForm workspace).
   "components/inventory/DriverProfile.tsx", "components/suppliers/TransportDetailModal.tsx",
   "components/layout/FarajAIPanel.tsx",
@@ -159,7 +159,7 @@ describe("design language — the Receive Payment reference applied system-wide 
   });
   test("Receive Payment / Give Cash: header subtitle + business-date chip, sections Branch & Date → Outstanding Balance band → Payment Details → Notes; same actions and maths", () => {
     const f = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
-    assert.match(f, /title=\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}\s*subtitle=\{giveCash \? "Record cash given to a branch" : "Record payment received from branch"\}/); // submitLabel defaults to "Receive Payment" (2026-10-02)
+    assert.match(f, /title=\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}\s*meta=/); assert.doesNotMatch(f, /subtitle=/, "2026-10-19 UI text cleanup: no restating subtitle"); // submitLabel defaults to "Receive Payment" (2026-10-02)
     assert.match(f, /meta=\{<><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/>\}/);
     const heads = [...f.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ["Branch &amp; Date", "Outstanding Balance", "Payment Details", "Notes"]);

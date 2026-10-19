@@ -40,7 +40,7 @@ export default function BranchExpenseTable({ rows, filtered = false }: { rows: B
             <tr className="report-totals-row">
               <td colSpan={2}>TOTAL (this list)</td>
               <td className="num">{totalCells}</td>
-              <td colSpan={2} className="t-sub">Recorded expenses — informational, not a balance</td>
+              <td colSpan={2} className="t-sub">Informational, not a balance</td>
             </tr>
           </tfoot>
         </table>

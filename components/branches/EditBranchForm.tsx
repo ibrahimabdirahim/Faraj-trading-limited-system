@@ -40,7 +40,7 @@ export default function EditBranchForm({ branch }: { branch: { id: string; name:
     <>
       <button className="icon-btn" title="Edit branch" aria-label="Edit branch" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       {open && (
-        <FormWorkspace icon="branch" title="Edit Branch" subtitle="Update this branch&apos;s details" onClose={() => setOpen(false)} bodyClassName="txf"
+        <FormWorkspace icon="branch" title="Edit Branch" onClose={() => setOpen(false)} bodyClassName="txf"
           footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Saving…" : "Save changes"}</button></>}>
           <section className="txf-section">
             <div className="txf-section-head"><h4>Branch Information</h4></div>

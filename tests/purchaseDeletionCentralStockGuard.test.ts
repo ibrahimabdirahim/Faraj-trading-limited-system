@@ -215,7 +215,7 @@ describe("source inspection — one canonical quantity, no cost in the guard", (
     const fn = actions.slice(actions.indexOf("export async function voidSupplierPurchase("));
     const body = fn.slice(0, fn.indexOf("\n}\n"));
     assert.match(body, /checkPurchaseStockReduction\(tx, existing\.lines, existing\.goodsReceiptId, existing\.declarerId, \[\], null, null\)/);
-    assert.match(body, /withAdvisoryLock\(LOCK\.WAREHOUSE_STOCK, centralBranch\.id, runVoid\)/);
+    assert.match(body, /if \(centralBranch\) locks\.push\(\[LOCK\.WAREHOUSE_STOCK, centralBranch\.id\]\);\s*if \(locks\.length > 0\) await withAdvisoryLocks\(locks, runVoid\);/);
     assert.match(read("components/suppliers/PurchasesTable.tsx"), /return voidSupplierPurchase\(row\.id, "Deleted via Purchases page", password\);/);
   });
 });

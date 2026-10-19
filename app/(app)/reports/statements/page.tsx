@@ -35,7 +35,7 @@ export default async function ReportsStatementsPage({ searchParams }: { searchPa
   if (!canSuppliers && !canBranches && !canCustomers) {
     return (
       <>
-        <PageHeader title="Financial Statements" subtitle="Supplier, Branch, Declarer and Customer statements of account" />
+        <PageHeader title="Financial Statements" />
         <ReportsTabs />
         <AccessDenied module="Financial Statements" reason="Statements require access to Suppliers, Branches, or Customers, and your role has none of them." />
       </>
@@ -60,7 +60,7 @@ export default async function ReportsStatementsPage({ searchParams }: { searchPa
 
   return (
     <>
-      <PageHeader title="Financial Statements" subtitle="Supplier, Branch, Declarer and Customer statements of account" />
+      <PageHeader title="Financial Statements" />
       <ReportsTabs />
       <StatementWorkspace
         suppliers={canSuppliers ? suppliers : []}

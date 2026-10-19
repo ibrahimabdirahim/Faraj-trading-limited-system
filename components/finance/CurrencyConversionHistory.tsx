@@ -46,7 +46,7 @@ export default function CurrencyConversionHistory({ rows, canEdit, canDelete, ca
   const showActions = canEdit || canDelete || canApprove;
   return (
     <div className="card">
-      <div className="card-head"><div><h3>Currency Conversion History</h3><div className="sub">Every manual CDF ↔ USD currency exchange — full audit trail, newest first. Once approved, a conversion deducts the entered amount from the source currency&apos;s Available Cash and adds the converted amount to the destination currency&apos;s.</div></div></div>
+      <div className="card-head"><div><h3>Currency Conversion History</h3><div className="sub">Manual CDF ↔ USD exchanges, newest first. Once approved, a conversion moves the amount between the two Available Cash balances.</div></div></div>
       {rows.length === 0 ? (
         <div className="empty">
           <Icon name="transfer" className="ico" size={40} stroke={1.5} />

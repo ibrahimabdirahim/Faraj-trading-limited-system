@@ -41,7 +41,7 @@ export default function AddBranchForm() {
     <>
       <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Add branch</button>
       {open && (
-        <FormWorkspace icon="branch" title="Add Branch" subtitle="Create a branch account" onClose={() => setOpen(false)} bodyClassName="txf"
+        <FormWorkspace icon="branch" title="Add Branch" onClose={() => setOpen(false)} bodyClassName="txf"
           footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving || !f.name.trim()} onClick={save}>{saving ? "Adding…" : "Add branch"}</button></>}>
           <section className="txf-section">
             <div className="txf-section-head"><h4>Branch Information</h4></div>

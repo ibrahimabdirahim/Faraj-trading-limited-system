@@ -56,7 +56,7 @@ export default function BranchExpensesTable({ rows, branches, canExport }: { row
   return (
     <div className="card" style={{ padding: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-        <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Branch Expenses</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Expenses reported by branches through Daily Reports — reporting only, no accounting effect</div></div>
+        <div><h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Branch Expenses</h3><div className="sub" style={{ fontSize: 12.5, color: "var(--muted)" }}>Reporting only — no accounting effect</div></div>
       </div>
 
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 }}>
@@ -78,7 +78,7 @@ export default function BranchExpensesTable({ rows, branches, canExport }: { row
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState icon="coins" title="No branch expenses yet" description="Branch expenses reported through the Daily Report's Expenses step will appear here." />
+        <EmptyState icon="coins" title="No branch expenses yet" description="Expenses recorded by branches will appear here." />
       ) : sorted.length === 0 ? (
         <EmptyState icon="coins" title="No branch expenses match this search" action={<button type="button" className="btn" onClick={resetFilters}>Reset filters</button>} />
       ) : (

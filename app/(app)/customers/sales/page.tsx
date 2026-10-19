@@ -53,7 +53,6 @@ export default async function CustomerSalesPage() {
     <>
       <PageHeader
         title="Sales"
-        subtitle="Customer sales invoices & product detail"
         actions={canCreate && <RecordSaleForm customers={activeCustomers} products={products} canCreateProduct={canCreateProduct} tz={tz} />}
       />
       <CustomerTabs />

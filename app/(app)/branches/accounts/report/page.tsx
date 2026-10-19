@@ -32,7 +32,7 @@ export default async function BranchSettlementReportPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Settlement Report</div><div className="page-sub">Opening, goods dispatched, payments & outstanding balance — every branch</div></div>
+        <div><div className="page-title">Settlement Report</div></div>
       </div>
       <BranchAccountsTabs />
       <ReportWorkspaceClient

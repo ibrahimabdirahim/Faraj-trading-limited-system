@@ -121,7 +121,7 @@ export default function BranchStockTable({
   return (
     <div className="card">
       <div className="card-head">
-        <div><h3>Branch Stock</h3><div className="sub">{canViewPricing ? "Quantity, inventory carrying cost (as dispatched from Central Stock), and this branch's own selling price" : "Quantity and inventory carrying cost (as dispatched from Central Stock)"}</div></div>
+        <div><h3>Branch Stock</h3></div>
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
         <select className="field" style={{ width: "auto" }} value={branchId} onChange={(e) => setBranchId(e.target.value)}>

@@ -191,7 +191,6 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
         <FormWorkspace
           icon="finance"
           title={editing ? "Edit Sale" : "New Sale"}
-          subtitle="Record goods sold to a customer"
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"
@@ -245,7 +244,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
               is a genuinely independent amount, same as a Payment's own dual amounts. */}
           <section className="txf-section">
             <div className="txf-section-head"><h4>Sale Amount</h4></div>
-            <div className="txf-help">Auto-filled from the products above in their own currency; enter the other currency too if this sale genuinely carries both</div>
+            <div className="txf-help">Auto-filled from the products above; add the other currency only if the sale carries both</div>
             <div className="field-row txf-grid">
               <div className="fg"><label className="field-label">Amount CDF</label>
                 <div className="cur-input"><span className="pre">FC</span><input className="num" inputMode="numeric" value={amountCdf} onChange={(e) => setAmountCdf(e.target.value)} placeholder="0" /></div></div>

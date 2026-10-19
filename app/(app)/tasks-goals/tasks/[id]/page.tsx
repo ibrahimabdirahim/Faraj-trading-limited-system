@@ -39,7 +39,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ id:
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Task Detail</div><div className="page-sub">Activity, comments, and management for this task.</div></div>
+        <div><div className="page-title">Task Detail</div></div>
       </div>
       <TaskDetailView task={task} activity={activity} canEdit={canEdit} canDelete={canDelete} canComplete={canComplete} users={users} branches={branches} suppliers={suppliers} tz={tz} />
     </>

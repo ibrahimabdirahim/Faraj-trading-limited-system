@@ -78,7 +78,7 @@ export default function BranchOpeningBalanceForm({ branches, existing, tz }: { b
           footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save opening balance"}</button></>}>
           <div className="notice txf-info" style={{ marginBottom: 20 }}>
             <Icon name="info" className="ico" size={18} />
-            <div>A branch&apos;s own starting cash position — for activity it had before it was ever entered into Faraj OS. Feeds every month&apos;s Opening Balance on the Branch Performance page; it never counts as that branch&apos;s Cash Collected.</div>
+            <div>Feeds every month&apos;s Opening Balance on Branch Performance — never counts as Cash Collected.</div>
           </div>
           <section className="txf-section">
             <div className="txf-section-head"><h4>Branch</h4></div>

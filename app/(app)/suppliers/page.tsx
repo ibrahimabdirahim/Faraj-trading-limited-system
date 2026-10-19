@@ -28,7 +28,7 @@ export default async function SuppliersPage() {
     <>
       <PageHeader
         title="Suppliers"
-        subtitle={`${suppliers.length} supplier${suppliers.length === 1 ? "" : "s"} · purchases, payments & outstanding balances`}
+        subtitle={`${suppliers.length} supplier${suppliers.length === 1 ? "" : "s"}`}
         actions={canCreate && <AddSupplierForm />}
       />
       <SupplierTabs />

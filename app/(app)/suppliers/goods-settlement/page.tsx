@@ -50,7 +50,7 @@ export default async function GoodsSettlementPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Goods Settlement</div><div className="page-sub">Settle a supplier&apos;s balance with goods — approved goods leave Central Stock; no branch is involved</div></div>
+        <div><div className="page-title">Goods Settlement</div><div className="page-sub">Approved goods leave Central Stock — no branch is involved</div></div>
         <div className="head-actions">{canCreate && <RecordGoodsSettlementForm suppliers={activeSuppliers} products={productsWithPurchasePrice} canCreateProduct={canCreateProduct} tz={tz} />}</div>
       </div>
       <SupplierTabs />
