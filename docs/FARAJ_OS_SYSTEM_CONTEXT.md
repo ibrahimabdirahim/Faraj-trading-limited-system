@@ -642,6 +642,26 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-20 — Real-data integrity audit (local `faraj_test` only; production not accessible).**
+  No mock/demo/fake data and no error-swallowing fallbacks in runtime code; the seed script only
+  upserts structural setup and is not run by Render's start command; no data cache layer
+  (`unstable_cache`/`revalidate` absent, every DB page `force-dynamic`). Independent raw-SQL
+  reconciliation matched the app exactly for Declarer Stock quantities, Central Stock quantities
+  (16 products), supplier balances (incl. the dual-currency rule: each purchase converted at its OWN
+  rate; transport recorded in its own currency), declarer valuations and all four branch balances
+  (dispatch − payments + expense settlements − goods settlements ± opening, each at its own rate),
+  and the Supplier/Branch Outstanding dashboard cards. Local DB holds 20 `[test]` declarers, 20
+  customers, 2 branches, 1 user dated 2026-10-01 (historic leftovers; the current tests clean up).
+  Kept as tests/dataReconciliationSql.test.ts (read-only quantity invariants).
+- **2026-10-20 — Declarer Stock currency selector: "declarers disappear in USD" investigated.**
+  Not reproducible: the loader (`getDeclarerStockByDeclarer`), table and View All dialog never filter
+  by currency; the selector only picks `group.valueIn[currency]`. A five-declarer fixture (CDF-only,
+  USD with rate, USD without rate, mixed, voided+dispatched) shows every declarer, with identical
+  order/product counts/quantities in both views, in the real UI at desktop and phone width; values
+  match hand calculations (a pool without a recorded rate shows "—" and the total says "N of M
+  declarers valued", never hides the row). Code unchanged; tests/declarerStockBothCurrencies.test.ts
+  pins this with independently calculated expectations. If it is seen on real data, capture that
+  declarer's purchase/opening lines — the likely cause is a data shape not covered here.
 - **2026-10-19 — Supplier Purchase deletion audit.** "Delete purchase" on a live purchase VOIDS it
   (row kept, marked Voided, audited) after the stock guards; on a voided purchase it hard-deletes.
   Added: stock refusals return a `hint` beside the pinned refusal text (approved Declarer Dispatches
