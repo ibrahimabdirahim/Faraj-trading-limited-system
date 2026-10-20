@@ -642,6 +642,18 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-20 — Purchase-rate → Declarer Stock flow verified end to end; ONE OPEN OWNER DECISION.**
+  Verified through the real actions (tests/purchaseRateToDeclarerStock.test.ts): the rate typed on a purchase
+  (CDF per USD) is stored on that purchase and never rewritten by later purchases, company-rate changes or
+  edits; CDF value → USD = CDF ÷ that purchase's rate, USD → CDF = USD × it; several purchases at different
+  rates are valued line by line (not one blended rate); a blank rate stays null and is reported (`rateGap`).
+  **Open decision — mixed-currency products:** `getDeclarerAverageLandedPurchaseCost` pools lines by
+  currency and values the stock from the MAJORITY-currency lines only, so a product bought in BOTH CDF and
+  USD leaves its minority-currency purchases out of the unit cost and of both valuations (e.g. 100 bags
+  @1,000 CDF rate 2,800 + 50 bags @$0.50 rate 2,500: app 150,000 CDF / $53.57; per-line 162,500 CDF /
+  $60.71). Fixing it changes the costing rule (it also feeds Declarer Dispatch cost snapshots), so it is NOT
+  changed without an owner decision. Measure it on production with section 3b of
+  scripts/diagnoseDeclarerStockReadonly.ts.
 - **2026-10-20 — OWNER DECISION: Declarer Stock shows the same amount in both currencies.** Supersedes the
   "no company rate, ever" part of the 2026-10-19 purchase-rate rule, for the Inventory Declarer Stock card
   only. A product pool whose other-currency value has NO recorded rate (Opening Goods saved before the rate

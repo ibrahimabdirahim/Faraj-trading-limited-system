@@ -86,6 +86,19 @@ process.env.DATABASE_URL = /[?&]connection_limit=/.test(url) ? url.replace(/([?&
   const usdPurch = await ro<{ declarer: string }>(`select distinct d.name declarer from "SupplierPurchase" sp join "Declarer" d on d.id=sp."declarerId" where sp."voidedAt" is null and sp.currency='USD'`);
   if (usdPurch.length) console.log(`   (info) declarers with USD-currency purchases: ${usdPurch.map((x) => x.declarer).join(", ")} — confirm the unit prices really are USD amounts`);
 
+  // 3b. MIXED-CURRENCY PRODUCTS — the weighted-average pool uses only the MAJORITY currency's lines (lib/declarerStockCost.ts),
+  // so a product bought in BOTH CDF and USD has its minority-currency lines left out of the unit cost and of both valuations.
+  // Lists every declarer/product with live purchase or Opening Goods lines in both currencies (approximate: ignores Set New Price restarts).
+  const mix = new Map<string, { d: string; p: string; cdf: number; usd: number }>();
+  for (const r of await ro<{ d: string; p: string; pid: string; c: string; q: unknown }>(`select d.name d, pr.name p, l."productId" pid, sp.currency c, sum(l.quantity) q from "SupplierPurchaseLine" l join "SupplierPurchase" sp on sp.id=l."purchaseId" join "Declarer" d on d.id=sp."declarerId" join "Product" pr on pr.id=l."productId" where sp."voidedAt" is null and l.quantity > 0 group by 1,2,3,4
+    union all select d.name, pr.name, o."productId", o.currency, sum(o.quantity) from "DeclarerOpeningStock" o join "Declarer" d on d.id=o."declarerId" join "Product" pr on pr.id=o."productId" where o.quantity > 0 group by 1,2,3,4`)) {
+    const k = `${r.d}|${r.pid}`; const e = mix.get(k) ?? { d: r.d, p: r.p, cdf: 0, usd: 0 }; if (r.c === "USD") e.usd += n(r.q); else e.cdf += n(r.q); mix.set(k, e);
+  }
+  const mixed = [...mix.values()].filter((e) => e.cdf > 0 && e.usd > 0);
+  console.log(`\n3b. MIXED-CURRENCY PRODUCTS (lines in both CDF and USD): ${mixed.length}`);
+  for (const e of mixed) console.log(`   ${e.d} / ${e.p}: CDF lines qty ${e.cdf}, USD lines qty ${e.usd} → valued from the ${e.cdf >= e.usd ? "CDF" : "USD"} lines only; ${Math.round((100 * Math.min(e.cdf, e.usd)) / (e.cdf + e.usd))}% of the purchased quantity is outside the average`);
+  if (mixed.length === 0) console.log("   none — the one-currency pool rule loses nothing for this data.");
+
   // 4. Independent quantity reconciliation
   const exp = new Map<string, number>(); const add = (k: string, v: number) => exp.set(k, (exp.get(k) ?? 0) + v);
   for (const r of await ro<{ d: string; p: string; s: unknown }>(`select "declarerId" d, "productId" p, sum(quantity) s from "DeclarerOpeningStock" group by 1,2`)) add(`${r.d}|${r.p}`, n(r.s));
