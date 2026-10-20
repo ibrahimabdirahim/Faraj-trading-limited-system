@@ -55,6 +55,7 @@ export default function DeclarerStockTable({
   const valued = groups.filter((g) => g.valueIn[currency].complete);
   const total = valued.reduce((a, g) => a + g.valueIn[currency].total, 0) + 0;
   const convertedPart = valued.reduce((a, g) => a + g.valueIn[currency].converted, 0) + 0;
+  const estimatedPart = valued.reduce((a, g) => a + g.valueIn[currency].estimated, 0) + 0; // at the CURRENT company rate (no recorded rate) — owner decision 2026-10-20
   const totalQuantity = groups.reduce((a, g) => a + g.totalQuantity, 0);
 
   return (
@@ -96,7 +97,7 @@ export default function DeclarerStockTable({
                         net-zero shows as a real 0, distinct from a missing valuation. */}
                     {(() => { const c = valuationCell(g.valueIn[currency], money); return (
                       <td className="num" style={{ fontWeight: 640 }} title={c.note ?? undefined} data-missing={c.missing || undefined}>
-                        {c.text}{c.missing && <span className="valuation-note">no valuation in {currency}</span>}
+                        {c.text}{!c.missing && g.valueIn[currency].estimatedRows > 0 && <span className="valuation-note">{g.valueIn[currency].convertedRows > 0 || g.valueIn[currency].nativeRows > 0 ? "part " : ""}at company rate</span>}{c.missing && <span className="valuation-note">no valuation in {currency}</span>}
                       </td>
                     ); })()}
                     <td>{hasDeficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status="Active" tone="approved" />}</td>
@@ -117,6 +118,7 @@ export default function DeclarerStockTable({
               <td className="num" style={{ fontWeight: 700 }} title={valued.length < groups.length ? `${groups.length - valued.length} declarer${groups.length - valued.length === 1 ? "" : "s"} without a valuation in ${currency} (a ${currency === "USD" ? "CDF" : "USD"} pool with no recorded purchase exchange rate) — not counted` : convertedPart !== 0 ? `includes ${money(convertedPart, currency)} converted at the recorded purchase exchange rates` : undefined}>
                 {valued.length === 0 ? "—" : money(total, currency)}
                 {valued.length > 0 && valued.length < groups.length && <span className="valuation-note">{groups.length - valued.length} not valued in {currency}</span>}
+                {valued.length > 0 && estimatedPart !== 0 && <span className="valuation-note">incl. {money(estimatedPart, currency)} at company rate</span>}
               </td>
               <td colSpan={2}></td>
             </tr></tfoot>

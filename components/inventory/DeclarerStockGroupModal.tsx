@@ -50,12 +50,17 @@ export default function DeclarerStockGroupModal({
   // other currency through the RECORDED PURCHASE RATES of its own lines (row.valueAtPurchaseRates —
   // lib/declarerStockCost.ts landedCostInOtherCurrency), "—" when any of those lines has no usable
   // recorded rate; a zero pool is 0 in any currency. Never the company's current rate.
-  const rowCell = (r: Row): { text: string; converted: boolean; missing: boolean } => {
+  const rowCell = (r: Row): { text: string; converted: boolean; missing: boolean; estimated?: boolean } => {
     const pool: CurrencyCode = r.currency === "USD" ? "USD" : "CDF";
     if (pool === currency) return { text: money(r.stockValue, currency), converted: false, missing: false };
     if (r.stockValue === 0) return { text: money(0, currency), converted: false, missing: false };
     const v = r.valueAtPurchaseRates[currency];
-    if (v == null) return { text: "—", converted: false, missing: true };
+    if (v == null) {
+      // Owner decision 2026-10-20: no recorded rate → the same amount at the CURRENT COMPANY RATE, marked as such.
+      const e = r.valueAtCompanyRate[currency];
+      if (e != null && Number.isFinite(e)) return { text: money(e, currency), converted: false, missing: false, estimated: true };
+      return { text: "—", converted: false, missing: true };
+    }
     return { text: money(v, currency), converted: true, missing: false };
   };
   const totalCell = valuationCell(group.valueIn[currency], money);
@@ -82,8 +87,8 @@ export default function DeclarerStockGroupModal({
                       {/* Declarer Unit Cost = this declarer's Average Landed Purchase Cost (lib/declarerStockCost.ts) — server value. */}
                       <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}{r.priceSet && <div className="txf-cell-note">Price set {r.priceSet.date}</div>}</td>
                       {(() => { const c = rowCell(r); return (
-                        <td className="num" style={{ fontWeight: 640 }} title={c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — it can't be expressed in ${currency}: ${rateGapExplanation(r.rateGap)}` : undefined}>
-                          {c.text}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
+                        <td className="num" style={{ fontWeight: 640 }} title={c.estimated ? `${money(r.stockValue, r.currency as CurrencyCode)} at the current company exchange rate — ${rateGapExplanation(r.rateGap)}` : c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — it can't be expressed in ${currency}: ${rateGapExplanation(r.rateGap)}` : undefined}>
+                          {c.text}{c.estimated && <span className="valuation-note">at company rate</span>}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
                         </td>
                       ); })()}
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
@@ -98,7 +103,7 @@ export default function DeclarerStockGroupModal({
               </tbody>
               <tfoot><tr className="report-totals-row">
                 <td colSpan={2}>Total ({currency}) — {group.declarerName}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
-                <td className="num" title={totalCell.note ?? undefined}>{totalCell.text}{totalCell.missing && <span className="valuation-note">no valuation in {currency}</span>}</td>
+                <td className="num" title={totalCell.note ?? undefined}>{totalCell.text}{!totalCell.missing && group.valueIn[currency].estimatedRows > 0 && <span className="valuation-note">incl. {money(group.valueIn[currency].estimated, currency)} at company rate</span>}{totalCell.missing && <span className="valuation-note">no valuation in {currency}</span>}</td>
                 <td colSpan={2}></td>
               </tr></tfoot>
             </table>

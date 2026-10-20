@@ -327,6 +327,8 @@ export type DeclarerStockRow = {
   valueAtPurchaseRates: Record<DisplayCurrency, number | null>;
   // Which kinds of record lack a recorded rate when the other-currency value is unavailable (empty otherwise) — names the cause in the UI.
   rateGap: RateGapSource[];
+  // The pool's value in each currency at the CURRENT COMPANY RATE (the pool currency exact; the other via convertOneWay; null when no company rate is set). Fallback only — see declarerValuationIn.
+  valueAtCompanyRate: Record<DisplayCurrency, number | null>;
   // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product, when one
   // exists — the pool restarted at it (see StockPriceChange's schema comment). Display only.
   priceSet: { unitCost: number; currency: string; date: string; quantity: number } | null;
@@ -418,10 +420,13 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     valueAtPurchaseRates[poolCurrency] = value.native;
     valueAtPurchaseRates[otherCurrency] = quantity === 0 ? 0 : other.unitCost == null ? null : quantity * other.unitCost + 0;
     const rateGap = quantity === 0 || other.unitCost != null ? [] : other.missingSources;
+    const valueAtCompanyRate = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>;
+    valueAtCompanyRate[poolCurrency] = value.native;
+    valueAtCompanyRate[otherCurrency] = quantity === 0 ? 0 : convertOneWay(value.native, poolCurrency, rate);
     rows.push({
       productId, productName: p?.name ?? "—", unit: p?.unit ?? "Unit",
       quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
-      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd, valueAtPurchaseRates, rateGap,
+      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd, valueAtPurchaseRates, rateGap, valueAtCompanyRate,
       supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, transportCost: landed.transportCost, landedCost: landed.landedCost, landedCurrency: landed.currency,
       priceSet: (() => { const c = latestChange.get(productId); return c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null; })(),
     });

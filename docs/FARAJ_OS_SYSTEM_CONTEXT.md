@@ -642,6 +642,15 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-20 — OWNER DECISION: Declarer Stock shows the same amount in both currencies.** Supersedes the
+  "no company rate, ever" part of the 2026-10-19 purchase-rate rule, for the Inventory Declarer Stock card
+  only. A product pool whose other-currency value has NO recorded rate (Opening Goods saved before the rate
+  column; purchases/price records with a blank rate) is now expressed at the CURRENT COMPANY RATE instead of
+  "—", marked "at company rate" (cell, View All row, totals "incl. X at company rate", tooltip with the
+  cause). Recorded purchase/Opening/price rates ALWAYS win; with no company rate set the value stays "—";
+  nothing is stored and no historical record is altered. `declarerValuationIn` adds `estimated`/
+  `estimatedRows`; rows carry `valueAtCompanyRate`. Entering the real rate (Edit Declarer / Edit Purchase)
+  replaces the estimate automatically. Tests: tests/declarerCompanyRateFallback.test.ts.
 - **2026-10-20 — Production "No valuation in USD" explained; the app now names the cause.**
   Production diagnostic (Render Shell): all migrations applied, quantities reconcile, every purchase line
   and Set New Price record has a rate, but all 22 Opening Goods lines (JEDO, JEFF, Prince) have none (the

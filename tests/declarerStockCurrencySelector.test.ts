@@ -121,11 +121,13 @@ describe("known-value cases — rows as the reader produces them", () => {
     const table = code("components/inventory/DeclarerStockTable.tsx");
     assert.match(table, /const valued = groups\.filter\(\(g\) => g\.valueIn\[currency\]\.complete\);\s*const total = valued\.reduce\(\(a, g\) => a \+ g\.valueIn\[currency\]\.total, 0\) \+ 0;/);
   });
-  test("table and dialog use the SAME group valuation and the SAME per-row purchase-rate value — one source, no second formula, no company rate", () => {
+  test("table and dialog use the SAME group valuation and the SAME per-row purchase-rate value; the ONLY fallback is the marked company-rate estimate (owner decision 2026-10-20)", () => {
     const table = code("components/inventory/DeclarerStockTable.tsx"), modal = code("components/inventory/DeclarerStockGroupModal.tsx");
     assert.match(table, /valuationCell\(g\.valueIn\[currency\], money\)/); assert.match(modal, /const totalCell = valuationCell\(group\.valueIn\[currency\], money\);/);
-    assert.match(modal, /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) return \{ text: "—", converted: false, missing: true \};\s*return \{ text: money\(v, currency\), converted: true, missing: false \};/);
-    assert.doesNotMatch(modal, /rateAvailable|stockValueCdf : r\.stockValueUsd|company rate/);
+    // the recorded purchase-rate value always wins; only when it is null does the row fall back to the current company rate, marked "estimated"
+    assert.match(modal, /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) \{[\s\S]*?const e = r\.valueAtCompanyRate\[currency\];\s*if \(e != null && Number\.isFinite\(e\)\) return \{ text: money\(e, currency\), converted: false, missing: false, estimated: true \};\s*return \{ text: "—", converted: false, missing: true \};\s*\}\s*return \{ text: money\(v, currency\), converted: true, missing: false \};/);
+    assert.match(modal, /at company rate/); assert.match(table, /at company rate/);
+    assert.doesNotMatch(modal, /rateAvailable|stockValueCdf : r\.stockValueUsd/);
     assert.doesNotMatch(modal, /reduce\(\(a, r\) => a \+ r\.stockValue/, "the dialog never re-sums rows itself");
   });
 });

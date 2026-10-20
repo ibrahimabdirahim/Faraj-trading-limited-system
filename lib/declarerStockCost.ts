@@ -184,22 +184,31 @@ export type CurrencyValuation = {
   native: number; converted: number; total: number;
   nativeRows: number; convertedRows: number; unconvertibleRows: number;
   complete: boolean;
+  // OWNER DECISION 2026-10-20 ("show the same amount in dollars"): an other-currency row with NO usable recorded rate is
+  // expressed at the CURRENT COMPANY RATE instead of "—" — counted separately here so the UI can mark it as an estimate at
+  // today's rate (never presented as a historical value). Recorded purchase/Opening/price rates always win; this is only the
+  // fallback, and still unavailable when no company rate exists at all.
+  estimated: number; estimatedRows: number;
   // Which kinds of record lack a rate in the unavailable rows (empty when complete) — presentation only.
   missingSources: RateGapSource[];
 };
-export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null>; rateGap?: RateGapSource[] };
+export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null>; valueAtCompanyRate?: Record<DisplayCurrency, number | null>; rateGap?: RateGapSource[] };
 export function declarerValuationIn(rows: ValuedRow[], currency: DisplayCurrency): CurrencyValuation {
-  let native = 0, converted = 0, nativeRows = 0, convertedRows = 0, unconvertibleRows = 0; const missingSources = new Set<RateGapSource>();
+  let native = 0, converted = 0, estimated = 0, estimatedRows = 0, nativeRows = 0, convertedRows = 0, unconvertibleRows = 0; const missingSources = new Set<RateGapSource>();
   for (const r of rows) {
     const from: DisplayCurrency = r.currency === "USD" ? "USD" : "CDF";
     if (from === currency) { native += r.stockValue; nativeRows++; continue; }
     if (r.stockValue === 0) { convertedRows++; continue; } // zero is zero in any currency — no rate needed
     const v = r.valueAtPurchaseRates[currency];
-    if (v == null || !Number.isFinite(v)) { unconvertibleRows++; for (const s of r.rateGap ?? []) missingSources.add(s); continue; }
+    if (v == null || !Number.isFinite(v)) {
+      const e = r.valueAtCompanyRate?.[currency];
+      if (e != null && Number.isFinite(e)) { estimated += e; estimatedRows++; continue; }
+      unconvertibleRows++; for (const s of r.rateGap ?? []) missingSources.add(s); continue;
+    }
     converted += v; convertedRows++;
   }
   const complete = unconvertibleRows === 0;
-  return { currency, native: native + 0, converted: converted + 0, total: complete ? native + converted + 0 : 0, nativeRows, convertedRows, unconvertibleRows, complete, missingSources: [...missingSources] };
+  return { currency, native: native + 0, converted: converted + 0, total: complete ? native + converted + estimated + 0 : 0, nativeRows, convertedRows, unconvertibleRows, complete, estimated: estimated + 0, estimatedRows, missingSources: [...missingSources] };
 }
 
 // What a table cell shows for one CurrencyValuation: the money text, or "—" when incomplete, plus
@@ -209,5 +218,8 @@ export function valuationCell(v: CurrencyValuation, money: (n: number, c: Displa
   if (!v.complete) {
     return { text: "—", note: `${v.unconvertibleRows} product${v.unconvertibleRows === 1 ? "" : "s"} priced in ${v.currency === "USD" ? "CDF" : "USD"} — no recorded purchase exchange rate to express ${v.unconvertibleRows === 1 ? "it" : "them"} in ${v.currency} — cause: ${rateGapExplanation(v.missingSources)}`, missing: true };
   }
-  return { text: money(v.total, v.currency), note: v.convertedRows > 0 && v.converted !== 0 ? `includes ${money(v.converted, v.currency)} converted at the recorded purchase exchange rates` : null, missing: false };
+  const parts: string[] = [];
+  if (v.convertedRows > 0 && v.converted !== 0) parts.push(`${money(v.converted, v.currency)} converted at the recorded purchase exchange rates`);
+  if (v.estimatedRows > 0) parts.push(`${money(v.estimated, v.currency)} at the current company exchange rate (no recorded historical rate)`);
+  return { text: money(v.total, v.currency), note: parts.length ? `includes ${parts.join(" and ")}` : null, missing: false };
 }
