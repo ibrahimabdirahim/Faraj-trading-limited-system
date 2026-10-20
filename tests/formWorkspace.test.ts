@@ -77,7 +77,7 @@ describe("the design system — CSS contract", () => {
     assert.match(css, /\.overlay\{position:fixed;inset:0;z-index:100;/, "z-index 100 keeps the workspace above the fixed topbar/bottom nav (60)");
   });
   test("the plain dialog card is untouched — small confirmations keep their centered modal", () => {
-    assert.match(css, /\.overlay\{position:fixed;inset:0;z-index:100;background:rgba\(10,15,13,\.55\);backdrop-filter:blur\(4px\);\s*display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto\}/);
+    assert.match(css, /\.overlay\{position:fixed;inset:0;z-index:100;background:rgba\(10,15,13,\.55\);backdrop-filter:blur\(4px\);\s*display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto;white-space:normal\}/); // white-space:normal (2026-10-19): a dialog opened from inside a table row must not inherit tbody td's nowrap
     assert.match(css, /\.modal\{background:var\(--surface\);border:1px solid var\(--border\);border-radius:var\(--r-lg\);\s*width:100%;max-width:660px;box-shadow:var\(--shadow-lg\);overflow:hidden\}/);
     assert.match(css, /\.modal-lg\{max-width:960px;max-height:90vh;display:flex;flex-direction:column\}/, "the older wide-card variant still exists for the informational wide modals");
   });

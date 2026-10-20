@@ -103,6 +103,7 @@ export default function DeleteOrInactivateModal({
                 {preview.dependents.map((d) => (
                   <div key={d.label} style={{ display: "contents" }}>
                     <div>{d.label}</div><div style={{ textAlign: "right", fontWeight: 600 }}>{d.count}</div>
+                    {d.hint && <div style={{ gridColumn: "1 / -1", fontSize: 11.5, color: "var(--muted)", margin: "-2px 0 4px" }}>{d.hint}</div>}
                   </div>
                 ))}
               </div>
@@ -116,7 +117,7 @@ export default function DeleteOrInactivateModal({
                   <div style={{ fontSize: 12, color: "var(--muted)" }}>
                     {canDeleteHard
                       ? "Removes this record entirely. This cannot be undone."
-                      : `Not available — this record has ${preview.dependents.map((d) => d.label.toLowerCase()).join(", ")} that must be preserved for accounting.`}
+                      : `Not available while this record has ${preview.dependents.map((d) => d.label.toLowerCase()).join(", ")}${preview.dependents.some((d) => d.hint) ? " — see the notes above for what would make it possible." : " that must be preserved for accounting."}`}
                   </div>
                 </span>
               </label>

@@ -642,6 +642,27 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-19 — Supplier Purchase deletion audit.** "Delete purchase" on a live purchase VOIDS it
+  (row kept, marked Voided, audited) after the stock guards; on a voided purchase it hard-deletes.
+  Added: stock refusals return a `hint` beside the pinned refusal text (approved Declarer Dispatches
+  to unapprove first, or the Central Stock records to reverse); a voided purchase still referenced
+  by Declarer Payments or Transport is not hard-deletable (SetNull would lose the link);
+  `unapproveDeclarerDispatch` now runs the Central Stock protection under the stock locks; the
+  Delete Purchase dialog states void vs permanent removal. Tests: tests/purchaseDeletion.test.ts.
+- **2026-10-19 — Declarer deletion ("dec t") investigation.** The delete workflow is sound for an
+  eligible declarer (no history): preview → password → hard delete → audit → row gone (browser-
+  verified). A declarer with ANY history is by design never hard-deletable; the dialog offers
+  Mark Inactive and the row stays listed as Inactive (history must stay reachable; it leaves the
+  active pickers). Fixes: `getDeclarerDependents` now also counts `priceChanges` (Cascade — a
+  hard delete would have silently destroyed Set-New-Price history) and `goodsReceipts` (SetNull —
+  attribution loss; Supplier already counted its own); every dependency carries a `hint`
+  (`EntityDeletionPreview.dependents[].hint`, optional, rendered by DeleteOrInactivateModal):
+  transaction history → Mark Inactive; Opening Balance / Opening Goods → clear them in Edit
+  Declarer, then permanent deletion becomes available. Clearing every opening-balance field in
+  Edit Declarer used to be silently ignored — `updateDeclarer` now removes the row
+  (`clearDeclarerOpeningBalance`, audited with the previous values); an edit that still carries
+  the effective date (the form pre-fills it) never touches it. Guarded by
+  tests/declarerDeletion.test.ts (real DB, all nine required scenarios).
 - **2026-10-19 — Two UI text corrections (presentation only).** (1) Branches → Goods Dispatched
   form: the `Auto-filled from Central Stock price` cell note is gone; the auto-fill (authoritative
   Central Stock price, same currency, `autoFilled` flag cleared on manual edit) and the Branch

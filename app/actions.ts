@@ -25,6 +25,7 @@ import {
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
 import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues } from "@/lib/branchPriceLock";
 import { checkDeclarerStockReduction } from "@/lib/distribution";
+import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
 import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
@@ -895,7 +896,11 @@ export async function getBranchDeletionPreview(branchId: string): Promise<{ ok: 
 // safe-to-cascade dependency could report true without any UI change.
 export type EntityDeletionPreview = {
   name: string; hasDependents: boolean; canHardDelete: boolean;
-  dependents: { label: string; count: number }[];
+  // `hint` (optional, 2026-10-19): what the user can do about THIS dependency — e.g. an Opening
+  // Goods Balance can be cleared from Edit Declarer, after which permanent deletion becomes
+  // available; transaction history cannot, so Mark Inactive is the path. Rendered under the count
+  // by DeleteOrInactivateModal; entities that don't supply one show the count alone.
+  dependents: { label: string; count: number; hint?: string }[];
 };
 
 const DELETE_BRANCH_CONFIRM_PHRASE = "DELETE BRANCH";
@@ -2322,6 +2327,17 @@ export async function getTransportPayable() {
   return getTransportPayableRows();
 }
 
+async function purchaseReferenceBlockers(id: string): Promise<string | null> {
+  const p = await prisma.supplierPurchase.findUnique({ where: { id }, select: { _count: { select: { declarerPayments: true, transports: true } } } });
+  if (!p) return null;
+  const parts = [
+    p._count.declarerPayments > 0 ? `${p._count.declarerPayments} declarer payment${p._count.declarerPayments === 1 ? "" : "s"}` : null,
+    p._count.transports > 0 ? `${p._count.transports} transport record${p._count.transports === 1 ? "" : "s"}` : null,
+  ].filter((x): x is string => !!x);
+  if (parts.length === 0) return null;
+  return `This voided purchase is still referenced by ${parts.join(" and ")} — it stays as voided history so those records keep their link. Delete or re-link those records first if it must be removed.`;
+}
+
 export async function deleteSupplierPurchase(id: string, password: string) {
   const user = await requirePermission("suppliers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
@@ -2331,11 +2347,41 @@ export async function deleteSupplierPurchase(id: string, password: string) {
   // delete is only ever safe on one that's already been voided (its financial effect already
   // reversed, its history already preserved via the void record). See voidSupplierPurchase.
   if (!p.voidedAt) return { ok: false, error: "This purchase has already affected the supplier's balance — void it first to preserve accounting history, then it can be deleted." };
-  const gone = await prisma.supplierPurchase.deleteMany({ where: { id, voidedAt: { not: null } } });
-  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  // 2026-10-19: a voided purchase can still be the "Related Purchase" of Declarer Payments and the
+  // source of Transport records (both SetNull on delete — the rows would survive but lose their
+  // link, i.e. payment allocation / transport attribution history would be corrupted). Such a
+  // purchase stays as voided history; the delete is refused with the reason. The `none` conditions
+  // make the check atomic with the delete, so a payment/transport saved concurrently can't slip in.
+  const referenced = await purchaseReferenceBlockers(id);
+  if (referenced) return { ok: false, error: referenced };
+  const gone = await prisma.supplierPurchase.deleteMany({ where: { id, voidedAt: { not: null }, declarerPayments: { none: {} }, transports: { none: {} } } });
+  if (gone.count === 0) return { ok: false, error: (await purchaseReferenceBlockers(id)) ?? STALE_VERSION_ERROR };
   await audit(user.id, "delete", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"} (previously voided: ${p.voidReason})`);
   revalidateSuppliers();
   return { ok: true };
+}
+
+// 2026-10-19 "make Supplier Purchases deletable": when voiding is refused by a stock guard, name the
+// supported reversal path. Declarer regime: the APPROVED Declarer Dispatches of that declarer that
+// carry this purchase's products (authoritative DD numbers, dates, quantities — the records the user
+// must unapprove/delete first). Central regime: the records that consume Central Stock. Returns
+// undefined for any other refusal (wrong password, voided already, …) so unrelated errors never get
+// stock guidance.
+async function purchaseVoidHint(p: { declarerId: string | null; goodsReceiptId: string | null; lines: { productId: string | null }[] }, error: string): Promise<string | undefined> {
+  if (p.declarerId && error.includes("would go negative in Declarer Stock")) {
+    const productIds = p.lines.map((l) => l.productId).filter((x): x is string => !!x);
+    const [dispatches, tz] = await Promise.all([
+      prisma.declarerDispatch.findMany({
+        where: { declarerId: p.declarerId, status: "approved", lines: { some: { productId: { in: productIds } } } },
+        orderBy: [{ date: "asc" }, { seq: "asc" }],
+        select: { seq: true, date: true, lines: { where: { productId: { in: productIds } }, select: { quantity: true, product: { select: { name: true, unit: true } } } } },
+      }),
+      getConfiguredTimezone(),
+    ]);
+    return declarerDispatchReversalHint(dispatches.map((d) => ({ number: `DD-${1000 + d.seq}`, date: formatLocalDate(d.date, tz), lines: d.lines.map((l) => ({ productName: l.product.name, quantity: l.quantity, unit: l.product.unit })) })));
+  }
+  if (!p.declarerId && !p.goodsReceiptId && error.includes("in Central Stock")) return CENTRAL_STOCK_REVERSAL_HINT;
+  return undefined;
 }
 
 // The safe alternative to deleting a purchase that's already affected the supplier's balance —
@@ -2373,7 +2419,12 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
       if (locks.length > 0) await withAdvisoryLocks(locks, runVoid);
       else await prisma.$transaction(runVoid);
     } catch (err) {
-      if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
+      if (err instanceof RejectedError || err instanceof LineTransportError) {
+        // The refusal text is the standardized guard message, untouched; `hint` carries what the user
+        // can do about it (which Declarer Dispatch moved the goods, or which Central Stock records to
+        // reverse) — see purchaseVoidHint. Nothing was written (the transaction rolled back).
+        return { ok: false, error: err.message, hint: await purchaseVoidHint(existing, err.message) };
+      }
       throw err;
     }
     await audit(user.id, "void", "SupplierPurchase", `${existing.supplier.name} · ${existing.invoiceNumber || "no invoice #"} · ${money(existing.totalAmount, existing.currency as "CDF" | "USD")} · reason: ${reason.trim()}`);
@@ -2460,6 +2511,19 @@ async function saveDeclarerOpeningBalance(userId: string, declarerId: string, de
     existing ? declarerOpeningBalanceSnapshot(existing) : null,
     declarerOpeningBalanceSnapshot({ declarerId, amountCdf, amountUsd, effectiveDate, notes }),
   );
+}
+
+// 2026-10-19 ("dec t" deletion investigation): clearing every opening-balance field in Edit
+// Declarer (both amounts AND the effective date) used to be silently ignored — the row stayed,
+// so the Delete dialog kept counting an "Opening Balance" the user could not get rid of. An
+// explicit clear now removes the row, audited with the previous values. Nothing happens when the
+// form still carries the date (the edit form pre-fills it from the real row), so an unrelated
+// edit can never drop an opening balance by accident.
+async function clearDeclarerOpeningBalance(userId: string, declarerId: string, declarerName: string) {
+  const existing = await prisma.declarerOpeningBalance.findUnique({ where: { declarerId } });
+  if (!existing) return;
+  await prisma.declarerOpeningBalance.delete({ where: { declarerId } });
+  await auditChange(userId, "delete", "DeclarerOpeningBalance", `${declarerName}: opening balance cleared`, declarerOpeningBalanceSnapshot(existing), null);
 }
 
 // Pure validation for Opening Goods lines — mirrors parseDeclarerOpeningBalanceInput's own "never
@@ -2593,6 +2657,7 @@ export async function updateDeclarer(input: DeclarerUpdateInput) {
     data: { name: input.name.trim(), company: input.company.trim(), contactPerson: input.contactPerson.trim(), phone: input.phone.trim(), status: input.status || "Active", notes: input.notes || "" },
   });
   if (parsedOpening.data) await saveDeclarerOpeningBalance(user.id, d.id, d.name, parsedOpening.data);
+  else await clearDeclarerOpeningBalance(user.id, d.id, d.name);
   await audit(user.id, "update", "Declarer", d.name);
   revalidateDeclarers();
   revalidatePath("/products");
@@ -2604,18 +2669,29 @@ export async function updateDeclarer(input: DeclarerUpdateInput) {
 // this omitted openingBalance (DeclarerOpeningBalance is Cascade on Declarer, same as Supplier's
 // own opening balance) — a declarer with ONLY an opening balance and no purchases/payments/
 // dispatches passed as "no history" and its opening balance was silently destroyed on delete.
+// 2026-10-19 ("dec t" deletion investigation): two relations were missing — StockPriceChange
+// (Cascade: a Declarer Stock "Set New Price" record, silently destroyed by a hard delete) and
+// GoodsReceipt (SetNull: receiving history would lose its declarer attribution; Supplier counts
+// its own goodsReceipts for the same reason). Each dependency now carries a `hint` saying what
+// the user can do about it: setup data (Opening Balance, Opening Goods) can be cleared from Edit
+// Declarer, after which permanent deletion is allowed; transaction history cannot, so Mark
+// Inactive is the only path. The dialog previously said only "must be preserved for accounting",
+// which gave no way forward and read as "deletion doesn't work".
+const DECLARER_HISTORY_HINT = "Transaction history is kept — mark the declarer Inactive instead.";
 async function getDeclarerDependents(id: string) {
   const d = await prisma.declarer.findUnique({
     where: { id },
-    include: { _count: { select: { purchases: true, payments: true, dispatches: true, openingStock: true } }, openingBalance: { select: { id: true } } },
+    include: { _count: { select: { purchases: true, payments: true, dispatches: true, openingStock: true, goodsReceipts: true, priceChanges: true } }, openingBalance: { select: { id: true } } },
   });
   if (!d) return null;
   const dependents = [
-    { label: "Purchases", count: d._count.purchases },
-    { label: "Payments", count: d._count.payments },
-    { label: "Dispatches", count: d._count.dispatches },
-    { label: "Opening Balance", count: d.openingBalance ? 1 : 0 },
-    { label: "Opening Goods Balance", count: d._count.openingStock },
+    { label: "Purchases", count: d._count.purchases, hint: DECLARER_HISTORY_HINT },
+    { label: "Payments", count: d._count.payments, hint: DECLARER_HISTORY_HINT },
+    { label: "Dispatches", count: d._count.dispatches, hint: DECLARER_HISTORY_HINT },
+    { label: "Goods Received", count: d._count.goodsReceipts, hint: DECLARER_HISTORY_HINT },
+    { label: "Price Changes", count: d._count.priceChanges, hint: DECLARER_HISTORY_HINT },
+    { label: "Opening Balance", count: d.openingBalance ? 1 : 0, hint: "Clear the opening balance amounts and effective date in Edit Declarer, then permanent deletion becomes available." },
+    { label: "Opening Goods Balance", count: d._count.openingStock, hint: "Remove the Opening Goods lines in Edit Declarer (allowed while none of that stock has been dispatched), then permanent deletion becomes available." },
   ].filter((dep) => dep.count > 0);
   return { name: d.name, dependents };
 }
@@ -3231,7 +3307,39 @@ export async function unapproveDeclarerDispatch(id: string) {
   const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (existing.status === "pending") return { ok: false, error: "This dispatch is already pending." };
-  await prisma.declarerDispatch.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
+  // 2026-10-19: unapproving takes this dispatch's goods back OUT of Central Stock (only approved
+  // dispatches count there — getWarehouseStockMaps). It is the supported first step for reversing a
+  // purchase whose goods were already dispatched, so it must itself respect the Central Stock
+  // protection: refused, with the exact figures, when goods from it have since been dispatched to
+  // branches, sold, settled or adjusted away. Same lock order as every stock write (declarer, then
+  // Central Branch last) so it can't race a concurrent Goods Dispatch past the check.
+  const central = await getCentralBranch();
+  const lines = await prisma.declarerDispatchLine.findMany({ where: { dispatchId: id }, select: { productId: true, quantity: true } });
+  try {
+    const run = async (tx: Prisma.TransactionClient) => {
+      if (central && lines.length > 0) {
+        const byProduct = new Map<string, number>();
+        for (const l of lines) byProduct.set(l.productId, (byProduct.get(l.productId) ?? 0) + l.quantity);
+        const [maps, products] = await Promise.all([
+          getWarehouseStockMaps([central.id], tx),
+          tx.product.findMany({ where: { id: { in: [...byProduct.keys()] } }, select: { id: true, name: true, unit: true, openingQuantity: true } }),
+        ]);
+        const map = maps.get(central.id) ?? new Map<string, number>();
+        for (const [productId, removing] of byProduct) {
+          const product = products.find((x) => x.id === productId) ?? { id: productId, name: "a product", unit: "", openingQuantity: 0 };
+          const onHand = centralStockQuantity(map, product); const after = onHand - removing;
+          if (after < -1e-9) throw new RejectedError(`Cannot unapprove this dispatch — ${product.name} would have ${qtyText(after)}${product.unit ? ` ${product.unit}` : ""} in Central Stock (available: ${qtyText(onHand)}, this change would remove ${qtyText(removing)}). Goods from it have already been dispatched, sold, settled or adjusted out of Central Stock.`);
+        }
+      }
+      await tx.declarerDispatch.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
+    };
+    const locks: [number, string][] = [[LOCK.DECLARER_STOCK, existing.declarerId]];
+    if (central) locks.push([LOCK.WAREHOUSE_STOCK, central.id]);
+    await withAdvisoryLocks(locks, run);
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await audit(user.id, "unapprove", "DeclarerDispatch", `${existing.declarer.name} unapproved`);
   revalidateDeclarers();
   return { ok: true };

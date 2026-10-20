@@ -82,14 +82,15 @@ describe("Declarer Stock protection on every reducing path (real database)", () 
     assert.deepEqual(await stock(), { [fx!.testP]: 50, [fx!.beansP]: 5 });
     const before = await snapshot();
     const r = await A().voidSupplierPurchase(fx!.purchaseA, "test", PW);
-    assert.deepEqual(r, { ok: false, error: msg(`${tag} Test p`, 50, 100) });
+    assert.equal(r.ok, false); assert.equal(r.error, msg(`${tag} Test p`, 50, 100), "the refusal wording is untouched");
+    assert.match((r as { hint?: string }).hint ?? "", /^This stock was moved to Central Stock by Declarer Dispatch DD-\d+ \(.*Test p 90 Piece.*\)\. To reverse this purchase, first unapprove that dispatch/);
     assert.equal(await snapshot(), before, "purchase not voided, stock and dispatch untouched");
   });
   test("several affected products: voiding purchase B lists BOTH products (Test p 50 vs 40 is fine → not listed; Beans 5 vs 20 is listed) — then a purchase that only touches Beans too", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     asAdmin();
     const r = await A().voidSupplierPurchase(fx!.purchaseB, "test", PW);
-    assert.deepEqual(r, { ok: false, error: msg(`${tag} Beans`, 5, 20) }, "only the product that would go negative is named");
+    assert.equal(r.ok, false); assert.equal(r.error, msg(`${tag} Beans`, 5, 20), "only the product that would go negative is named");
     // Make Test p negative too: edit purchase A down to 5 while B is voided → combined refusal naming both.
     const edit = await A().updateSupplierPurchase({ id: fx!.purchaseA, version: 1, supplierId: fx!.supplierId, declarerId: fx!.declarerId, date: "2026-09-01", invoiceNumber: "", totalAmount: 1, currency: "CDF", exchangeRate: 2_800, notes: tag, dueDate: "", attachment: "", goodsReceiptId: "", lines: [{ productId: fx!.testP, productName: `${tag} Test p`, quantity: 5, unitCost: 1_000, declarationFee: 0 }] } as never);
     assert.deepEqual(edit, { ok: false, error: msg(`${tag} Test p`, 50, 95) }, "edit path: same wording, removal = 100 − 5");

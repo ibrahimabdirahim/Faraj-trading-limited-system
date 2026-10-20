@@ -450,7 +450,7 @@ tbody tr:hover td{background:var(--surface-2)}
 
 /* ============ MODAL / WIZARD ============ */
 .overlay{position:fixed;inset:0;z-index:100;background:rgba(10,15,13,.55);backdrop-filter:blur(4px);
-  display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto}
+  display:flex;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto;white-space:normal}
 .modal{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);
   width:100%;max-width:660px;box-shadow:var(--shadow-lg);overflow:hidden}
 .modal-head{display:flex;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid var(--border)}

@@ -21,3 +21,21 @@ export function declarerStockNegativeMessages(list: DeclarerStockShortfall[]): s
   if (list.length === 0) return null;
   return list.map(declarerStockNegativeMessage).join("\n");
 }
+
+// ---- "What can I do about it?" (2026-10-19 "make Supplier Purchases deletable") ----
+// The negative-stock refusal above says WHY a purchase can't be reversed; these say WHAT the
+// supported reversal workflow is. Shown by the Delete Purchase dialog underneath the refusal,
+// never merged into it (the refusal wording is pinned). Pure text builders — the server passes
+// the dispatches it found (authoritative numbers/dates/quantities), nothing is guessed here.
+export type DispatchRef = { number: string; date: string; lines: { productName: string; quantity: number; unit?: string | null }[] };
+
+export function declarerDispatchReversalHint(dispatches: DispatchRef[]): string {
+  if (dispatches.length === 0) {
+    return "The stock this purchase added has since left Declarer Stock. Reverse the Declarer Dispatch(es) that moved it to Central Stock first (Inventory → Declarer Dispatch: unapprove, then delete), then delete this purchase. Nothing has been changed.";
+  }
+  const list = dispatches.map((d) => `${d.number} (${d.date}: ${d.lines.map((l) => `${l.productName} ${qtyText(l.quantity)}${l.unit ? ` ${l.unit}` : ""}`).join(", ")})`).join("; ");
+  const one = dispatches.length === 1;
+  return `This stock was moved to Central Stock by Declarer Dispatch ${list}. To reverse this purchase, first unapprove ${one ? "that dispatch" : "those dispatches"} on Inventory → Declarer Dispatch (allowed only while Central Stock still holds those goods), delete ${one ? "it" : "them"} if ${one ? "it is" : "they are"} no longer wanted, then delete this purchase. Nothing has been changed.`;
+}
+
+export const CENTRAL_STOCK_REVERSAL_HINT = "Central Stock no longer holds enough of this product because of later Goods Dispatches, Customer Sales, Goods Settlements or Stock Adjustments. Reverse or correct those records first, then delete this purchase. Nothing has been changed.";

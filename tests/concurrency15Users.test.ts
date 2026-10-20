@@ -219,7 +219,7 @@ describe("H. approve vs edit / approve vs delete — the precondition travels in
     for (const [name, guard] of [
       ["deleteBranchPayment", "deleteMany({ where: { id, locked: false } })"], ["deleteSupplierPayment", "deleteMany({ where: { id, locked: false } })"], ["deleteCustomerPayment", "deleteMany({ where: { id, locked: false } })"], ["deleteDeclarerPayment", "deleteMany({ where: { id, locked: false } })"],
       ["deleteSupplierGoodsSettlement", "deleteMany({ where: { id, status: existing.status } })"], ["deleteBranchToBranchPayment", 'deleteMany({ where: { id, status: { not: "approved" } } })'],
-      ["deleteSupplierPurchase", "deleteMany({ where: { id, voidedAt: { not: null } } })"], ["deleteCustomerSale", "deleteMany({ where: { id, voidedAt: { not: null } } })"],
+      ["deleteSupplierPurchase", "deleteMany({ where: { id, voidedAt: { not: null }, declarerPayments: { none: {} }, transports: { none: {} } } })"], ["deleteCustomerSale", "deleteMany({ where: { id, voidedAt: { not: null } } })"],
       ["deleteCompanyExpense", "deleteMany({ where: { id, status: existing.status } })"], ["deleteCurrencyConversion", "updateMany({\n    where: { id, locked: false, deletedAt: null },"],
       ["softDeleteReport", "updateMany({ where: { id, locked: false, deletedAt: null }"],
       ["deleteBranchGoodsDispatch", "deleteMany({ where: { id, status: existing.status } })"], ["deleteBranchGoodsSettlement", "deleteMany({ where: { id, status: existing.status } })"],

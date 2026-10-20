@@ -119,7 +119,9 @@ function RowActions({ row, suppliers, declarers, goodsReceipts, canEdit, canDele
       {confirmDelete && (
         <ConfirmDeleteModal
           title="Delete Purchase?"
-          description="Are you sure you want to delete this purchase? This action cannot be undone."
+          description={row.voided
+            ? "Permanently removes this voided purchase and its lines. This cannot be undone."
+            : "This purchase will be voided: its stock and balance effects are reversed and the record stays visible as Voided for audit. Delete it again to remove it permanently."}
           confirmLabel="Delete Purchase"
           onClose={() => setConfirmDelete(false)}
           onConfirm={(password) => unifiedDeletePurchase(row, password)}
