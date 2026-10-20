@@ -65,7 +65,24 @@ export type DeclarerUnitCostSource = "average-landed-purchase-cost" | "no-purcha
 // Price recorded) — used ONLY to express this line's landed cost in the other currency
 // (landedCostInOtherCurrency below). Optional: an Opening Goods line has none; a purchase entered
 // without a rate has none. Never today's company rate.
-export type LandedCostLine = { quantity: number; unitCost: number; declarationFee: number; transportCost?: number; currency: string; exchangeRate?: number | null };
+// `source` (2026-10-20): which kind of record the line came from — used ONLY to NAME the cause when a pool
+// cannot be expressed in the other currency; it never affects any figure.
+export type RateGapSource = "purchase" | "opening" | "priceChange";
+export type LandedCostLine = { quantity: number; unitCost: number; declarationFee: number; transportCost?: number; currency: string; exchangeRate?: number | null; source?: RateGapSource };
+
+// Words for the unavailable-valuation cause + the supported correction (never "use today's rate").
+const GAP_WORDS: Record<RateGapSource, { label: string; cause: string; fix: string }> = {
+  opening: { label: "no Opening Goods rate", cause: "its Opening Goods have no recorded exchange rate", fix: "enter the real rate on the Opening Goods in Edit Declarer" },
+  purchase: { label: "no purchase rate", cause: "a purchase has no recorded exchange rate", fix: "enter that purchase's real rate in Edit Purchase" },
+  priceChange: { label: "no price rate", cause: "a Set New Price record has no recorded exchange rate", fix: "this record needs an authorized correction" },
+};
+export function rateGapLabel(sources: RateGapSource[] | undefined): string {
+  const u = [...new Set(sources ?? [])]; return u.length === 1 ? GAP_WORDS[u[0]].label : "no recorded rate";
+}
+export function rateGapExplanation(sources: RateGapSource[] | undefined): string {
+  const u = [...new Set(sources ?? [])]; if (u.length === 0) return "a line in this pool has no recorded exchange rate";
+  return u.map((s) => `${GAP_WORDS[s].cause} — ${GAP_WORDS[s].fix}`).join("; ");
+}
 export type AverageLandedPurchaseCost = {
   supplierPrice: number; declarationFee: number; transportCost: number; landedCost: number; currency: string;
   // Σqty of the pool that supplied the figures (0 when there is no purchase history).
@@ -132,23 +149,23 @@ export function declarerStockValue(quantity: number, cost: Pick<DeclarerUnitCost
 export function usableRate(rate: number | null | undefined): number | null {
   return rate != null && Number.isFinite(rate) && rate > 0 ? rate : null;
 }
-export type LandedCostInOtherCurrency = { unitCost: number | null; currency: DisplayCurrency; linesWithoutRate: number; poolLines: number };
+export type LandedCostInOtherCurrency = { unitCost: number | null; currency: DisplayCurrency; linesWithoutRate: number; poolLines: number; missingSources: RateGapSource[] };
 export function landedCostInOtherCurrency(lines: LandedCostLine[], pool: { currency: string; poolQuantity: number }, target: DisplayCurrency): LandedCostInOtherCurrency {
   const poolCurrency: DisplayCurrency = pool.currency === "USD" ? "USD" : "CDF";
-  if (!(pool.poolQuantity > 0)) return { unitCost: null, currency: target, linesWithoutRate: 0, poolLines: 0 };
-  let qty = 0, value = 0, linesWithoutRate = 0, poolLines = 0;
+  if (!(pool.poolQuantity > 0)) return { unitCost: null, currency: target, linesWithoutRate: 0, poolLines: 0, missingSources: [] };
+  let qty = 0, value = 0, linesWithoutRate = 0, poolLines = 0; const missing = new Set<RateGapSource>();
   for (const l of lines) {
     if (!(l.quantity > 0) || l.currency !== pool.currency) continue;
     poolLines++;
     const r = usableRate(l.exchangeRate);
-    if (r == null) { linesWithoutRate++; continue; }
+    if (r == null) { linesWithoutRate++; if (l.source) missing.add(l.source); continue; }
     const lineValue = l.quantity * (l.unitCost + l.declarationFee) + (l.transportCost ?? 0); // in the pool currency
     const converted = lineValue === 0 ? 0 : convertOneWay(lineValue, poolCurrency, r);
-    if (converted == null) { linesWithoutRate++; continue; }
+    if (converted == null) { linesWithoutRate++; if (l.source) missing.add(l.source); continue; }
     qty += l.quantity; value += converted;
   }
-  if (linesWithoutRate > 0 || !(qty > 0)) return { unitCost: null, currency: target, linesWithoutRate, poolLines };
-  return { unitCost: value / qty, currency: target, linesWithoutRate: 0, poolLines };
+  if (linesWithoutRate > 0 || !(qty > 0)) return { unitCost: null, currency: target, linesWithoutRate, poolLines, missingSources: [...missing] };
+  return { unitCost: value / qty, currency: target, linesWithoutRate: 0, poolLines, missingSources: [] };
 }
 
 // ---- Declarer Stock in ONE display currency (2026-10-19 "Declarer Stock currency selector") ----
@@ -167,20 +184,22 @@ export type CurrencyValuation = {
   native: number; converted: number; total: number;
   nativeRows: number; convertedRows: number; unconvertibleRows: number;
   complete: boolean;
+  // Which kinds of record lack a rate in the unavailable rows (empty when complete) — presentation only.
+  missingSources: RateGapSource[];
 };
-export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null> };
+export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null>; rateGap?: RateGapSource[] };
 export function declarerValuationIn(rows: ValuedRow[], currency: DisplayCurrency): CurrencyValuation {
-  let native = 0, converted = 0, nativeRows = 0, convertedRows = 0, unconvertibleRows = 0;
+  let native = 0, converted = 0, nativeRows = 0, convertedRows = 0, unconvertibleRows = 0; const missingSources = new Set<RateGapSource>();
   for (const r of rows) {
     const from: DisplayCurrency = r.currency === "USD" ? "USD" : "CDF";
     if (from === currency) { native += r.stockValue; nativeRows++; continue; }
     if (r.stockValue === 0) { convertedRows++; continue; } // zero is zero in any currency — no rate needed
     const v = r.valueAtPurchaseRates[currency];
-    if (v == null || !Number.isFinite(v)) { unconvertibleRows++; continue; }
+    if (v == null || !Number.isFinite(v)) { unconvertibleRows++; for (const s of r.rateGap ?? []) missingSources.add(s); continue; }
     converted += v; convertedRows++;
   }
   const complete = unconvertibleRows === 0;
-  return { currency, native: native + 0, converted: converted + 0, total: complete ? native + converted + 0 : 0, nativeRows, convertedRows, unconvertibleRows, complete };
+  return { currency, native: native + 0, converted: converted + 0, total: complete ? native + converted + 0 : 0, nativeRows, convertedRows, unconvertibleRows, complete, missingSources: [...missingSources] };
 }
 
 // What a table cell shows for one CurrencyValuation: the money text, or "—" when incomplete, plus
@@ -188,7 +207,7 @@ export function declarerValuationIn(rows: ValuedRow[], currency: DisplayCurrency
 // currency formatter (lib/format.ts) — whole francs, dollars with cents.
 export function valuationCell(v: CurrencyValuation, money: (n: number, c: DisplayCurrency) => string): { text: string; note: string | null; missing: boolean } {
   if (!v.complete) {
-    return { text: "—", note: `${v.unconvertibleRows} product${v.unconvertibleRows === 1 ? "" : "s"} priced in ${v.currency === "USD" ? "CDF" : "USD"} — no recorded purchase exchange rate to express ${v.unconvertibleRows === 1 ? "it" : "them"} in ${v.currency}`, missing: true };
+    return { text: "—", note: `${v.unconvertibleRows} product${v.unconvertibleRows === 1 ? "" : "s"} priced in ${v.currency === "USD" ? "CDF" : "USD"} — no recorded purchase exchange rate to express ${v.unconvertibleRows === 1 ? "it" : "them"} in ${v.currency} — cause: ${rateGapExplanation(v.missingSources)}`, missing: true };
   }
   return { text: money(v.total, v.currency), note: v.convertedRows > 0 && v.converted !== 0 ? `includes ${money(v.converted, v.currency)} converted at the recorded purchase exchange rates` : null, missing: false };
 }

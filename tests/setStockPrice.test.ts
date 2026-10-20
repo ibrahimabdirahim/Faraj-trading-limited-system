@@ -254,7 +254,7 @@ describe("wiring (source)", () => {
     assert.match(eng, /if \(e\.reprice\) \{[\s\S]*s\.unitCost = e\.reprice;[\s\S]*continue;\s*\}\s*if \(!e\.quantity\) continue;/);
     assert.equal((eng.match(/e\.reprice/g) ?? []).length >= 2, true);
     assert.match(decl, /prisma\.stockPriceChange\.findMany\(\{ where: \{ declarerId \}, orderBy: \[\{ date: "desc" \}, \{ createdAt: "desc" \}\]/);
-    assert.match(decl, /for \(const c of latestChange\.values\(\)\) push\(c\.productId, \{ quantity: c\.quantity, unitCost: c\.unitCost, declarationFee: 0, transportCost: 0, currency: c\.currency, exchangeRate: c\.exchangeRate \}\);/);
+    assert.match(decl, /for \(const c of latestChange\.values\(\)\) push\(c\.productId, \{ quantity: c\.quantity, unitCost: c\.unitCost, declarationFee: 0, transportCost: 0, currency: c\.currency, exchangeRate: c\.exchangeRate, source: "priceChange" \}\);/);
     assert.match(decl, /if \(!afterChange\(l\.productId, l\.purchase\.date, l\.purchase\.createdAt\)\) continue;/);
     assert.doesNotMatch(code("lib/declarerStockCost.ts") + code("lib/centralStockPrice.ts"), /stockPriceChange|reprice/, "the two pure formulas are untouched");
     const others = ["lib/metrics.ts", "lib/customers.ts", "lib/expenses.ts", "lib/reports.ts", "lib/branchStockValuation.ts"].map(code).join("\n");

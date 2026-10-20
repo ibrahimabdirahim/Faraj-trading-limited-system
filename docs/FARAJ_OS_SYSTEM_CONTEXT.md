@@ -642,6 +642,15 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-20 — Production "No valuation in USD" explained; the app now names the cause.**
+  Production diagnostic (Render Shell): all migrations applied, quantities reconcile, every purchase line
+  and Set New Price record has a rate, but all 22 Opening Goods lines (JEDO, JEFF, Prince) have none (the
+  column dates from 2026-10-19), so only dec t is valued in USD. Not a code defect and no rate is invented.
+  Presentation only: pool lines carry `source` ("purchase" | "opening" | "priceChange");
+  `landedCostInOtherCurrency` reports `missingSources`; rows carry `rateGap`; the CDF-pool USD cell tooltip
+  and the View All row say which kind of record lacks the rate and the supported correction (Opening Goods →
+  Edit Declarer; purchase → Edit Purchase; Set New Price → authorized correction). No figure, rate rule,
+  row or quantity changed. Tests: tests/declarerRateGapCause.test.ts.
 - **2026-10-20 — Real-data integrity audit (local `faraj_test` only; production not accessible).**
   No mock/demo/fake data and no error-swallowing fallbacks in runtime code; the seed script only
   upserts structural setup and is not run by Render's start command; no data cache layer

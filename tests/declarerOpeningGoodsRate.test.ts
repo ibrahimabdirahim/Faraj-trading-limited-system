@@ -107,7 +107,7 @@ describe("Opening Goods exchange rate — persistence, validation, valuation", (
     assert.match(form, /setStockRate\(rows\[0\]\.exchangeRate != null \? String\(rows\[0\]\.exchangeRate\) : ""\);/, "prefilled only from the saved record");
     assert.doesNotMatch(form, /getCurrentExchangeRateForForm/, "never prefilled from today's company rate");
     const decl = read("lib/declarers.ts");
-    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate \}\);/);
+    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate, source: "opening" \}\);/); // 2026-10-20: + source tag (names the cause of an unavailable value; never changes a figure)
     const actions = read("app/actions.ts");
     assert.match(actions, /if \(!Number\.isFinite\(r\) \|\| r <= 0\) return \{ ok: false, error: "Opening Goods exchange rate must be a positive number \(FC per \$\), or left empty\." \};/);
     assert.match(actions, /goodsValue: l\.goodsValue, exchangeRate: l\.exchangeRate, date, createdById: userId \}/); assert.match(actions, /goodsValue: l\.goodsValue, exchangeRate: l\.exchangeRate, date, updatedById: userId \}/);

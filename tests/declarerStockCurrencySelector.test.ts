@@ -88,9 +88,9 @@ describe("financial accuracy — declarerValuationIn over rows valued at purchas
     for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts", "lib/branchStockValuation.ts", "lib/distribution.ts", "lib/metrics.ts"]) assert.doesNotMatch(code(f), /declarerValuationIn|valuationCell|landedCostInOtherCurrency|currencyOptions/, f);
     const decl = code("lib/declarers.ts");
     assert.match(decl, /valueIn: \{ CDF: declarerValuationIn\(rows, "CDF"\), USD: declarerValuationIn\(rows, "USD"\) \},/);
-    assert.match(decl, /currency: l\.purchase\.currency, exchangeRate: l\.purchase\.exchangeRate \}\);/, "a purchase line carries its purchase's own stored rate");
-    assert.match(decl, /currency: c\.currency, exchangeRate: c\.exchangeRate \}\);/, "a Set New Price restart line carries the rate recorded with it");
-    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate \}\);/, "an Opening Goods line carries the rate recorded WITH it (null when none) — 2026-10-19");
+    assert.match(decl, /currency: l\.purchase\.currency, exchangeRate: l\.purchase\.exchangeRate, source: "purchase" \}\);/, "a purchase line carries its purchase's own stored rate");
+    assert.match(decl, /currency: c\.currency, exchangeRate: c\.exchangeRate, source: "priceChange" \}\);/, "a Set New Price restart line carries the rate recorded with it");
+    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate, source: "opening" \}\);/, "an Opening Goods line carries the rate recorded WITH it (null when none) — 2026-10-19");
     assert.match(decl, /const other = landedCostInOtherCurrency\(linesByProduct\.get\(productId\) \?\? \[\], \{ currency: landed\.currency, poolQuantity: landed\.poolQuantity \}, otherCurrency\);/);
     assert.match(decl, /valueAtPurchaseRates\[otherCurrency\] = quantity === 0 \? 0 : other\.unitCost == null \? null : quantity \* other\.unitCost \+ 0;/);
     const groupFn = decl.slice(decl.indexOf("export async function getDeclarerStockByDeclarer"), decl.indexOf("export type DeclarerProductStockDetail"));

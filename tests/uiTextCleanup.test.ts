@@ -29,7 +29,7 @@ describe("Declarer Stock values — no redundant notes, indicators kept", () => 
     assert.match(table, /\{c\.missing && <span className="valuation-note">no valuation in \{currency\}<\/span>\}/);
     assert.match(table, /<span className="valuation-note">\{groups\.length - valued\.length\} not valued in \{currency\}<\/span>/);
     assert.match(table, /\$\{valued\.length\} of \$\{groups\.length\} declarers valued/);
-    assert.match(modal, /\{c\.missing && <span className="valuation-note">no purchase rate<\/span>\}/);
+    assert.match(modal, /\{c\.missing && <span className="valuation-note">\{rateGapLabel\(r\.rateGap\)\}<\/span>\}/); // 2026-10-20: the unavailable note names the verified cause ("no Opening Goods rate" / "no purchase rate" / "no price rate")
     assert.match(modal, /\{totalCell\.missing && <span className="valuation-note">no valuation in \{currency\}<\/span>\}/);
   });
 

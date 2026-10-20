@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { declarerValuationIn, landedCostInOtherCurrency, type CurrencyValuation, type DisplayCurrency, getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource, type LandedCostLine } from "./declarerStockCost";
+import { declarerValuationIn, landedCostInOtherCurrency, type RateGapSource, type CurrencyValuation, type DisplayCurrency, getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource, type LandedCostLine } from "./declarerStockCost";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
@@ -325,6 +325,8 @@ export type DeclarerStockRow = {
   // the company rate). The Declarer Stock table/dialog read this; stockValueCdf/stockValueUsd above
   // keep their pre-existing company-rate display convention for the reports that consume them.
   valueAtPurchaseRates: Record<DisplayCurrency, number | null>;
+  // Which kinds of record lack a recorded rate when the other-currency value is unavailable (empty otherwise) — names the cause in the UI.
+  rateGap: RateGapSource[];
   // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product, when one
   // exists — the pool restarted at it (see StockPriceChange's schema comment). Display only.
   priceSet: { unitCost: number; currency: string; date: string; quantity: number } | null;
@@ -382,7 +384,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   const linesByProduct = new Map<string, LandedCostLine[]>();
   const push = (productId: string, line: LandedCostLine) => linesByProduct.set(productId, [...(linesByProduct.get(productId) ?? []), line]);
   // A Set New Price restart line carries the rate recorded WITH that price (StockPriceChange.exchangeRate).
-  for (const c of latestChange.values()) push(c.productId, { quantity: c.quantity, unitCost: c.unitCost, declarationFee: 0, transportCost: 0, currency: c.currency, exchangeRate: c.exchangeRate });
+  for (const c of latestChange.values()) push(c.productId, { quantity: c.quantity, unitCost: c.unitCost, declarationFee: 0, transportCost: 0, currency: c.currency, exchangeRate: c.exchangeRate, source: "priceChange" });
   for (const l of lines) {
     if (!l.productId) continue;
     if (!afterChange(l.productId, l.purchase.date, l.purchase.createdAt)) continue;
@@ -394,11 +396,11 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
     const transportCost = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
     // The purchase's OWN stored rate rides on the line: the only rate that may ever express this line in the other currency.
-    push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate });
+    push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate, source: "purchase" });
   }
   // An Opening Goods line carries the rate recorded WITH it (DeclarerOpeningStock.exchangeRate, 2026-10-19) —
   // null for every line entered without one: that line is then valued in its own currency only.
-  for (const o of opening) if (!latestChange.has(o.productId)) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency, exchangeRate: o.exchangeRate });
+  for (const o of opening) if (!latestChange.has(o.productId)) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency, exchangeRate: o.exchangeRate, source: "opening" });
 
   const rows: DeclarerStockRow[] = [];
   for (const [productId, quantity] of stockMap) {
@@ -415,10 +417,11 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     const valueAtPurchaseRates = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>;
     valueAtPurchaseRates[poolCurrency] = value.native;
     valueAtPurchaseRates[otherCurrency] = quantity === 0 ? 0 : other.unitCost == null ? null : quantity * other.unitCost + 0;
+    const rateGap = quantity === 0 || other.unitCost != null ? [] : other.missingSources;
     rows.push({
       productId, productName: p?.name ?? "—", unit: p?.unit ?? "Unit",
       quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
-      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd, valueAtPurchaseRates,
+      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd, valueAtPurchaseRates, rateGap,
       supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, transportCost: landed.transportCost, landedCost: landed.landedCost, landedCurrency: landed.currency,
       priceSet: (() => { const c = latestChange.get(productId); return c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null; })(),
     });

@@ -3,7 +3,7 @@ import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useState } from "react";
 import { fmt, money, unitMoney } from "@/lib/format";
-import { valuationCell } from "@/lib/declarerStockCost";
+import { valuationCell, rateGapLabel, rateGapExplanation } from "@/lib/declarerStockCost";
 import type { CurrencyCode } from "@/lib/currencyOptions";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -82,8 +82,8 @@ export default function DeclarerStockGroupModal({
                       {/* Declarer Unit Cost = this declarer's Average Landed Purchase Cost (lib/declarerStockCost.ts) — server value. */}
                       <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}{r.priceSet && <div className="txf-cell-note">Price set {r.priceSet.date}</div>}</td>
                       {(() => { const c = rowCell(r); return (
-                        <td className="num" style={{ fontWeight: 640 }} title={c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — a purchase (or Opening Goods) line in this pool has no recorded exchange rate, so it can't be expressed in ${currency}` : undefined}>
-                          {c.text}{c.missing && <span className="valuation-note">no purchase rate</span>}
+                        <td className="num" style={{ fontWeight: 640 }} title={c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — it can't be expressed in ${currency}: ${rateGapExplanation(r.rateGap)}` : undefined}>
+                          {c.text}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
                         </td>
                       ); })()}
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
