@@ -39,6 +39,12 @@ describe("Declarer Stock values — no redundant notes, indicators kept", () => 
     assert.match(modal, /converted at the exchange rate\(s\) recorded on its purchases`/);
   });
 
+  test("the per-declarer value cell carries no 'part at company rate' / 'at company rate' line (the hover tooltip explains the basis); the total row keeps its 'incl. … at company rate' note", () => {
+    assert.doesNotMatch(table, /part "|"part |>\{[^}]*\}at company rate<\/span>\}\{c\.missing/);
+    assert.doesNotMatch(table, /g\.valueIn\[currency\]\.estimatedRows > 0 &&/);
+    assert.match(table, /title=\{c\.note \?\? undefined\}/); assert.match(table, /incl\. \{money\(estimatedPart, currency\)\} at company rate/);
+  });
+
   test("the negative Declarer Stock message is byte-identical", () => {
     assert.equal(
       declarerStockNegativeMessage({ productName: "Cement", available: 10, removing: 25 }),

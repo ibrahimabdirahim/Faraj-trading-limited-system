@@ -97,7 +97,7 @@ export default function DeclarerStockTable({
                         net-zero shows as a real 0, distinct from a missing valuation. */}
                     {(() => { const c = valuationCell(g.valueIn[currency], money); return (
                       <td className="num" style={{ fontWeight: 640 }} title={c.note ?? undefined} data-missing={c.missing || undefined}>
-                        {c.text}{!c.missing && g.valueIn[currency].estimatedRows > 0 && <span className="valuation-note">{g.valueIn[currency].convertedRows > 0 || g.valueIn[currency].nativeRows > 0 ? "part " : ""}at company rate</span>}{c.missing && <span className="valuation-note">no valuation in {currency}</span>}
+                        {c.text}{c.missing && <span className="valuation-note">no valuation in {currency}</span>}
                       </td>
                     ); })()}
                     <td>{hasDeficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status="Active" tone="approved" />}</td>
