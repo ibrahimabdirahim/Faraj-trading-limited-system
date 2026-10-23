@@ -41,6 +41,8 @@ export default async function BranchManagerReceiveGoodsPage({ searchParams }: { 
     warehouseId: d.warehouseId, warehouseName: d.warehouse ? warehouseDisplayName(d.warehouse.name, d.warehouse.type) : null,
     date: fmtDateInput(d.date), currency: d.currency, totalValue: d.totalValue, exchangeRate: d.exchangeRate, notes: d.notes, status: d.status,
     lines: d.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
+    // Their OWN draft → the Submit for Approval action shows without branches:edit (submitBranchGoodsDispatch enforces it server-side).
+    submittableByMe: canCreate && d.status === "draft" && d.createdById === user.id,
   }));
   const branches = [{ id: branch.id, name: branch.name }];
   return (

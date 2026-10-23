@@ -206,9 +206,12 @@ describe("4. Receive Goods = the existing Goods Dispatch action and rows (real d
     // the figure the Central Stock screen shows; a receipt enters the engine at the catalogue cost).
     const hq = (await getCentralStockPrices()).get(maize.id)?.unitCost;
     assert.ok(hq && hq > 0, "the fixture product carries a Central price");
-    // 2026-10-07 Central Stock availability gate, unchanged: more than on hand is refused.
+    // 2026-10-23: the Central Stock availability gate moved from RECORDING to APPROVAL for a Branch Manager — more than on
+    // hand can be recorded (nothing is consumed until approval; tests/branchManagerSubmitWithoutCentralStock.test.ts proves the
+    // approval refusal). The extra draft is removed here so the counts below stay exactly as before.
     const tooMany = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 13, unitPrice: 1_000 }] });
-    assert.equal(tooMany.ok, false); assert.equal((tooMany as { error: string }).error, `Insufficient central stock. Available: 12 bags. Requested: 13 bags. (${maize.name})`);
+    assert.equal(tooMany.ok, true, (tooMany as { error?: string }).error);
+    await prisma.stockMovement.deleteMany({ where: { dispatchId: (tooMany as { id: string }).id } }); await prisma.branchGoodsDispatchLine.deleteMany({ where: { dispatchId: (tooMany as { id: string }).id } }); await prisma.branchGoodsDispatch.delete({ where: { id: (tooMany as { id: string }).id } });
     // The client sends a WRONG price (5 000) — the lock stores Head Office's price instead: total 10 × hq.
     const ok = await A().createBranchGoodsDispatch({ branchId: fx!.mine.id, date: "2026-09-23", currency: "CDF", notes: `${tag} rg`, lines: [{ productId: maize.id, productName: maize.name, quantity: 10, unitPrice: 5_000 }] });
     assert.equal(ok.ok, true, (ok as { error?: string }).error);

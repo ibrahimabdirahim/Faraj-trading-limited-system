@@ -124,7 +124,10 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
     return () => { cancelled = true; };
   }, [open]);
   const stockLines = lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: parseQty(l.quantity) }));
-  const stockIssue = centralStockLinesIssue(stockLines, central);
+  // Branch Manager (lockPrices, 2026-10-23): Central Stock availability does NOT block recording or submitting — it is
+  // enforced when the dispatch is APPROVED (server). The line still shows the figure, as information.
+  const blockOnCentralStock = !lockPrices;
+  const stockIssue = blockOnCentralStock ? centralStockLinesIssue(stockLines, central) : null;
 
   useEffect(() => {
     if (!open || !branchId) return;
@@ -207,7 +210,7 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
       if (!hasPriceText || parseNum(l.unitPrice) <= 0) return lockPrices ? `${l.productName.trim()} has no Head Office price yet — Head Office must set its price before it can be received.` : "Unit price must be greater than zero for every product.";
     }
     // Central Stock availability — the same rule the server enforces (checkCentralStockAvailability).
-    return centralStockLinesIssue(stockLines, central);
+    return blockOnCentralStock ? centralStockLinesIssue(stockLines, central) : null;
   }
 
   // Returns true once the dispatch is safely recorded (or, embedded only, there was nothing to
@@ -365,7 +368,9 @@ const RecordBranchDispatchForm = forwardRef<DispatchFormHandle, {
                       {(() => {
                         const unit = l.productId ? productList.find((p) => p.id === l.productId)?.unit : undefined;
                         const issue = centralStockLineIssue(stockLines[i], stockLines, central, unit);
-                        if (issue) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
+                        if (issue && blockOnCentralStock) return <div className="central-stock-hint is-short" role="alert">{issue}</div>;
+                        // Branch Manager: informational only — it can still be submitted; approval needs it in Central Stock.
+                        if (issue) return <div className="central-stock-hint">{availableText(central?.[l.productId ?? ""] ?? 0, unit)} — must be in Central Stock before approval</div>;
                         if (l.productId) return <div className="central-stock-hint">{availableText(central?.[l.productId], unit)}</div>;
                         return null;
                       })()}

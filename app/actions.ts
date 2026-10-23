@@ -23,7 +23,7 @@ import {
   GOAL_CATEGORY_LABELS, GOAL_STATUS_LABELS, isGoalOverdue,
 } from "@/lib/goals";
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
-import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues } from "@/lib/branchPriceLock";
+import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues, isBranchManagerRole } from "@/lib/branchPriceLock";
 import { checkDeclarerStockReduction } from "@/lib/distribution";
 import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
@@ -7460,9 +7460,16 @@ export async function createBranchGoodsDispatch(input: BranchGoodsDispatchInput)
     // lock, so the availability check and the write happen in one serialized transaction — see
     // checkCentralStockAvailability (lib/distribution.ts). Lock order: CREATE_DEDUP, then
     // WAREHOUSE_STOCK — the same order every other caller that takes both uses.
+    // BRANCH MANAGER (2026-10-23 "submit without Central Stock blocking"): a Branch Manager may RECORD and
+    // SUBMIT goods the branch is expecting even while Central Stock does not (yet) hold them — nothing is
+    // consumed until approval (the stock-out rows only count once status is "approved"), and the
+    // availability gate is enforced, decisively and under the stock lock, in approveBranchGoodsDispatch.
+    // Every other role keeps the creation-time gate exactly as before.
     d = await withAdvisoryLocks([[LOCK.CREATE_DEDUP, input.branchId], [LOCK.WAREHOUSE_STOCK, v.warehouse.id]], async (tx) => {
-      const stock = await checkCentralStockAvailability(v.lines, { client: tx });
-      if (!stock.ok) throw new RejectedError(stock.error);
+      if (!isBranchManagerRole(user.roleRef?.key)) {
+        const stock = await checkCentralStockAvailability(v.lines, { client: tx });
+        if (!stock.ok) throw new RejectedError(stock.error);
+      }
       const dup = await tx.branchGoodsDispatch.findFirst({
         where: { branchId: input.branchId, date: v.date, currency: input.currency, totalValue: v.totalValue, createdAt: { gte: recentSubmitWindow() } },
       });
@@ -7529,9 +7536,13 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
   try {
     // CENTRAL STOCK GATE (2026-10-07) — the edited lines must fit Central Stock, checked inside
     // the same stock-locked transaction that rewrites them (see checkCentralStockAvailability).
+    // Branch Manager: corrections to a draft / pending dispatch are not gated on Central Stock either (see create);
+    // approval re-checks the final lines. Other roles keep the gate.
     d = await withAdvisoryLock(LOCK.WAREHOUSE_STOCK, v.warehouse.id, async (tx) => {
-      const stock = await checkCentralStockAvailability(v.lines, { client: tx });
-      if (!stock.ok) throw new RejectedError(stock.error);
+      if (!isBranchManagerRole(user.roleRef?.key)) {
+        const stock = await checkCentralStockAvailability(v.lines, { client: tx });
+        if (!stock.ok) throw new RejectedError(stock.error);
+      }
       // ATOMIC GUARD (audit fix, 2026-10-17): the claim matches only the exact status read above AND
       // the version the form was opened with. Every lifecycle action (submit / approve / unapprove /
       // reject / cancel) bumps `version`, so a status change after the form was opened — or after the
@@ -7572,14 +7583,33 @@ export async function updateBranchGoodsDispatch(input: BranchGoodsDispatchInput 
   return { ok: true, id: d.id };
 }
 
+// WHO MAY SUBMIT (2026-10-23 "Branch Managers submit their own Receive Goods"): creating a draft, SUBMITTING it for
+// approval, and APPROVING it are three different operations. Submit used to need branches:edit, which a Branch Manager
+// does not hold (default grants: branches view+create), so a manager could record a draft but never send it on. The narrow
+// capability added here: a Branch Manager who may RECORD a dispatch (branches:create or daily-reports:create) may submit
+// a draft THEY RECORDED THEMSELVES, in a branch they are assigned to (checkBranchAccess below) — nothing else. It is NOT
+// branches:edit: editing, unapproving, cancelling, deleting, approving and other people's drafts stay with the existing
+// grants. Holders of branches:edit keep exactly their previous behaviour (any draft they can access).
+async function requireBranchDispatchSubmitter(): Promise<{ user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>; ownOnly: boolean }> {
+  const user = await getCurrentUser();
+  if (!user) redirect("/os");
+  if (await hasPermission(user.id, "branches", "edit")) return { user, ownOnly: false };
+  if (isBranchManagerRole(user.roleRef?.key) && ((await hasPermission(user.id, "branches", "create")) || (await hasPermission(user.id, "daily-reports", "create")))) return { user, ownOnly: true };
+  throw new Error("You do not have permission to do this.");
+}
+
 export async function submitBranchGoodsDispatch(id: string) {
-  const user = await requirePermission("branches", "edit");
+  const { user, ownOnly } = await requireBranchDispatchSubmitter();
   const existing = await prisma.branchGoodsDispatch.findUnique({ where: { id }, include: { branch: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
+  if (ownOnly && existing.createdById !== user.id) return { ok: false, error: "You can only submit a dispatch you recorded yourself." };
   if (existing.status !== "draft") return { ok: false, error: "Only draft dispatches can be submitted." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
   if (branchError) return branchError;
-  await prisma.branchGoodsDispatch.update({ where: { id }, data: { status: "submitted", submittedAt: new Date(), version: { increment: 1 } } });
+  // ATOMIC CLAIM: only a draft can move to submitted, exactly once — a repeated or concurrent request finds the status already
+  // changed, is refused, and writes no second audit event (the version bump also invalidates any stale open form).
+  const claim = await prisma.branchGoodsDispatch.updateMany({ where: { id, status: "draft" }, data: { status: "submitted", submittedAt: new Date(), version: { increment: 1 } } });
+  if (claim.count === 0) return { ok: false, error: "Only draft dispatches can be submitted." };
   await audit(user.id, "submit", "BranchGoodsDispatch", `${branchDispatchNumber(existing.seq)}: ${existing.branch.name} submitted for approval`);
   revalidateBranchAccounts();
   return { ok: true };
@@ -7614,7 +7644,9 @@ export async function approveBranchGoodsDispatch(id: string) {
       if (!current) throw new RejectedError("Dispatch not found.");
       if (current.status !== "submitted") throw new RejectedError("Only submitted dispatches can be approved.");
       const stock = await checkCentralStockAvailability(current.lines, { client: tx });
-      if (!stock.ok) throw new RejectedError(stock.error);
+      // Authoritative re-check at APPROVAL (the stock may have changed since the dispatch was submitted).
+      // Refused → the dispatch stays "submitted", nothing is written (this transaction rolls back).
+      if (!stock.ok) throw new RejectedError(`Cannot approve this dispatch — ${stock.error} Verify the product and Central Stock records before trying again.`);
       // INVENTORY CARRYING COST SNAPSHOT (2026-10-07 "Branch Stock valuation"): the Central Stock
       // carrying unit cost of each product at THIS moment — read through the one canonical Central
       // Stock reader (getCentralCarryingUnitCosts), under the same stock lock as the availability

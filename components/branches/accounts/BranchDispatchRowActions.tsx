@@ -18,6 +18,9 @@ export type BranchDispatchRow = {
   id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   warehouseId: string | null; warehouseName: string | null;
   currency: string; totalValue: number; exchangeRate: number | null; notes: string; status: string;
+  // Branch Manager page only (2026-10-23): this draft was recorded by the signed-in manager, so they may submit it for approval
+  // without branches:edit (the server re-checks ownership, branch access and status — this only decides whether the button shows).
+  submittableByMe?: boolean;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[];
   // The receipt acknowledgement (BranchGoodsDispatch.receivedAt/receivedById) is no longer shown
   // anywhere in this table (2026-10-02 "Remove the Receipt column"); the stored fields are untouched.
@@ -142,7 +145,7 @@ export default function BranchDispatchRowActions({
           dispatch={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines }}
         />
       )}
-      {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
+      {row.status === "draft" && (canEdit || row.submittableByMe) && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Reject" aria-label="Reject" onClick={() => setShowReject(true)}><Icon name="x" size={15} /></button>}
       {row.status === "approved" && canEdit && <button className="icon-btn" title="Unapprove to edit (then reject to change it)" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}

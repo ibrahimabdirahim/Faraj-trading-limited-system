@@ -642,6 +642,27 @@ hand-roll a parallel version.
 
 ## 15. Recent significant changes (most recent first)
 
+- **2026-10-23 — Branch Manager: Central Stock no longer blocks recording/submitting Receive Goods (= Goods
+  Dispatched); it is enforced at approval.** "Receive Goods" (branch side) and "Goods Dispatched" (Admin) are ONE
+  record, BranchGoodsDispatch. For the `branch_manager` role ONLY, `createBranchGoodsDispatch` and
+  `updateBranchGoodsDispatch` skip `checkCentralStockAvailability` (nothing is consumed before approval: the
+  stock-out rows count only once `approved`); the Branch Manager form no longer disables Save on a shortfall (the
+  line shows an informational "Available: N — must be in Central Stock before approval"). Every other role keeps
+  the creation-time gate. `approveBranchGoodsDispatch` remains the decisive, server-side, lock-protected gate and now
+  answers "Cannot approve this dispatch — <existing Central Stock message> Verify the product and Central Stock
+  records before trying again."; a refused approval leaves the dispatch `submitted` and writes nothing. UNCHANGED:
+  the Branch Manager price lock — a product Head Office has never priced (never costed into Central) still cannot be
+  recorded by a manager ("has no Head Office (Central Stock) price yet"); default Branch Manager grants are
+  `branches: view, create`. Tests: tests/branchManagerSubmitWithoutCentralStock.test.ts.
+  **Follow-up (same day): a Branch Manager submits THEIR OWN draft without `branches:edit`.** Create / submit /
+  approve are separate operations. `requireBranchDispatchSubmitter` (app/actions.ts): `branches:edit` holders behave
+  exactly as before; otherwise a `branch_manager` who may record a dispatch (`branches:create` or
+  `daily-reports:create`) may submit ONLY a draft they recorded (`createdById`), in a branch they are assigned to
+  (`checkBranchAccess`). It does not grant edit, unapprove, reject, cancel, delete, approve or anyone else's draft.
+  `submitBranchGoodsDispatch` now claims `draft → submitted` atomically (`updateMany where status "draft"`), so a repeated or
+  concurrent submit is refused with one audit event and one version bump. The Branch Manager page marks their own drafts
+  (`submittableByMe`) so the Submit button shows; the server is the rule. Never-priced products stay blocked from
+  recording (price lock unchanged). Tests: tests/branchManagerSubmitOwnDispatch.test.ts.
 - **2026-10-20 — Purchase-rate → Declarer Stock flow verified end to end; ONE OPEN OWNER DECISION.**
   Verified through the real actions (tests/purchaseRateToDeclarerStock.test.ts): the rate typed on a purchase
   (CDF per USD) is stored on that purchase and never rewritten by later purchases, company-rate changes or

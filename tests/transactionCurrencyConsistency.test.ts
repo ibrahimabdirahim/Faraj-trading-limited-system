@@ -131,7 +131,7 @@ describe("wiring (source) — the forms, the exports, and what must NOT have cha
       assert.match(body, /checkCentralStockAvailability\([^)]*\{ client: tx \}\)/, `${fn}: the gate, inside the locked transaction`);
       assert.match(body, /LOCK\.WAREHOUSE_STOCK/, `${fn}: under the Central Branch's stock lock`);
     }
-    for (const f of [d, s]) { assert.match(f, /disabled=\{saving \|\| !!stockIssue\}/); assert.match(f, /return centralStockLinesIssue\(stockLines, central\);/); }
+    for (const f of [d, s]) { assert.match(f, /disabled=\{saving \|\| !!stockIssue\}/); assert.match(f, /centralStockLinesIssue\(stockLines, central\)/); }
   });
   test("no shared accounting reader, costing formula or exchange-rate rule was touched; no new rate source", () => {
     const summary = code("lib/dispatchSummary.ts");

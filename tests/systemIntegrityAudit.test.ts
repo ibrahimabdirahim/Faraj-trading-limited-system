@@ -27,11 +27,13 @@ const fnBody = (name: string) => exportedActions().find((a) => a.name === name)!
 describe("permissions — every server action authorizes server-side", () => {
   test("every exported action in app/actions.ts performs its own auth check (or delegates to one that does)", () => {
     // requireSuperAdmin = requireUser + role === "super_admin" (the destructive reset actions).
+    // requireBranchDispatchSubmitter (2026-10-23) = getCurrentUser + branches:edit, or — for a Branch Manager who may record a dispatch —
+    // the narrow own-draft submit capability (the action then enforces ownership, branch access and the draft status).
     // requireBranchDispatchRecorder (2026-09-23) = getCurrentUser + branches:create/edit OR
     // daily-reports:create, for the two Goods Dispatch save actions the Daily Report's Step 2 uses.
     // requireOwnBranchForCategories (2026-10-02) = requirePermission("branches","create") +
     // getSingleAssignedBranch, for the three Branch Expense category actions.
-    const AUTH = /requirePermission\(|requireUser\(|requireSuperAdmin\(|getCurrentUser\(|requireBranchDispatchRecorder\(|requireOwnBranchForCategories\(/;
+    const AUTH = /requirePermission\(|requireUser\(|requireSuperAdmin\(|getCurrentUser\(|requireBranchDispatchRecorder\(|requireBranchDispatchSubmitter\(|requireOwnBranchForCategories\(/;
     assert.match(actions, /async function requireOwnBranchForCategories\(\) \{\s*const user = await requirePermission\("branches", "create"\);/, "the helper itself authorizes");
     // Thin wrappers whose ONLY statement is a call to another exported, authorized action.
     const delegates: Record<string, string> = { getBranchGoodsBalanceForSettlementForm: "getBranchGoodsBalanceForForm" };

@@ -249,7 +249,7 @@ describe("5. the pure valuation and the wiring (source)", () => {
   test("approval snapshots inside the locked transaction, after the gate and before the status flip; the reader never reads baseCost for value; the settlement default still does; the migration is additive", () => {
     const actions = code("app/actions.ts"); const approveSrc = fnBody(actions, "approveBranchGoodsDispatch");
     assert.match(approveSrc, /withAdvisoryLocks\(\[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId\], \[LOCK\.WAREHOUSE_STOCK, central\.id\]\]/);
-    assert.match(approveSrc, /const stock = await checkCentralStockAvailability\(current\.lines, \{ client: tx \}\);\s*if \(!stock\.ok\) throw new RejectedError\(stock\.error\);\s*const carrying = await getCentralCarryingUnitCosts\(current\.lines\.flatMap/, "gate first, then the carrying cost");
+    assert.match(approveSrc, /const stock = await checkCentralStockAvailability\(current\.lines, \{ client: tx \}\);\s*if \(!stock\.ok\) throw new RejectedError\(`Cannot approve this dispatch — \$\{stock\.error\} Verify the product and Central Stock records before trying again\.`\);\s*const carrying = await getCentralCarryingUnitCosts\(current\.lines\.flatMap/, "gate first, then the carrying cost");
     assert.match(approveSrc, /await tx\.branchGoodsDispatchLine\.update\(\{ where: \{ id: l\.id \}, data: \{ inventoryUnitCost: c\.unitCost, inventoryCostCurrency: c\.currency \} \}\);/);
     assert.ok(approveSrc.indexOf("inventoryUnitCost: c.unitCost") < approveSrc.indexOf('data: { status: "approved"'), "snapshot before the compare-and-swap");
     assert.doesNotMatch(approveSrc, /unitPrice|baseCost/, "neither the transfer price nor the base cost is read for the snapshot");
