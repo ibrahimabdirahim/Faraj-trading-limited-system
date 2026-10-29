@@ -28,10 +28,11 @@ import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { declarerStockNegativeMessages, type DeclarerStockShortfall } from "./stockGuardMessages";
 import { getCurrentExchangeRate } from "./currencySettlement";
-import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost } from "./stockCosting";
+import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost, computeMovingAverageGaps, type RateGap } from "./stockCosting";
 import { branchStockValuation } from "./branchStockValuation";
 import { calculateCentralStockPrice } from "./centralStockPrice";
 import { transportInCurrency } from "./lineTransport";
+import { declarerSourceRates } from "./centralSourceRate";
 
 // Accepts either the module-level PrismaClient (the default, for ordinary reads) or an
 // in-progress transaction client. Exported so app/actions.ts's purchase edit/void safety checks
@@ -425,6 +426,10 @@ export type WarehouseStockRow = {
   // never had a costed inflow. The transaction forms autofill from a costed Central price only.
   costed: boolean;
   stockValueCdf: number; stockValueUsd: number;
+  // RATE GAPS (2026-10-29): true when the value in that currency is NOT backed by a recorded historical rate for every inflow still
+  // blended into the price (computeMovingAverageGaps) — the figure above is then today's-rate/understated, so a screen that must not use
+  // a current rate shows "—" instead. false for a currency whose value needed no conversion or only recorded rates. Never changes a figure.
+  rateGapCdf: boolean; rateGapUsd: boolean;
   // 2026-10-01 — a BREAKDOWN of the same landed figures above, never a second valuation: the part
   // of unitCost/stockValue that is Declarer Dispatch transport (walked through the identical moving
   // average, see getWarehouseStockRowsForWarehouses), and the goods remainder — which already holds
@@ -514,7 +519,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       where: { dispatch: { status: "approved" } },
       select: {
         productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,
-        dispatch: { select: { date: true, createdAt: true, exchangeRate: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+        dispatch: { select: { declarerId: true, date: true, createdAt: true, exchangeRate: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
       },
     }),
     prisma.branchGoodsSettlementLine.findMany({
@@ -538,6 +543,20 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   ]);
 
   const productById = new Map(products.map((p) => [p.id, p]));
+  // SOURCE RATES (2026-10-30): a dispatch that captured no rate of its own is valued in the other currency at the rates recorded on the
+  // purchases / Opening Goods / price restarts its goods came from (lib/centralSourceRate.ts) — never today's rate. One read per source table.
+  const dispatchDeclarerIds = [...new Set(declarerLines.map((l) => l.dispatch.declarerId))];
+  const [srcLines, srcOpening, srcChanges] = dispatchDeclarerIds.length === 0 ? [[], [], []] : await Promise.all([
+    prisma.supplierPurchaseLine.findMany({
+      where: { productId: { not: null }, purchase: { voidedAt: null, declarerId: { in: dispatchDeclarerIds } } },
+      select: { productId: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true, purchase: { select: { declarerId: true, currency: true, exchangeRate: true, date: true, createdAt: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } } },
+    }),
+    prisma.declarerOpeningStock.findMany({ where: { declarerId: { in: dispatchDeclarerIds } }, select: { declarerId: true, productId: true, quantity: true, unitCost: true, currency: true, exchangeRate: true } }),
+    prisma.stockPriceChange.findMany({ where: { declarerId: { in: dispatchDeclarerIds } }, select: { declarerId: true, productId: true, unitCost: true, currency: true, quantity: true, date: true, createdAt: true, exchangeRate: true } }),
+  ]);
+  const sourceRates = new Map(dispatchDeclarerIds.map((id) => [id, declarerSourceRates({
+    lines: srcLines.filter((l) => l.purchase.declarerId === id), opening: srcOpening.filter((o) => o.declarerId === id), changes: srcChanges.filter((c) => c.declarerId === id),
+  })]));
   // A cost known in ONE currency, expressed in all three. `historicalRate === undefined` means the
   // source has no rate of its own, so the current company rate applies.
   const costFrom = (unit: number, cur: string, productCurrency: string, historicalRate?: number | null): StockUnitCost => {
@@ -550,6 +569,20 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const p = productById.get(productId);
     return p ? costFrom(p.baseCost, p.currency, p.currency) : { native: 0, cdf: 0, usd: 0 };
   };
+  // RATE GAPS (2026-10-29): which currency of an event's cost is NOT backed by a usable recorded historical rate. A nonzero cost known
+  // in one currency needs a rate to be expressed in the other; a missing/invalid recorded rate means that other currency was valued at
+  // today's company rate (historicalRate undefined) or dropped to 0 (null) — either way unavailable, never a recorded historical value.
+  // Flag-only: nothing above or below reads it for a figure.
+  const usableRate = (r: number | null | undefined): boolean => r != null && Number.isFinite(r) && r > 0;
+  const NO_GAP: RateGap = { cdf: false, usd: false };
+  const costGap = (unit: number, cur: string, historicalRate: number | null | undefined): RateGap =>
+    !unit || usableRate(historicalRate) ? NO_GAP : cur === "USD" ? { cdf: true, usd: false } : { cdf: false, usd: true };
+  // A transport share expressed in a different currency than its line needs the rate too; without one it was dropped (understating
+  // BOTH currencies of the landed cost).
+  const transportGap = (line: { quantity: number; transportCost: number }, lineCurrency: string, transportCurrency: string, recordedRate: number | null | undefined): RateGap =>
+    line.quantity > 0 && line.transportCost && transportCurrency !== lineCurrency && !usableRate(recordedRate) ? { cdf: true, usd: true } : NO_GAP;
+  const orGap = (...g: RateGap[]): RateGap => ({ cdf: g.some((x) => x.cdf), usd: g.some((x) => x.usd) });
+  const catalogGap = (productId: string): RateGap => { const p = productById.get(productId); return p ? costGap(p.baseCost, p.currency, undefined) : NO_GAP; };
   // This line's own transport share, converted into `lineCurrency` (the SAME conversion
   // lib/declarerStockCost.ts's identical rule uses for Declarer Stock) — 0 when there is none, or
   // when it can't be converted (a currency mismatch with no rate — never fabricated). Shared by the
@@ -562,14 +595,14 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   };
 
   const events: CentralStockCostEvent[] = [];
-  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost, transport?: StockUnitCost) => {
+  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost, transport?: StockUnitCost, gap?: RateGap) => {
     if (!productId || !quantity || !productById.has(productId)) return;
-    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source, ...(quantity > 0 && transport ? { transport } : {}) });
+    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source, ...(quantity > 0 && transport ? { transport } : {}), ...(quantity > 0 ? { gap: cost ? (gap ?? NO_GAP) : catalogGap(productId) } : {}) });
   };
 
-  for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id), source: "opening quantity (catalog base cost)" });
+  for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id), source: "opening quantity (catalog base cost)", gap: catalogGap(p.id) });
   for (const r of receipts) {
-    let cost: StockUnitCost | undefined;
+    let cost: StockUnitCost | undefined; let lotGap = NO_GAP;
     const productCurrency = productById.get(r.productId)?.currency;
     if (productCurrency) {
       let qty = 0; const sum = { native: 0, cdf: 0, usd: 0 };
@@ -578,6 +611,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
         const transportCurrency = pu.transports[0]?.currency ?? pu.currency;
         const unitWithTransport = l.unitCost + transportPerUnit(l, pu.currency, transportCurrency, pu.exchangeRate ?? null);
         const c = costFrom(unitWithTransport, pu.currency, productCurrency, pu.exchangeRate ?? null);
+        lotGap = orGap(lotGap, costGap(unitWithTransport, pu.currency, pu.exchangeRate), transportGap(l, pu.currency, transportCurrency, pu.exchangeRate));
         qty += l.quantity; sum.native += l.quantity * c.native; sum.cdf += l.quantity * c.cdf; sum.usd += l.quantity * c.usd;
       }
       // The received lot's own price = its total value ÷ its quantity — the same canonical formula
@@ -585,7 +619,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       const lotPrice = (value: number) => calculateCentralStockPrice({ availableQuantity: 0, availableStockValue: 0, newQuantity: qty, newStockValue: value });
       if (qty > 0) cost = { native: lotPrice(sum.native), cdf: lotPrice(sum.cdf), usd: lotPrice(sum.usd) };
     }
-    push(r.productId, r.quantity, r.date, null, cost ? "goods received (linked purchase price)" : "goods received", cost);
+    push(r.productId, r.quantity, r.date, null, cost ? "goods received (linked purchase price)" : "goods received", cost, undefined, cost ? lotGap : undefined);
   }
   for (const r of committed) push(r.productId, r.quantitySent ? -r.quantitySent : 0, r.distribution.date, r.distribution.createdAt, "distribution (out)");
   for (const m of movements) push(m.productId, m.quantity, m.dispatch?.date ?? m.date, m.dispatch?.createdAt ?? null, m.dispatch ? "branch dispatch (out)" : "stock adjustment");
@@ -594,7 +628,8 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     if (productCurrency) {
       const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
       const unitWithTransport = l.unitCost + transportPerUnit(l, l.purchase.currency, transportCurrency, l.purchase.exchangeRate ?? null);
-      push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(unitWithTransport, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null));
+      push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(unitWithTransport, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null), undefined,
+        orGap(costGap(unitWithTransport, l.purchase.currency, l.purchase.exchangeRate), transportGap(l, l.purchase.currency, transportCurrency, l.purchase.exchangeRate)));
     }
   }
   for (const l of declarerLines) {
@@ -610,9 +645,12 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       const unitWithTransport = l.unitCost + dispatchShare;
       // The same rate carries the landed cost into the product's catalog currency: historical when
       // captured (`historicalRate`), `undefined` = costFrom's "current company rate" fallback.
-      const historical = l.dispatch.exchangeRate ?? undefined;
+      // No rate captured by the dispatch → the rate its source goods were bought at (implied by the declarer's recorded purchase/opening rates).
+      const sourceRate = l.dispatch.exchangeRate ?? sourceRates.get(l.dispatch.declarerId)?.get(l.productId)?.[l.currency === "USD" ? "USD" : "CDF"] ?? null;
+      const historical = sourceRate ?? undefined;
       // The transport portion rides along (same conversion) so the reader can show it separately.
-      push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(unitWithTransport, l.currency, productCurrency, historical), dispatchShare ? costFrom(dispatchShare, l.currency, productCurrency, historical) : undefined);
+      push(l.productId, l.quantity, l.dispatch.date, l.dispatch.createdAt, "declarer dispatch (snapshotted landed cost)", costFrom(unitWithTransport, l.currency, productCurrency, historical), dispatchShare ? costFrom(dispatchShare, l.currency, productCurrency, historical) : undefined,
+        orGap(costGap(unitWithTransport, l.currency, sourceRate), transportGap(l, l.currency, transportCurrency, l.dispatch.exchangeRate ?? sourceRate)));
     }
   }
   for (const l of settlementLines) {
@@ -625,7 +663,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const cost = l.settlement.goodsAccounted && productCurrency && l.unitCost > 0
       ? costFrom(l.unitCost, l.settlement.currency, productCurrency, l.settlement.exchangeRate ?? null)
       : undefined;
-    push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt, cost ? "branch goods settlement (return, at accepted unit value)" : "branch goods settlement (return)", cost);
+    push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt, cost ? "branch goods settlement (return, at accepted unit value)" : "branch goods settlement (return)", cost, undefined, cost ? costGap(l.unitCost, l.settlement.currency, l.settlement.exchangeRate) : undefined);
   }
   // Goods a supplier took instead of cash leave Central Stock at the current moving average, like
   // every other outflow (a negative event carries no cost of its own) — mirrors supplierSettlementOut
@@ -641,7 +679,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   for (const c of priceChanges) {
     const productCurrency = productById.get(c.productId)?.currency;
     if (!productCurrency) continue;
-    events.push({ productId: c.productId, at: c.date.getTime(), order: c.createdAt.getTime(), quantity: 0, reprice: costFrom(c.unitCost, c.currency, productCurrency, c.exchangeRate ?? undefined), source: "set new price" });
+    events.push({ productId: c.productId, at: c.date.getTime(), order: c.createdAt.getTime(), quantity: 0, reprice: costFrom(c.unitCost, c.currency, productCurrency, c.exchangeRate ?? undefined), source: "set new price", gap: costGap(c.unitCost, c.currency, c.exchangeRate) });
   }
   return events;
 }
@@ -669,6 +707,7 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
   const centralRequested = !!centralBranch && warehouseBranchIds.includes(centralBranch.id);
   const events = centralRequested ? await getCentralStockCostEvents(centralBranch.id, products, rate) : [];
   const averages = centralRequested ? computeMovingAverageCosts(events) : new Map<string, MovingAverageCost>();
+  const gaps = centralRequested ? computeMovingAverageGaps(events) : new Map<string, RateGap>();
   // The SAME events walked once more with only each inflow's dispatch-transport portion as its
   // cost (0 for every other inflow; outflows identical) — the moving average is linear in cost, so
   // this is an EXACT decomposition of `averages` (unitCost = goods + dispatch transport), produced
@@ -697,6 +736,8 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
       return {
         productId: p.id, productName: p.name, unit: p.unit, available, unitCost: unit.native, costCurrency: p.currency, costed: average !== undefined,
         stockValue: available * unit.native, stockValueCdf: available * unit.cdf, stockValueUsd: available * unit.usd,
+        // No costed history (or not Central): the catalog cost's other currency was valued at today's rate — a gap whenever it is nonzero.
+        rateGapCdf: average ? (gaps.get(p.id)?.cdf ?? false) : p.currency !== "CDF" && p.baseCost !== 0, rateGapUsd: average ? (gaps.get(p.id)?.usd ?? false) : p.currency !== "USD" && p.baseCost !== 0,
         goodsUnitCost: unit.native - tUnit.native, goodsValue: available * (unit.native - tUnit.native), goodsValueCdf: available * (unit.cdf - tUnit.cdf), goodsValueUsd: available * (unit.usd - tUnit.usd),
         dispatchTransportUnitCost: tUnit.native, dispatchTransportValue: available * tUnit.native, dispatchTransportValueCdf: available * tUnit.cdf, dispatchTransportValueUsd: available * tUnit.usd,
       };

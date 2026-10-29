@@ -1,5 +1,5 @@
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getTransportPayableRows, getTransportOpeningBalances, getTransportSourceOptions } from "@/lib/transport";
+import { getTransportPayableRows, getTransportOpeningBalances, getTransportSourceOptions, getDriverOtherPayments } from "@/lib/transport";
 import { getDrivers } from "@/lib/drivers";
 import SupplierTabs from "@/components/suppliers/SupplierTabs";
 import TransportWorkspace from "@/components/suppliers/TransportWorkspace";
@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 export default async function TransportPage() {
   const { user, allowed } = await checkPageAccess("suppliers", "view");
   if (!allowed) return <AccessDenied module="Transport" />;
-  const [canCreate, canEdit, canApprove, canDelete, canExport, canManageDrivers, rows, openingBalances, sources, driverRows, tz] = await Promise.all([
+  const [canCreate, canEdit, canApprove, canDelete, canExport, canManageDrivers, rows, openingBalances, sources, driverRows, otherPayments, tz] = await Promise.all([
     hasPermission(user.id, "suppliers", "create"),
     hasPermission(user.id, "suppliers", "edit"),
     hasPermission(user.id, "suppliers", "approve"),
@@ -32,6 +32,8 @@ export default async function TransportPage() {
     // The Drivers List tab: one driver query (no transport read of its own — the tab folds the
     // SAME `rows` above per driver, see DriversListPanel), so no second transport query.
     getDrivers(),
+    // Payments to a driver that belong to no dispatch ("Other", 2026-10-29) — their own records, folded into the driver balance.
+    getDriverOtherPayments(),
     getConfiguredTimezone(),
   ]);
   const drivers = driverRows.map((d) => ({ id: d.id, name: d.name, driverNo: d.driverNo, status: d.status, notes: d.notes, openingBalance: d.openingBalance }));
@@ -42,7 +44,7 @@ export default async function TransportPage() {
         <div><div className="page-title">Transport</div></div>
       </div>
       <SupplierTabs />
-      <TransportWorkspace rows={rows} drivers={drivers} openingBalances={openingBalances} sources={sources} canCreate={canCreate} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} canManageDrivers={canManageDrivers} tz={tz} />
+      <TransportWorkspace rows={rows} drivers={drivers} otherPayments={otherPayments} openingBalances={openingBalances} sources={sources} canCreate={canCreate} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} canManageDrivers={canManageDrivers} tz={tz} />
     </>
   );
 }

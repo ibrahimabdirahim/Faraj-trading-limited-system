@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getExpenseCategories } from "@/lib/expenses";
+import { getExpenseCategories, getExpenseCategoryTotals } from "@/lib/expenses";
 import { getExpenseOpeningBalances } from "@/app/actions";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -14,7 +14,7 @@ export default async function ExpenseCategoriesPage() {
   const { user, allowed } = await checkPageAccess("expense-management", "view");
   if (!allowed) return <AccessDenied module="Expenses" />;
   // Two independent batches merged into one — neither depended on the other's result.
-  const [canCreate, canEdit, canDelete, categoryRows, tz, openingBalances] = await Promise.all([
+  const [canCreate, canEdit, canDelete, categoryRows, tz, openingBalances, totals] = await Promise.all([
     hasPermission(user.id, "expense-management", "create"),
     hasPermission(user.id, "expense-management", "edit"),
     hasPermission(user.id, "expense-management", "delete"),
@@ -26,6 +26,8 @@ export default async function ExpenseCategoriesPage() {
     // picker, so it only ever shows/edits a category's OWN company-wide balance, one row per
     // currency — never a branch-scoped one (that stays the Expense Settlement side's concern).
     getExpenseOpeningBalances(),
+    // The Balance column: each category's total balance per currency (replaces the old bill count).
+    getExpenseCategoryTotals(),
   ]);
   const openingBalancesByCategory = new Map<string, { id: string; currency: string; amount: number; effectiveDate: string; notes: string }[]>();
   for (const o of openingBalances) {
@@ -34,7 +36,7 @@ export default async function ExpenseCategoriesPage() {
     list.push({ id: o.id, currency: o.currency, amount: o.amount, effectiveDate: o.effectiveDate, notes: o.notes });
     openingBalancesByCategory.set(o.categoryId, list);
   }
-  const categories = categoryRows.map((c) => ({ ...c, openingBalances: openingBalancesByCategory.get(c.id) ?? [] }));
+  const categories = categoryRows.map((c) => ({ ...c, openingBalances: openingBalancesByCategory.get(c.id) ?? [], balances: totals.get(c.id) ?? [] }));
 
   return (
     <>

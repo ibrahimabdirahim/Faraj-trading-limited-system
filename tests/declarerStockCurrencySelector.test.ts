@@ -188,7 +188,8 @@ describe("regression — what must not move", () => {
     assert.match(page, /\{branchTotal \? "\$" \+ compact\(branchTotal\) : "—"\}/);
     assert.match(page, /\{fmt\(declarerStockTotalQuantity\)\}<span className="unit">units awaiting dispatch<\/span>/);
     assert.match(page, /checkPageAccess\("inventory", "view"\)/);
-    assert.doesNotMatch(code("components/inventory/WarehouseStockTable.tsx"), /CurrencySelect|valueIn/);
+    // 2026-10-29 owner request: Central Stock got its OWN selector (lib/centralStockDisplay.ts, tests/centralStockCurrencySelector.test.ts) — it never touches Declarer valuation (valueIn).
+    assert.match(code("components/inventory/WarehouseStockTable.tsx"), /CurrencySelect/); assert.doesNotMatch(code("components/inventory/WarehouseStockTable.tsx"), /valueIn/);
     assert.doesNotMatch(code("components/inventory/BranchStockTable.tsx"), /CurrencySelect|valueIn/);
   });
 });

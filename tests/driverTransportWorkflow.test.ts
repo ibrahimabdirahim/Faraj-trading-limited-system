@@ -60,7 +60,7 @@ async function withFreight(specs: DispatchSpec[], fn: (ctx: { userId: string; dr
     for (const spec of specs) {
       const driverId = spec.driver === "A" ? driverA.id : spec.driver === "B" ? driverB.id : null;
       const driver = spec.driver === "A" ? driverA : spec.driver === "B" ? driverB : null;
-      const d = await prisma.declarerDispatch.create({ data: { declarerId: declarer.id, driverId, driverName: driver?.name ?? "", driverNo: driver?.driverNo ?? "", date: DATE, createdById: user.id } });
+      const d = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId: declarer.id, driverId, driverName: driver?.name ?? "", driverNo: driver?.driverNo ?? "", date: DATE, createdById: user.id } });
       const lineAmount = spec.qty * spec.perUnit;
       let transportId: string | null = null;
       await prisma.$transaction(async (tx) => {
@@ -104,7 +104,8 @@ describe("relationships & Transporter resolution (13–15, 32–33)", () => {
     assert.match(transportModel, /dispatchId\s+String\?/); assert.doesNotMatch(transportModel, /driverId/);
     const dispatchModel = schema.slice(schema.indexOf("model DeclarerDispatch {"), schema.indexOf("\n}\n", schema.indexOf("model DeclarerDispatch {")));
     assert.match(dispatchModel, /driverId\s+String\?/);
-    assert.doesNotMatch(schema, /model DriverBalance|model DriverPayment|model Transporter /);
+    // `model DriverPayment` is the later, explicitly-required Pay Transport "Other" record (2026-10-29): a payment to a driver with no dispatch behind it.
+    assert.doesNotMatch(schema, /model DriverBalance|model Transporter /);
     // The unified driver/dispatch/transport connection itself needed no migration (it reuses only
     // existing FKs). The one migration since is `driver_opening_balance` (2026-09-26), for a
     // genuinely new capability — see the dedicated describe block below for its own tests.
@@ -390,7 +391,7 @@ describe("Transport search & detail (16–19)", () => {
     assert.match(table, /<Link href=\{`\/inventory\/drivers\/\$\{r\.driverId\}`\}/, "7: transporter click → driver profile");
     assert.match(table, /r\.driverId \? <Link/, "a driverless row stays plain text");
     assert.match(table, /<TransportDetailModal transportId=\{detailFor\}/, "11: Transport Details");
-    assert.match(code("components/suppliers/TransportWorkspace.tsx"), /<DriversListPanel drivers=\{drivers\} rows=\{rows\} canManageDrivers=\{canManageDrivers\} \/>/, "19: the Drivers List tab (per-driver overview)");
+    assert.match(code("components/suppliers/TransportWorkspace.tsx"), /<DriversListPanel drivers=\{drivers\} rows=\{rows\} otherPayments=\{otherPayments\} canManageDrivers=\{canManageDrivers\} \/>/, "19: the Drivers List tab (per-driver overview)");
     assert.match(code("components/inventory/DriversTable.tsx"), /<Link href=\{`\/inventory\/drivers\/\$\{row\.id\}`\} className="icon-btn"/, "4: View → the same profile page");
     assert.doesNotMatch(code("components/inventory/DriversTable.tsx"), /DriverDetailModal/, "the list no longer opens a separate driver modal");
     const page = code("app/(app)/inventory/drivers/[id]/page.tsx");
@@ -438,6 +439,6 @@ describe("regression (43–50): company totals, statement, opening balance uncha
     for (const f of ["lib/stockCosting.ts", "lib/distribution.ts", "lib/centralStockPrice.ts", "lib/accountSigns.ts", "lib/cashWindow.ts"]) assert.doesNotMatch(read(f), /driver/i, f);
     assert.doesNotMatch(read("lib/metrics.ts"), /getDriverProfile|foldTransportByDriver/);
     // The transport balance every other system reads is still foldTransportTotals, untouched.
-    assert.match(code("lib/transport.ts"), /const totals = foldTransportTotals\(rows, openingBalances\);\n\s+const cdf = -\(totals\.find/);
+    assert.match(code("lib/transport.ts"), /const totals = foldTransportTotals\(rows, openingBalances, foldDriverOtherPayments\(otherPayments\)\);\n\s+const cdf = -\(totals\.find/);
   });
 });

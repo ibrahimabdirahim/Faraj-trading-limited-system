@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import { fmtDateInput } from "./format";
-import { getTransportPayableRows, foldTransportByDriver, applyDriverOpeningBalance, flattenTransportPaymentHistory, type DriverBalanceTotals, type DriverOpeningBalanceRow, type TransportPayableRow, type TransportPaymentHistoryRow } from "./transport";
+import { getTransportPayableRows, foldTransportByDriver, applyDriverOpeningBalance, flattenTransportPaymentHistory, type DriverBalanceTotals, type DriverOpeningBalanceRow, type TransportPayableRow, type TransportPaymentHistoryRow, getDriverOtherPayments, foldDriverOtherPayments, type DriverOtherPaymentRow } from "./transport";
 
 export type { DriverOpeningBalanceRow } from "./transport";
 
@@ -41,18 +41,20 @@ export async function getDrivers(opts: { withTransport?: boolean } = {}): Promis
   // Three queries for the whole list regardless of driver count — drivers with their dispatch
   // count, the driver-owned opening balances, plus (only when requested) the ONE canonical
   // transport read — never one query per driver.
-  const [rows, openings, transportRows] = await Promise.all([
+  const [rows, openings, transportRows, otherPayments] = await Promise.all([
     prisma.driver.findMany({ orderBy: { name: "asc" }, include: { _count: { select: { dispatches: true } } } }),
     getDriverOpeningBalances(),
     opts.withTransport ? getTransportPayableRows() : Promise.resolve([] as TransportPayableRow[]),
+    opts.withTransport ? getDriverOtherPayments() : Promise.resolve([] as DriverOtherPaymentRow[]),
   ]);
   const totals = foldTransportByDriver(transportRows);
+  const otherAmounts = foldDriverOtherPayments(otherPayments); // approved "Other" payments only (2026-10-29)
   return rows.map((d) => {
     const opening = openings.get(d.id) ?? null;
     return {
       id: d.id, name: d.name, driverNo: d.driverNo, status: d.status, notes: d.notes, createdAt: d.createdAt, dispatchCount: d._count.dispatches,
       openingBalance: opening,
-      transport: opts.withTransport ? applyDriverOpeningBalance(totals.filter((t) => t.driverId === d.id), opening, d) : [],
+      transport: opts.withTransport ? applyDriverOpeningBalance(totals.filter((t) => t.driverId === d.id), opening, d, otherAmounts) : [],
     };
   });
 }
@@ -95,12 +97,14 @@ export type DriverProfile = {
   dispatches: DriverDispatchRow[];
   transports: TransportPayableRow[];
   payments: TransportPaymentHistoryRow[];
+  // "Other" payments to this driver (DriverPayment, 2026-10-29) — pending and approved, newest first; [] without `withTransport`.
+  otherPayments: DriverOtherPaymentRow[];
 };
 
 // Same `withTransport` rule as getDrivers: without it the profile carries the driver and their
 // dispatches only — no transport rows, payments or totals are read or returned.
 export async function getDriverProfile(driverId: string, opts: { withTransport?: boolean } = {}): Promise<DriverProfile | null> {
-  const [driver, openingRow, transportRows] = await Promise.all([
+  const [driver, openingRow, transportRows, allOther] = await Promise.all([
     prisma.driver.findUnique({
       where: { id: driverId },
       include: {
@@ -109,8 +113,10 @@ export async function getDriverProfile(driverId: string, opts: { withTransport?:
     }),
     prisma.driverOpeningBalance.findUnique({ where: { driverId } }),
     opts.withTransport ? getTransportPayableRows() : Promise.resolve([] as TransportPayableRow[]),
+    opts.withTransport ? getDriverOtherPayments() : Promise.resolve([] as DriverOtherPaymentRow[]),
   ]);
   if (!driver) return null;
+  const otherPayments = allOther.filter((p) => p.driverId === driverId);
   const openingBalance: DriverOpeningBalanceRow | null = openingRow ? { amountCdf: openingRow.amountCdf, amountUsd: openingRow.amountUsd, effectiveDate: fmtDateInput(openingRow.effectiveDate), notes: openingRow.notes } : null;
   const transports = transportRows.filter((r) => r.driverId === driver.id);
   return {
@@ -118,7 +124,7 @@ export async function getDriverProfile(driverId: string, opts: { withTransport?:
     dispatchCount: driver.dispatches.length,
     transportJobs: transports.length,
     openingBalance,
-    totals: opts.withTransport ? applyDriverOpeningBalance(foldTransportByDriver(transports), openingBalance, driver) : [],
+    totals: opts.withTransport ? applyDriverOpeningBalance(foldTransportByDriver(transports), openingBalance, driver, foldDriverOtherPayments(otherPayments)) : [],
     dispatches: driver.dispatches.map((d) => ({
       id: d.id, seq: d.seq, date: fmtDateInput(d.date), arrivalDate: d.arrivalDate ? fmtDateInput(d.arrivalDate) : null,
       declarerName: d.declarer.name, reference: d.reference, status: d.status, locked: d.locked,
@@ -126,5 +132,6 @@ export async function getDriverProfile(driverId: string, opts: { withTransport?:
     })),
     transports,
     payments: flattenTransportPaymentHistory(transports),
+    otherPayments,
   };
 }

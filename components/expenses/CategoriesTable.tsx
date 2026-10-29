@@ -13,6 +13,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { archiveExpenseCategory, reactivateExpenseCategory, deleteExpenseCategory } from "@/app/actions";
 import { formatLocalDate } from "@/lib/timezone";
+import { money } from "@/lib/format";
 import NewCategoryForm from "./NewCategoryForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -24,6 +25,8 @@ export type CategoryRow = {
   // The category's own company-wide (branchId null) opening balances, one row per currency —
   // 2026-09-29 "Add Opening Balance and Currency to Expense Category Edit". Empty when none exist yet.
   openingBalances: { id: string; currency: string; amount: number; effectiveDate: string; notes: string }[];
+  // The category's total balance, one line per currency (getExpenseCategoryTotals); empty = no opening balance and no approved expense.
+  balances: { currency: "CDF" | "USD"; amount: number }[];
 };
 
 function RowActions({ row, allCategories, canEdit, canDelete, tz }: { row: CategoryRow; allCategories: CategoryRow[]; canEdit: boolean; canDelete: boolean; tz: string }) {
@@ -84,7 +87,7 @@ function RowActions({ row, allCategories, canEdit, canDelete, tz }: { row: Categ
 // reference is stable across renders, as useSortableRows requires.
 const SORTERS = {
   name: (c: CategoryRow) => c.name, code: (c: CategoryRow) => c.code, description: (c: CategoryRow) => c.description, status: (c: CategoryRow) => c.status,
-  expenses: (c: CategoryRow) => c.expenseCount, user: (c: CategoryRow) => c.createdByName, created: (c: CategoryRow) => new Date(c.createdAt).getTime(),
+  balance: (c: CategoryRow) => c.balances.find((b) => b.currency === "CDF")?.amount ?? c.balances[0]?.amount ?? 0, user: (c: CategoryRow) => c.createdByName, created: (c: CategoryRow) => new Date(c.createdAt).getTime(),
 };
 
 export default function CategoriesTable({ categories, canEdit, canDelete, tz }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean; tz: string }) {
@@ -119,7 +122,7 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
       </div>
       <div className="card table-wrap">
         <table>
-          <thead><tr>{h("Category", "name")}{h("Code", "code")}{h("Description", "description")}{h("Status", "status")}{h("Expenses", "expenses")}{h("Created By", "user")}{h("Created", "created")}<th></th></tr></thead>
+          <thead><tr>{h("Category", "name")}{h("Code", "code")}{h("Description", "description")}{h("Status", "status")}{h("Balance", "balance", "num")}{h("Created By", "user")}{h("Created", "created")}<th></th></tr></thead>
           <tbody>
             {sorted.map((c) => (
               <tr key={c.id}>
@@ -132,7 +135,8 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
                 <td className="t-sub">{c.code || "—"}</td>
                 <td className="t-sub">{c.description || "—"}</td>
                 <td><StatusBadge status={c.status} tone={c.status === "Active" ? "approved" : "missing"} /></td>
-                <td className="num">{c.expenseCount}</td>
+                {/* One line per currency — CDF and USD are never added together; a category with no opening balance and no approved expense reads 0. */}
+                <td className="num">{c.balances.length === 0 ? money(0, "CDF") : c.balances.map((b) => <div key={b.currency}>{money(b.amount, b.currency)}</div>)}</td>
                 <td className="t-sub">{c.createdByName}</td>
                 <td className="num">{formatLocalDate(c.createdAt, tz)}</td>
                 <td><RowActions row={c} allCategories={categories} canEdit={canEdit} canDelete={canDelete} tz={tz} /></td>

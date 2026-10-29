@@ -181,7 +181,7 @@ export default async function InventoryPage() {
         <WarehouseStockTable
           warehouses={warehouses} stockByWarehouse={warehouseStockByWarehouse}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
-          tz={tz} canDelete={canDeleteProduct}
+          tz={tz} canDelete={canDeleteProduct} defaultCurrency={settings.primaryCurrency}
         />
       </div>
       <div style={{ marginTop: 16 }}>

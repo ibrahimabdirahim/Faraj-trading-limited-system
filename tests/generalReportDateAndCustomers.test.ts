@@ -326,7 +326,7 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
     if (!dbAvailable) return t.skip(skipReason);
     await assertEventually(async () => {
       const [table, summary] = await Promise.all([getReportTable("general", {}), getManagementSummary()]);
-      const usd = await getGeneralReportUsd(summary);
+      const usd = await getGeneralReportUsd(summary, { range: undefined, branchIds: undefined }); // the scope generalTable itself passes (Expenses = the approved expense records)
       const expect = [usd.suppliers, usd.branches, usd.customers, usd.declarers, usd.centralStock, usd.declarerStock, usd.expenses, usd.cash, usd.transport];
       assert.deepEqual(table.rows.map((r) => r[1]), expect.map(fmtUsdCell));
       assert.equal(table.totals?.[1], fmtUsdCell(usd.variance));

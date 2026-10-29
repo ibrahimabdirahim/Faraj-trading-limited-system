@@ -7,6 +7,7 @@
 // power the Supplier one. Outstanding/paid/status are always COMPUTED live here from Transport.amount
 // minus the sum of its TransportPayments — never stored — mirroring this app's "compute, don't
 // store" convention used everywhere else (Available Cash, Outstanding Supplier Balance, etc.).
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { fmtDateInput, declarerDispatchNumber } from "./format";
 import { lineTransportPerUnit } from "./lineTransport";
@@ -81,6 +82,17 @@ export function transportNumber(seq: number): string {
 // row per currency; a currency with no row at all has no opening balance (0), same convention as
 // every other opening-balance reader in this app (no row = nothing owed yet).
 export type TransportOpeningBalanceRow = { id: string; currency: "CDF" | "USD"; amount: number; effectiveDate: string; notes: string };
+
+// Every "Other" payment to a driver (DriverPayment) with its driver, newest first — the ONE read behind the Pay Transport form's
+// balances, the Saved Payments list, the Drivers List and the Dashboard transport balance (2026-10-29).
+export async function getDriverOtherPayments(): Promise<DriverOtherPaymentRow[]> {
+  const rows = await prisma.driverPayment.findMany({ orderBy: [{ date: "desc" }, { seq: "desc" }], include: { driver: { select: { name: true, driverNo: true } }, createdBy: { select: { name: true } } } });
+  return rows.map((p) => ({
+    id: p.id, seq: p.seq, driverId: p.driverId, driverName: p.driver.name, driverNo: p.driver.driverNo,
+    amount: p.amount, currency: p.currency === "USD" ? "USD" : "CDF", date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
+    status: p.status, locked: p.locked, version: p.version, appliedToOutstanding: p.appliedToOutstanding, excessOwed: p.excessOwed, createdByName: p.createdBy?.name ?? "—",
+  }));
+}
 
 export async function getTransportOpeningBalances(): Promise<TransportOpeningBalanceRow[]> {
   const rows = await prisma.transportOpeningBalance.findMany({ orderBy: { currency: "asc" } });
@@ -184,9 +196,14 @@ export function dispatchDriverSnapshot(dispatch: { driverName: string; driverNo:
 // `range` narrows by the Transport's OWN date (the obligation); its payments are always ALL the
 // payments recorded against it, whenever they were made — paid/outstanding are a current-state
 // fact about that obligation, never a partial-period figure.
+//
+// APPROVED-SOURCE RULE (2026-10-29): a Transport that belongs to a Declarer Dispatch counts only once that dispatch is APPROVED — a
+// pending (draft/unapproved) dispatch's obligation is excluded here, and this is the one read every driver balance, Transport page,
+// report, dashboard and balance total is built from. Purchase-sourced and unlinked-history rows are unchanged.
+export const APPROVED_SOURCE_WHERE: Prisma.TransportWhereInput = { OR: [{ dispatchId: null }, { dispatch: { status: "approved" } }] };
 export async function getTransportPayableRows(range?: { from: Date; to: Date }): Promise<TransportPayableRow[]> {
   const rows = await prisma.transport.findMany({
-    where: range ? { date: { gte: range.from, lt: range.to } } : undefined,
+    where: range ? { AND: [APPROVED_SOURCE_WHERE, { date: { gte: range.from, lt: range.to } }] } : APPROVED_SOURCE_WHERE,
     orderBy: { date: "desc" },
     include: {
       payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
@@ -266,9 +283,11 @@ export function flattenTransportPaymentHistory(rows: TransportPayableRow[]): Tra
 // per-row "Transport Opening Balance" column always reads 0 — see TransportOpeningBalance's own
 // schema comment). One row per currency; a currency present in either the obligations or the
 // opening balances (but not both) still gets a row, with the missing side at 0.
-export type TransportCurrencyTotals = { currency: "CDF" | "USD"; openingBalance: number; transportCost: number; paid: number; outstanding: number };
+// `otherApplied` / `owedToDrivers` (2026-10-29): approved "Other" driver payments' applied part (reduces Outstanding) and excess part (Faraj owes
+// the drivers — added to Outstanding). Both 0 unless the optional `other` argument is passed.
+export type TransportCurrencyTotals = { currency: "CDF" | "USD"; openingBalance: number; transportCost: number; paid: number; outstanding: number; otherApplied: number; owedToDrivers: number };
 
-export function foldTransportTotals(rows: TransportPayableRow[], openingBalances: TransportOpeningBalanceRow[]): TransportCurrencyTotals[] {
+export function foldTransportTotals(rows: TransportPayableRow[], openingBalances: TransportOpeningBalanceRow[], other: DriverOtherAmounts[] = []): TransportCurrencyTotals[] {
   const byCurrency = new Map<"CDF" | "USD", { transportCost: number; paid: number; outstanding: number }>();
   for (const r of rows) {
     const cur = r.currency === "USD" ? "USD" : "CDF";
@@ -277,12 +296,15 @@ export function foldTransportTotals(rows: TransportPayableRow[], openingBalances
     byCurrency.set(cur, t);
   }
   const openingByCurrency = new Map(openingBalances.map((o) => [o.currency, o.amount]));
-  const currencies = new Set<"CDF" | "USD">([...byCurrency.keys(), ...openingByCurrency.keys()]);
+  const otherByCurrency = new Map<"CDF" | "USD", { applied: number; excess: number }>();
+  for (const o of other) { const t = otherByCurrency.get(o.currency) ?? { applied: 0, excess: 0 }; t.applied += o.applied; t.excess += o.excess; otherByCurrency.set(o.currency, t); }
+  const currencies = new Set<"CDF" | "USD">([...byCurrency.keys(), ...openingByCurrency.keys(), ...[...otherByCurrency].filter(([, v]) => v.applied !== 0 || v.excess !== 0).map(([k]) => k)]);
   if (currencies.size === 0) currencies.add("CDF");
   return [...currencies].sort().map((currency) => {
     const t = byCurrency.get(currency) ?? { transportCost: 0, paid: 0, outstanding: 0 };
     const openingBalance = openingByCurrency.get(currency) ?? 0;
-    return { currency, openingBalance, transportCost: t.transportCost, paid: t.paid, outstanding: openingBalance + t.outstanding };
+    const o = otherByCurrency.get(currency) ?? { applied: 0, excess: 0 };
+    return { currency, openingBalance, transportCost: t.transportCost, paid: t.paid, outstanding: openingBalance + t.outstanding - o.applied + o.excess, otherApplied: o.applied, owedToDrivers: o.excess };
   });
 }
 
@@ -327,7 +349,39 @@ export type DriverOpeningBalance = { amountCdf: number; amountUsd: number };
 // importing that server-only module (it wraps prisma) into client code.
 export type DriverOpeningBalanceRow = DriverOpeningBalance & { effectiveDate: string; notes: string };
 
-export type DriverBalanceTotals = DriverTransportTotals & { openingBalance: number };
+// `otherApplied` / `owedToDriver` (2026-10-29 "Other" payments, DriverPayment): the part of the driver's APPROVED Other payments that
+// reduced what was owed, and the part recorded as an amount Faraj owes the driver. Both 0 when the driver has none.
+export type DriverBalanceTotals = DriverTransportTotals & { openingBalance: number; otherApplied: number; owedToDriver: number };
+
+// ---- "Other" payments to a driver (DriverPayment, 2026-10-29) ----
+// THE allocation rule, in one place. A payment first reduces what is OWED to the driver (never below zero); whatever is left —
+// the whole amount when nothing is owed — is recorded as an amount Faraj owes the driver (owner decision, 2026-10-29). Pure; always
+// applied + excess === amount; never Math.abs(), never a negative part.
+export function allocateDriverPayment(outstanding: number, amount: number): { applied: number; excess: number } {
+  if (!Number.isFinite(amount) || amount <= 0) return { applied: 0, excess: 0 };
+  const owed = Number.isFinite(outstanding) && outstanding > 0 ? outstanding : 0;
+  const applied = Math.min(amount, owed);
+  return { applied, excess: amount - applied };
+}
+export type DriverOtherPaymentRow = {
+  id: string; seq: number; driverId: string; driverName: string; driverNo: string;
+  amount: number; currency: "CDF" | "USD"; date: string; method: string; referenceNumber: string; notes: string;
+  status: string; locked: boolean; version: number;
+  // The allocation snapshot — both 0 until the payment is approved.
+  appliedToOutstanding: number; excessOwed: number; createdByName: string;
+};
+export function driverPaymentNumber(seq: number): string { return `DPY-${1000 + seq}`; }
+export type DriverOtherAmounts = { driverId: string; currency: "CDF" | "USD"; applied: number; excess: number };
+// Only APPROVED payments count (a pending one moves no balance), one entry per driver per currency.
+export function foldDriverOtherPayments(payments: Pick<DriverOtherPaymentRow, "driverId" | "currency" | "status" | "appliedToOutstanding" | "excessOwed">[]): DriverOtherAmounts[] {
+  const m = new Map<string, DriverOtherAmounts>();
+  for (const p of payments) {
+    if (p.status !== "approved") continue;
+    const key = `${p.driverId}:${p.currency}`; const t = m.get(key) ?? { driverId: p.driverId, currency: p.currency, applied: 0, excess: 0 };
+    t.applied += p.appliedToOutstanding; t.excess += p.excessOwed; m.set(key, t);
+  }
+  return [...m.values()];
+}
 
 // THE canonical driver Outstanding formula (2026-09-26):
 //
@@ -340,16 +394,28 @@ export type DriverBalanceTotals = DriverTransportTotals & { openingBalance: numb
 // transportCost: 0, paid: 0) so a carried-forward balance is never silently dropped; a currency
 // with Transport activity but a zero opening balance is returned exactly as `foldTransportByDriver`
 // computed it (outstanding unchanged). Never combines CDF and USD; never mutates `totals`.
-export function applyDriverOpeningBalance(totals: DriverTransportTotals[], opening: DriverOpeningBalance | null, driver: { id: string; name: string; driverNo: string }): DriverBalanceTotals[] {
+//
+// "OTHER" PAYMENTS (2026-10-29): the optional 4th argument carries this driver's APPROVED DriverPayment amounts per currency
+// (foldDriverOtherPayments); Outstanding = Opening Balance + Transport Costs − Transport Payments − OtherApplied, and `owedToDriver`
+// is the excess part Faraj owes the driver on top. Omitted (every pre-existing caller/test) → both 0 and nothing changes.
+export function applyDriverOpeningBalance(totals: DriverTransportTotals[], opening: DriverOpeningBalance | null, driver: { id: string; name: string; driverNo: string }, other: DriverOtherAmounts[] = []): DriverBalanceTotals[] {
   const byCurrency = new Map<"CDF" | "USD", DriverBalanceTotals>();
-  for (const t of totals) byCurrency.set(t.currency, { ...t, openingBalance: 0 });
+  for (const t of totals) byCurrency.set(t.currency, { ...t, openingBalance: 0, otherApplied: 0, owedToDriver: 0 });
   const openings: [ "CDF" | "USD", number ][] = [["CDF", opening?.amountCdf ?? 0], ["USD", opening?.amountUsd ?? 0]];
+  const blank = (currency: "CDF" | "USD"): DriverBalanceTotals => ({ driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0, openingBalance: 0, otherApplied: 0, owedToDriver: 0 });
   for (const [currency, amount] of openings) {
     if (amount === 0 && !byCurrency.has(currency)) continue;
-    const existing = byCurrency.get(currency) ?? { driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0, openingBalance: 0 };
+    const existing = byCurrency.get(currency) ?? blank(currency);
     existing.openingBalance = amount;
     existing.outstanding = amount + existing.transportCost - existing.paid;
     byCurrency.set(currency, existing);
+  }
+  for (const o of other) {
+    if (o.driverId !== driver.id || (o.applied === 0 && o.excess === 0)) continue;
+    const existing = byCurrency.get(o.currency) ?? blank(o.currency);
+    existing.otherApplied += o.applied; existing.owedToDriver += o.excess;
+    existing.outstanding = existing.openingBalance + existing.transportCost - existing.paid - existing.otherApplied;
+    byCurrency.set(o.currency, existing);
   }
   return [...byCurrency.values()].sort((a, b) => a.currency.localeCompare(b.currency));
 }
@@ -431,8 +497,8 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
 export type TransportBalance = { cdf: number; usd: number; count: number };
 
 export async function getTransportBalance(): Promise<TransportBalance> {
-  const [rows, openingBalances] = await Promise.all([getTransportPayableRows(), getTransportOpeningBalances()]);
-  const totals = foldTransportTotals(rows, openingBalances);
+  const [rows, openingBalances, otherPayments] = await Promise.all([getTransportPayableRows(), getTransportOpeningBalances(), getDriverOtherPayments()]);
+  const totals = foldTransportTotals(rows, openingBalances, foldDriverOtherPayments(otherPayments));
   const cdf = -(totals.find((t) => t.currency === "CDF")?.outstanding ?? 0);
   const usd = -(totals.find((t) => t.currency === "USD")?.outstanding ?? 0);
   return { cdf, usd, count: rows.filter((r) => r.status !== "paid").length };

@@ -8,7 +8,7 @@ import SearchInput from "@/components/shared/SearchInput";
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { money } from "@/lib/format";
-import { foldTransportByDriver, applyDriverOpeningBalance, type TransportPayableRow, type DriverBalanceTotals, type DriverOpeningBalanceRow } from "@/lib/transport";
+import { foldTransportByDriver, applyDriverOpeningBalance, type TransportPayableRow, type DriverBalanceTotals, type DriverOpeningBalanceRow, type DriverOtherPaymentRow, foldDriverOtherPayments } from "@/lib/transport";
 import DriverForm from "@/components/inventory/DriverForm";
 
 export type DriverListEntry = {
@@ -29,9 +29,10 @@ export type DriverListRow = DriverListEntry & { totals: DriverBalanceTotals[] };
 // set, then folds each driver's own Opening Balance in on top (applyDriverOpeningBalance) — the
 // SAME canonical formula (Opening Balance + Transport Costs − Transport Payments) the Driver
 // Profile uses. Pure, so it is testable.
-export function buildDriverListRows(drivers: DriverListEntry[], rows: TransportPayableRow[]): DriverListRow[] {
+export function buildDriverListRows(drivers: DriverListEntry[], rows: TransportPayableRow[], otherPayments: DriverOtherPaymentRow[] = []): DriverListRow[] {
   const totals = foldTransportByDriver(rows);
-  return drivers.map((d) => ({ ...d, totals: applyDriverOpeningBalance(totals.filter((t) => t.driverId === d.id), d.openingBalance, d) }));
+  const other = foldDriverOtherPayments(otherPayments); // approved "Other" payments only
+  return drivers.map((d) => ({ ...d, totals: applyDriverOpeningBalance(totals.filter((t) => t.driverId === d.id), d.openingBalance, d, other) }));
 }
 
 // Client-side page window (Transport page "Drivers List"): the drivers list is small and already
@@ -61,11 +62,11 @@ const SORTERS = {
 // Summary above, which is never attributed to any individual driver). This table shows the
 // RESULT of that — Outstanding already includes it — never a second "Opening Balance" column or
 // action here. Reads only what the page hands it; never a query of its own.
-export default function DriversListPanel({ drivers, rows, canManageDrivers = false }: { drivers: DriverListEntry[]; rows: TransportPayableRow[]; canManageDrivers?: boolean }) {
+export default function DriversListPanel({ drivers, rows, otherPayments = [], canManageDrivers = false }: { drivers: DriverListEntry[]; rows: TransportPayableRow[]; otherPayments?: DriverOtherPaymentRow[]; canManageDrivers?: boolean }) {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
 
-  const list = useMemo(() => buildDriverListRows(drivers, rows), [drivers, rows]);
+  const list = useMemo(() => buildDriverListRows(drivers, rows, otherPayments), [drivers, rows, otherPayments]);
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return needle ? list.filter((r) => `${r.name} ${r.driverNo}`.toLowerCase().includes(needle)) : list;
@@ -104,7 +105,7 @@ export default function DriversListPanel({ drivers, rows, canManageDrivers = fal
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{r.driverNo || "—"}</td>
                     {/* One line per currency — CDF and USD are never added together. */}
                     <td className="num">{r.totals.length === 0 ? "—" : r.totals.map((t) => (
-                      <div key={t.currency} style={t.outstanding > 0 ? { color: "var(--crit)", fontWeight: 650 } : undefined}>{money(t.outstanding, t.currency)}</div>
+                      <div key={t.currency}><div style={t.outstanding > 0 ? { color: "var(--crit)", fontWeight: 650 } : undefined}>{money(t.outstanding, t.currency)}</div>{t.owedToDriver > 0 && <div className="t-sub">+ {money(t.owedToDriver, t.currency)} owed to driver (overpaid)</div>}</div>
                     ))}</td>
                     <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
                     <td>

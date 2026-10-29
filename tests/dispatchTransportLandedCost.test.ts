@@ -222,7 +222,7 @@ describe("real database — an approved Declarer Dispatch enters Central Stock a
 describe("source — exactly one fold, in the one costing seam; the pure formula/engine and Declarer Stock never read dispatch transport", () => {
   test("getCentralStockCostEvents selects DeclarerDispatchLine.transportCost + the dispatch's lineAllocated Transport currency + the dispatch's captured exchangeRate, and adds the per-unit share on top of the snapshot at that captured rate (current rate only for a legacy dispatch with none)", () => {
     const src = code("lib/distribution.ts");
-    assert.match(src, /productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,\n\s+dispatch: \{ select: \{ date: true, createdAt: true, exchangeRate: true, transports: \{ where: \{ lineAllocated: true \}, select: \{ currency: true \} \} \} \},/);
+    assert.match(src, /productId: true, quantity: true, unitCost: true, currency: true, transportCost: true,\n\s+dispatch: \{ select: \{ declarerId: true, date: true, createdAt: true, exchangeRate: true, transports: \{ where: \{ lineAllocated: true \}, select: \{ currency: true \} \} \} \},/);
     assert.match(src, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;\n\s+const transportCurrency = l\.dispatch\.transports\[0\]\?\.currency \?\? l\.currency;\n\s+const dispatchShare = transportPerUnit\(l, l\.currency, transportCurrency, dispatchRate\);\n\s+const unitWithTransport = l\.unitCost \+ dispatchShare;/);
     // 2026-10-07: DeclarerDispatch.exchangeRate — the company rate captured at approval (see tests/declarerDispatchTransportCosting.test.ts).
     assert.match(read("database/prisma/schema.prisma").slice(read("database/prisma/schema.prisma").indexOf("model DeclarerDispatch {"), read("database/prisma/schema.prisma").indexOf("model DeclarerDispatchLine {")), /exchangeRate\s+Float\?/);
@@ -340,7 +340,10 @@ describe("breakdown (2026-10-01) — the SAME landed figures decomposed into goo
     assert.equal((dist.match(/computeMovingAverageCosts\(/g) ?? []).length, 2, "exactly the two walks, nowhere else");
     assert.match(dist, /goodsUnitCost: unit\.native - tUnit\.native, goodsValue: available \* \(unit\.native - tUnit\.native\)/);
     const table = code("components/inventory/WarehouseStockTable.tsx");
-    for (const label of ["Goods Unit Cost", "Goods Value", "Dispatch Transport", "Landed Unit Cost", "Landed Stock Value"]) assert.ok(table.includes(`h("${label}"`), label);
+    // 2026-10-29 (owner request): the Central Stock TABLE shows only Product, Quantity, Landed Stock Value and Status — the goods/transport breakdown is
+    // still produced by the one loader (asserted above) and shown by the detail modal and the report below.
+    assert.ok(table.includes("h(`Landed Stock Value (${currency})`"), "Landed Stock Value");
+    for (const gone of ["Goods Unit Cost", "Goods Value", "Dispatch Transport", "Landed Unit Cost", "Category"]) assert.ok(!table.includes(`h("${gone}"`) && !table.includes("h(`" + gone), `${gone} column removed`);
     const modal = code("components/products/ProductDetailModal.tsx");
     for (const label of ["Goods Unit Cost", "Goods Value", "Dispatch Transport", "Inventory Unit Cost", "Inventory Value"]) assert.match(modal, new RegExp(label));
     for (const pg of ["app/(app)/inventory/page.tsx", "app/(app)/products/page.tsx"]) assert.match(code(pg), /goodsUnitCost: v\.goodsUnitCost, goodsValue: v\.goodsValue, dispatchTransportValue: v\.dispatchTransportValue/, pg);

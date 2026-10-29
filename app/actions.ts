@@ -64,7 +64,7 @@ import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
 import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import { categoryNameError, normalizeCategoryName, findDuplicateCategory } from "@/lib/expenseCategoryName";
-import { getTransportPayableRows, getTransportOpeningBalances, transportNumber, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot } from "@/lib/transport";
+import { getTransportPayableRows, getTransportOpeningBalances, transportNumber, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot, allocateDriverPayment, driverPaymentNumber } from "@/lib/transport";
 import { goodsReturnedValue, settlementEffectAmounts, unitCostInCurrency, goodsSettlementError } from "@/lib/goodsSettlementTotals";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -1993,14 +1993,17 @@ async function transportRoomFor(tx: Prisma.TransactionClient, transportId: strin
   return amount - others;
 }
 
+const PENDING_DISPATCH_TRANSPORT_ERROR = "This transport belongs to a dispatch that is not approved yet — it is not an obligation until the dispatch is approved.";
+
 export async function createTransportPayment(input: TransportPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
   if (futureDateError) return { ok: false, error: futureDateError };
   if (!input.transportId) return { ok: false, error: "Transport is required." };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Payment amount must be greater than zero." };
-  const transport = await prisma.transport.findUnique({ where: { id: input.transportId }, include: { dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } });
+  const transport = await prisma.transport.findUnique({ where: { id: input.transportId }, include: { dispatch: { select: { status: true, driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } });
   if (!transport) return { ok: false, error: "Transport record not found." };
+  if (transport.dispatch && transport.dispatch.status !== "approved") return { ok: false, error: PENDING_DISPATCH_TRANSPORT_ERROR };
   // Who is being paid, for the audit line: the source dispatch's driver snapshot when there is one
   // (dispatchDriverSnapshot/resolveTransporterName, lib/transport.ts) — the same name the Transport page shows.
   const paidTo = resolveTransporterName(dispatchDriverSnapshot(transport.dispatch).driverName, transport.transporterName);
@@ -2106,10 +2109,15 @@ export async function deleteTransportPayment(id: string, password: string) {
 // a compare-and-set inside the per-obligation lock.
 export async function approveTransportPayment(id: string) {
   const user = await requirePermission("suppliers", "approve");
-  const existing = await prisma.transportPayment.findUnique({ where: { id } });
+  const existing = await prisma.transportPayment.findUnique({ where: { id }, include: { transport: { select: { dispatch: { select: { driverId: true, status: true } } } } } });
   if (!existing) return { ok: false, error: "Transport payment not found." };
+  if (existing.transport.dispatch && existing.transport.dispatch.status !== "approved") return { ok: false, error: PENDING_DISPATCH_TRANSPORT_ERROR };
+  // DOUBLE-DEDUCTION GUARD (2026-10-29 "Other" driver payments): the driver's own lock FIRST (the one approveDriverPayment takes), then the
+  // obligation's — one fixed order, so the two approvals can never deadlock and can never both read a stale driver balance.
+  const driverId = existing.transport.dispatch?.driverId ?? null;
+  const locks: [number, string][] = driverId ? [[LOCK.CREATE_DEDUP, driverLockKey(driverId)], [LOCK.CREATE_DEDUP, existing.transportId]] : [[LOCK.CREATE_DEDUP, existing.transportId]];
   try {
-    await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
+    await withAdvisoryLocks(locks, async (tx) => {
       const current = await tx.transportPayment.findUnique({ where: { id }, include: { transport: { select: { amount: true } } } });
       if (!current) throw new RejectedError("Transport payment not found.");
       if (current.status === "approved") throw new RejectedError("This payment was already approved.");
@@ -2117,6 +2125,16 @@ export async function approveTransportPayment(id: string) {
       const approvedOthers = (await tx.transportPayment.aggregate({ where: { transportId: current.transportId, status: "approved", id: { not: id } }, _sum: { amount: true } }))._sum.amount ?? 0;
       const amountError = transportPaymentAmountError(current.amount, current.transport.amount - approvedOthers);
       if (amountError) throw new RejectedError(amountError);
+      // A driver whose balance an approved "Other" payment already reduced can't also be paid the same money against an obligation:
+      // refused (nothing written) when this payment exceeds what the driver is now still owed. Drivers with no approved Other payment
+      // in this currency are never judged here — the obligation's own rule above is unchanged for them.
+      if (driverId) {
+        const other = await driverOtherApplied(tx, driverId, current.currency);
+        if (other > 0) {
+          const owed = await driverOutstandingIn(tx, driverId, current.currency);
+          if (current.amount > owed + 1e-6) throw new RejectedError(`Cannot approve — an "Other" payment already approved for this driver settled part of what they were owed (still owed: ${money(Math.max(0, owed), current.currency as "CDF" | "USD")}). Unapprove that "Other" payment first, or lower this payment.`);
+        }
+      }
       const claim = await tx.transportPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), version: { increment: 1 } } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
     });
@@ -2152,6 +2170,174 @@ export async function unapproveTransportPayment(id: string) {
   await audit(user.id, "unapprove", "TransportPayment", `Transport payment unapproved — ${await transportPaymentAuditText(p)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
+  return { ok: true };
+}
+
+// ============================================================================
+// ---- "Other" payments to a driver (DriverPayment, 2026-10-29 Pay Transport → Transport Obligation: Other) ----
+// Cash paid to a managed Driver that is NOT tied to a dispatch's Transport obligation. Same lifecycle as Transport/Supplier Payments:
+//   Save → PENDING (no balance, no Available Cash effect; editable, deletable) · Approve → APPROVED + locked (counts once; the allocation
+//   snapshot is taken under the DRIVER's advisory lock) · Unapprove → back to PENDING (effect reversed, snapshot cleared).
+// Allocation (allocateDriverPayment, lib/transport.ts): the payment first reduces what is owed to the driver; the rest — the whole amount
+// when nothing is owed — is recorded as an amount Faraj owes the driver. Cash leaves for the FULL amount. No Transport obligation and no
+// Transport payment is ever created or altered by it.
+// ============================================================================
+const driverLockKey = (driverId: string) => `driverpay:${driverId}`;
+
+// What a driver's APPROVED "Other" payments have already taken off what they were owed, in one currency.
+async function driverOtherApplied(tx: Prisma.TransactionClient, driverId: string, currency: string): Promise<number> {
+  return (await tx.driverPayment.aggregate({ where: { driverId, currency, status: "approved" }, _sum: { appliedToOutstanding: true } }))._sum.appliedToOutstanding ?? 0;
+}
+
+// THE driver outstanding in one currency, from the authoritative rows — the same formula as applyDriverOpeningBalance:
+//   Opening Balance + Transport costs (dispatches this driver carried) − approved Transport payments − approved "Other" applied.
+async function driverOutstandingIn(tx: Prisma.TransactionClient, driverId: string, currency: string): Promise<number> {
+  const [opening, costs, paid, other] = await Promise.all([
+    tx.driverOpeningBalance.findUnique({ where: { driverId }, select: { amountCdf: true, amountUsd: true } }),
+    tx.transport.aggregate({ where: { currency, dispatch: { driverId, status: "approved" } }, _sum: { amount: true } }),
+    tx.transportPayment.aggregate({ where: { currency, status: "approved", transport: { dispatch: { driverId, status: "approved" } } }, _sum: { amount: true } }),
+    driverOtherApplied(tx, driverId, currency),
+  ]);
+  const openingAmount = currency === "USD" ? (opening?.amountUsd ?? 0) : (opening?.amountCdf ?? 0);
+  return openingAmount + (costs._sum.amount ?? 0) - (paid._sum.amount ?? 0) - other;
+}
+
+export type DriverPaymentInput = { driverId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string };
+
+function driverPaymentInputError(input: { amount: number; currency: string; notes?: string }): string | null {
+  if (!Number.isFinite(input.amount) || input.amount <= 0) return "Payment amount must be greater than zero.";
+  if (input.currency !== "CDF" && input.currency !== "USD") return "Currency must be CDF or USD.";
+  // There is no dispatch to explain an "Other" payment, so the payment details ARE the explanation.
+  if (!(input.notes ?? "").trim()) return "Enter the payment details (what this payment is for).";
+  return null;
+}
+const driverPaymentAuditText = (p: { amount: number; currency: string; date: Date; seq: number }, driverName: string) => `${driverName} (${driverPaymentNumber(p.seq)}) · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`;
+
+export async function createDriverPayment(input: DriverPaymentInput) {
+  const user = await requirePermission("suppliers", "create");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
+  if (!input.driverId) return { ok: false, error: "Driver is required." };
+  const inputError = driverPaymentInputError(input); if (inputError) return { ok: false, error: inputError };
+  const driver = await prisma.driver.findUnique({ where: { id: input.driverId }, select: { id: true, name: true } });
+  if (!driver) return { ok: false, error: "Driver not found." };
+  const date = parseBusinessDate(input.date);
+  let p;
+  try {
+    p = await withAdvisoryLock(LOCK.CREATE_DEDUP, driverLockKey(input.driverId), async (tx) => {
+      const dup = await tx.driverPayment.findFirst({ where: { driverId: input.driverId, amount: input.amount, currency: input.currency, createdAt: { gte: recentSubmitWindow() } } });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.driverPayment.create({
+        data: { driverId: input.driverId, amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), createdById: user.id, status: "pending", locked: false },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "DriverPayment", `Driver payment recorded (pending approval) — ${driverPaymentAuditText(p, driver.name)}`);
+  revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
+  await notifyUsers(await resolveAdminTierUserIds(), {
+    type: "transport-payment-pending", title: `Driver payment awaiting approval — ${driver.name}`,
+    body: `${money(p.amount, p.currency as "CDF" | "USD")} recorded, not yet deducted from Available Cash.`, href: "/suppliers/transport",
+  });
+  return { ok: true, id: p.id };
+}
+
+export type DriverPaymentUpdateInput = { id: string; version: number; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string };
+
+// Edits the EXISTING pending payment (never creates another); an approved one must be unapproved first, which re-requires approval.
+export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
+  const user = await requirePermission("suppliers", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "driverPayment", id: input.id });
+  if (futureDateError) return { ok: false, error: futureDateError };
+  const inputError = driverPaymentInputError(input); if (inputError) return { ok: false, error: inputError };
+  const existing = await prisma.driverPayment.findUnique({ where: { id: input.id }, include: { driver: { select: { name: true } } } });
+  if (!existing) return { ok: false, error: "Driver payment not found." };
+  if (existing.locked || existing.status === "approved") return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
+  const date = parseBusinessDate(input.date);
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, driverLockKey(existing.driverId), async (tx) => {
+      const claim = await tx.driverPayment.updateMany({
+        where: { id: input.id, version: input.version, locked: false, status: "pending" },
+        data: { amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), version: { increment: 1 } },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id: input.id } });
+  await audit(user.id, "update", "DriverPayment", `Driver payment updated — ${driverPaymentAuditText(p, existing.driver.name)}`);
+  revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
+  return { ok: true, id: p.id };
+}
+
+// Hard delete — only a pending (unlocked) payment, behind the user's own password; it never moved a balance or cash.
+export async function deleteDriverPayment(id: string, password: string) {
+  const user = await requirePermission("suppliers", "delete");
+  if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
+  const p = await prisma.driverPayment.findUnique({ where: { id }, include: { driver: { select: { name: true } } } });
+  if (!p) return { ok: false, error: "Driver payment not found." };
+  if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
+  const gone = await prisma.driverPayment.deleteMany({ where: { id, locked: false } });
+  if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
+  await audit(user.id, "delete", "DriverPayment", `Driver payment deleted — ${driverPaymentAuditText(p, p.driver.name)}`);
+  revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
+  return { ok: true };
+}
+
+// Approval is the ONLY moment a balance or Available Cash moves, exactly once: the pending → approved claim is a compare-and-set inside the
+// DRIVER's advisory lock, and the allocation is computed from the authoritative rows INSIDE that lock (never from anything the client sent).
+export async function approveDriverPayment(id: string) {
+  const user = await requirePermission("suppliers", "approve");
+  const existing = await prisma.driverPayment.findUnique({ where: { id }, select: { driverId: true } });
+  if (!existing) return { ok: false, error: "Driver payment not found." };
+  let split = { applied: 0, excess: 0 };
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, driverLockKey(existing.driverId), async (tx) => {
+      const current = await tx.driverPayment.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Driver payment not found.");
+      if (current.status === "approved") throw new RejectedError("This payment was already approved.");
+      const outstanding = await driverOutstandingIn(tx, current.driverId, current.currency);
+      split = allocateDriverPayment(outstanding, current.amount);
+      const claim = await tx.driverPayment.updateMany({
+        where: { id, status: "pending" },
+        data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id, appliedToOutstanding: split.applied, excessOwed: split.excess, version: { increment: 1 } },
+      });
+      if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id }, include: { driver: { select: { name: true } } } });
+  const cur = p.currency as "CDF" | "USD";
+  await audit(user.id, "approve", "DriverPayment", `Driver payment approved — ${driverPaymentAuditText(p, p.driver.name)} · applied to outstanding ${money(split.applied, cur)} · owed to driver ${money(split.excess, cur)}`);
+  revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers"); revalidatePath("/dashboard");
+  return { ok: true, applied: split.applied, excess: split.excess };
+}
+
+// Unapprove = unlock: back to pending and editable, the effect reversed (it stops counting once not approved), the snapshot cleared.
+export async function unapproveDriverPayment(id: string) {
+  const user = await requirePermission("suppliers", "edit");
+  const existing = await prisma.driverPayment.findUnique({ where: { id }, select: { driverId: true } });
+  if (!existing) return { ok: false, error: "Driver payment not found." };
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, driverLockKey(existing.driverId), async (tx) => {
+      const claim = await tx.driverPayment.updateMany({ where: { id, status: "approved" }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null, appliedToOutstanding: 0, excessOwed: 0, version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("Only an approved payment can be unapproved.");
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    console.error(err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+  const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id }, include: { driver: { select: { name: true } } } });
+  await audit(user.id, "unapprove", "DriverPayment", `Driver payment unapproved — ${driverPaymentAuditText(p, p.driver.name)}`);
+  revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers"); revalidatePath("/dashboard");
   return { ok: true };
 }
 
@@ -3029,8 +3215,10 @@ export async function updateDriver(input: DriverUpdateInput): Promise<{ ok: true
 export async function deleteDriver(id: string, password: string) {
   const user = await requirePermission("inventory", "edit");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const d = await prisma.driver.findUnique({ where: { id } });
+  const d = await prisma.driver.findUnique({ where: { id }, include: { _count: { select: { payments: true } } } });
   if (!d) return { ok: false, error: "Driver not found." };
+  // "Other" payments (DriverPayment, 2026-10-29) are financial history that must never be cascade-deleted — mark the driver Inactive instead.
+  if (d._count.payments > 0) return { ok: false, error: `${d.name} has payment history — mark the driver Inactive instead of deleting.` };
   await prisma.driver.delete({ where: { id } });
   await audit(user.id, "delete", "Driver", d.name);
   revalidatePath("/inventory/drivers");
@@ -3240,7 +3428,17 @@ export async function deleteDeclarerDispatch(id: string, password: string) {
   const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true, lines: { include: { product: true } } } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (existing.locked) return { ok: false, error: "This dispatch is approved and locked — unapprove it first to delete it." };
-  await prisma.declarerDispatch.delete({ where: { id } });
+  // A pending dispatch's transport was never an obligation; with the dispatch gone it must not resurface as an unlinked one (Transport.dispatchId is
+  // SetNull). Unpaid rows go with it; one that somehow has payments stays as unlinked history, as before.
+  // Integration audit (2026-10-29): a transport that carries only PENDING payments (they stay attached, hidden, while the dispatch is unapproved)
+  // goes with the dispatch too, payments included — otherwise it would resurface as an unlinked obligation. One with an APPROVED payment is real
+  // history (cash left): the dispatch can't be deleted over it.
+  if (await prisma.transportPayment.count({ where: { status: "approved", transport: { dispatchId: id } } }) > 0) return { ok: false, error: "This dispatch's transport has an approved payment — it can't be deleted. Unapprove that payment first." };
+  await prisma.$transaction([
+    prisma.transportPayment.deleteMany({ where: { transport: { dispatchId: id } } }),
+    prisma.transport.deleteMany({ where: { dispatchId: id } }),
+    prisma.declarerDispatch.delete({ where: { id } }),
+  ]);
   await audit(user.id, "delete", "DeclarerDispatch", `${existing.declarer.name} — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
   revalidateDeclarers();
   return { ok: true };
@@ -3307,6 +3505,8 @@ export async function unapproveDeclarerDispatch(id: string) {
   const existing = await prisma.declarerDispatch.findUnique({ where: { id }, include: { declarer: true } });
   if (!existing) return { ok: false, error: "Dispatch not found." };
   if (existing.status === "pending") return { ok: false, error: "This dispatch is already pending." };
+  // Unapproving removes its transport from every balance, so it can't be done once an approved payment has settled part of it.
+  if (await prisma.transportPayment.count({ where: { status: "approved", transport: { dispatchId: id } } }) > 0) return { ok: false, error: "Cannot unapprove — an approved transport payment already exists for this dispatch. Unapprove that payment first." };
   // 2026-10-19: unapproving takes this dispatch's goods back OUT of Central Stock (only approved
   // dispatches count there — getWarehouseStockMaps). It is the supported first step for reversing a
   // purchase whose goods were already dispatched, so it must itself respect the Central Stock
@@ -9637,7 +9837,10 @@ export async function getManagementSuggestions(access: BranchAccess): Promise<At
 
   // Supplier — large outstanding balance (reuses the exact canonical balance function every
   // other supplier screen uses; never re-derives it). Company-wide by nature.
-  const [suppliers, rankingRate] = await Promise.all([getSuppliersWithBalances(), getCurrentExchangeRate()]);
+  // Audit 2026-10-29: supplier balances are Suppliers-module finance data — only a caller who may view Suppliers is shown (or even has computed) this
+  // item. It used to reach every Tasks viewer, including a branch-restricted Branch Manager who cannot open Suppliers at all.
+  const canSeeSuppliers = await hasPermission(user.id, "suppliers", "view");
+  const [suppliers, rankingRate] = await Promise.all([canSeeSuppliers ? getSuppliersWithBalances() : Promise.resolve([]), canSeeSuppliers ? getCurrentExchangeRate() : Promise.resolve(null)]);
   // Debt (what we owe) is the NEGATIVE side of the balance — see foldOpeningBalance's own
   // sign-convention comment. Sorted ascending to surface the most-negative (most owed) first.
   // Ranking only (no amount shown comes from this): USD is weighed via the current company rate
@@ -9660,7 +9863,7 @@ export async function getManagementSuggestions(access: BranchAccess): Promise<At
   // against.
   const today = startOfToday(await getConfiguredTimezone());
   const accessibleBranches = await prisma.branch.findMany({
-    where: { type: "branch", active: true, ...branchWhere(access) },
+    where: { type: "branch", active: true, ...branchIdWhere(access) },
     select: { id: true, name: true },
   });
   const accessibleBranchIds = new Set(accessibleBranches.map((b) => b.id));

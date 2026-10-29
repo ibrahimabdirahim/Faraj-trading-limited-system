@@ -194,8 +194,8 @@ describe("1. statement (pure) — BBF, running balance, current balance; one sta
     assert.match(lib, /return r\.affectsBranchBalance \? -r\.amount : expenseBalanceEffect\(r\);/, "a settlement subtracts; a general expense keeps its recorded direction");
     assert.match(lib, /running \+= statementEffect\(r\);/, "each line moves the balance by the report's own rule");
     const fold = code("lib/expenses.ts");
-    assert.match(fold, /const effect = expenseBalanceEffect\(e\);\s*if \(existing\) \{ existing\.periodActivity \+= effect; existing\.endingBalance \+= effect; continue; \}/, "the canonical fold is as committed");
-    assert.equal((fold.match(/\? -e\.amount/g) ?? []).length, 1, "no second sign rule in the canonical reader");
+    assert.match(fold, /const effect = filters\.settlementSubtracts && e\.affectsBranchBalance \? -e\.amount : expenseBalanceEffect\(e\);\s*if \(existing\) \{ existing\.periodActivity \+= effect; existing\.endingBalance \+= effect; continue; \}/, "the canonical fold: the stored direction, plus the report-only settlementSubtracts switch (off by default, 2026-10-29)");
+    assert.equal((fold.match(/\? -e\.amount/g) ?? []).length, 2, "the stored-direction rule plus the one report-only settlementSubtracts switch — no other sign rule in the canonical reader");
   });
 });
 
@@ -682,5 +682,17 @@ describe("4. accounting isolation — generating the report changes nothing", ()
     const ledger = (await getCashLedger({ from: parseBusinessDate("2026-09-01"), to: parseBusinessDate("2026-10-01") })).filter((r) => r.type === "Company Expense");
     assert.equal(ledger.some((r) => r.outCdf === 100_000 && /Fuel/.test(JSON.stringify(r))), false, "the settlement is NOT in the cash ledger");
     assert.ok(ledger.some((r) => r.outCdf === 20_000 && new RegExp(tag.replace(/[[\]]/g, "\\$&")).test(JSON.stringify(r))), "the approved general expense IS in the cash ledger");
+  });
+});
+
+describe("3g. the Reports Center's expense balances use the SAME direction as this statement (2026-10-29, real database)", () => {
+  test("with settlementSubtracts the Reports Center's category balance equals the statement's Current bal; the default (canonical) fold is unchanged", async (t) => {
+    if (!dbAvailable || !fx) return t.skip(skipReason);
+    const [s] = await getExpenseStatement({ from: "2026-09-01", to: "2026-09-30", categoryId: fx.cat, currency: "CDF" });
+    const sum = (rows: Awaited<ReturnType<typeof getExpenseCategoryBalances>>) => rows.filter((b) => b.currency === "CDF").reduce((a, b) => a + b.endingBalance, 0);
+    const range: [Date, Date] = [parseBusinessDate("2026-09-01"), parseBusinessDate("2026-10-01")];
+    assert.equal(sum(await getExpenseCategoryBalances(...range, { categoryId: fx.cat, settlementSubtracts: true })), s.currentBalance, "reports = statement (227,000 − 100,000 + 20,000)");
+    assert.equal(sum(await getExpenseCategoryBalances(...range, { categoryId: fx.cat })), 347_000, "the default fold still adds the settlement");
+    assert.match(code("lib/reports.ts"), /getExpenseCategoryBalances\(from, to, \{ branchId: filters\.branchId, branchIds: filters\.branchIds, settlementSubtracts: true \}\)/);
   });
 });

@@ -16,6 +16,7 @@ import { prisma } from "../lib/db";
 import {
   getTransportPayableRows, getTransportOpeningBalances, foldTransportTotals, flattenTransportPaymentHistory,
   transportPaymentAmountError,
+  getDriverOtherPayments, foldDriverOtherPayments,
 } from "../lib/transport";
 import { getReportTable } from "../lib/reports";
 
@@ -360,7 +361,7 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
           const after = await getReportTable("transport", {});
           const afterOutstandingCdf = Number(after.totals![10]);
           assert.ok(Math.abs(afterOutstandingCdf - beforeOutstandingCdf - 25_000) < 1e-6, "the report's own Outstanding CDF total moved by exactly the new opening balance");
-          const canonical = foldTransportTotals(await getTransportPayableRows(), await getTransportOpeningBalances()).find((x) => x.currency === "CDF")!;
+          const canonical = foldTransportTotals(await getTransportPayableRows(), await getTransportOpeningBalances(), foldDriverOtherPayments(await getDriverOtherPayments())).find((x) => x.currency === "CDF")!;
           assert.ok(Math.abs(afterOutstandingCdf - canonical.outstanding) < 1e-6, "report total === foldTransportTotals — the one canonical calculation, company-wide");
         });
       });
@@ -406,7 +407,7 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
     assert.match(fn, /getTransportPayableRows\(\{ from, to \}\)/);
-    assert.match(fn, /foldTransportTotals\(transports, openingBalances\)/);
+    assert.match(fn, /foldTransportTotals\(transports, openingBalances, otherAmounts\)/);
   });
 });
 
@@ -442,7 +443,7 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
     const page = read("app/(app)/suppliers/transport/page.tsx");
     assert.match(page, /getTransportOpeningBalances\(\)/);
     assert.doesNotMatch(page, /<TransportBalanceSummary /, "2026-10-01: removed from the page");
-    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canEdit=\{canEdit\} canApprove=\{canApprove\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
+    assert.match(page, /<TransportWorkspace rows=\{rows\} drivers=\{drivers\} otherPayments=\{otherPayments\} openingBalances=\{openingBalances\} sources=\{sources\} canCreate=\{canCreate\} canEdit=\{canEdit\} canApprove=\{canApprove\} canDelete=\{canDelete\} canExport=\{canExport\} canManageDrivers=\{canManageDrivers\} tz=\{tz\} \/>/);
     // 2026-09-26: TransportBalanceSummary.tsx no longer renders an edit button at all — see that
     // file's own test coverage above for the removal and why the underlying figure is unchanged.
     const summary = read("components/suppliers/TransportBalanceSummary.tsx");

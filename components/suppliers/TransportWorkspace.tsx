@@ -3,7 +3,7 @@ import Icon from "@/components/shared/Icon";
 import PaymentsTypeSwitch from "./PaymentsTypeSwitch";
 import DriversListPanel, { type DriverListEntry } from "./DriversListPanel";
 import SavedTransportPaymentsPanel from "./SavedTransportPaymentsPanel";
-import type { TransportPayableRow, TransportOpeningBalanceRow, TransportSourceOption } from "@/lib/transport";
+import type { TransportPayableRow, TransportOpeningBalanceRow, TransportSourceOption, DriverOtherPaymentRow } from "@/lib/transport";
 
 // The Transport page's ONE content area (2026-09-25 redesign): the SAME segmented switch the
 // Payments page uses (PaymentsTypeSwitch, brand variant), exactly TWO tabs, Drivers List as the
@@ -16,16 +16,16 @@ import type { TransportPayableRow, TransportOpeningBalanceRow, TransportSourceOp
 // obligations list was removed from this page (the Transport records and calculations are untouched;
 // obligations are still recorded from the Purchase / Declarer Dispatch screens). Never a second
 // query, never a second record, never a second formula.
-export default function TransportWorkspace({ rows, drivers, canCreate, canEdit = false, canApprove = false, canDelete, canExport, canManageDrivers, tz }: {
-  rows: TransportPayableRow[]; drivers: DriverListEntry[]; openingBalances: TransportOpeningBalanceRow[]; sources: TransportSourceOption[];
+export default function TransportWorkspace({ rows, drivers, otherPayments = [], canCreate, canEdit = false, canApprove = false, canDelete, canExport, canManageDrivers, tz }: {
+  rows: TransportPayableRow[]; drivers: DriverListEntry[]; otherPayments?: DriverOtherPaymentRow[]; openingBalances: TransportOpeningBalanceRow[]; sources: TransportSourceOption[];
   canCreate: boolean; canEdit?: boolean; canApprove?: boolean; canDelete: boolean; canExport?: boolean; canManageDrivers?: boolean; tz: string;
 }) {
   return (
     <PaymentsTypeSwitch
       idPrefix="transport" label="Transport views" variant="brand" unmountInactive
       tabs={[
-        { key: "drivers", label: "Drivers List", icon: <Icon name="user" size={16} />, action: null, panel: <DriversListPanel drivers={drivers} rows={rows} canManageDrivers={canManageDrivers} /> },
-        { key: "transactions", label: "Transport Transactions", icon: <Icon name="truck" size={16} />, action: null, panel: <SavedTransportPaymentsPanel rows={rows} drivers={drivers} canCreate={canCreate} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} /> },
+        { key: "drivers", label: "Drivers List", icon: <Icon name="user" size={16} />, action: null, panel: <DriversListPanel drivers={drivers} rows={rows} otherPayments={otherPayments} canManageDrivers={canManageDrivers} /> },
+        { key: "transactions", label: "Transport Transactions", icon: <Icon name="truck" size={16} />, action: null, panel: <SavedTransportPaymentsPanel rows={rows} drivers={drivers} otherPayments={otherPayments} canCreate={canCreate} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} /> },
       ]}
     />
   );

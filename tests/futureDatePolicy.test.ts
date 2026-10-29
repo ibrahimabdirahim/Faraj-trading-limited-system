@@ -28,7 +28,7 @@ afterEach(() => mock.timers.reset());
 // Every action that records an actual transaction. `null` = create; a model name = update.
 const GUARDED: Record<string, string | null> = {
   createGoodsReceipt: null, updateGoodsReceipt: "goodsReceipt", createSupplierPurchase: null, updateSupplierPurchase: "supplierPurchase",
-  createTransport: null, createTransportPayment: null, updateTransportPayment: "transportPayment", createBranchExpenseRecord: null,
+  createTransport: null, createTransportPayment: null, updateTransportPayment: "transportPayment", createDriverPayment: null, updateDriverPayment: "driverPayment", createBranchExpenseRecord: null,
   createDeclarerPayment: null, updateDeclarerPayment: "declarerPayment", createDeclarerDispatch: null, updateDeclarerDispatch: "declarerDispatch",
   createSupplierPayment: null, updateSupplierPayment: "supplierPayment", createSupplierGoodsSettlement: null, updateSupplierGoodsSettlement: "supplierGoodsSettlement",
   createCurrencyConversion: null, updateCurrencyConversion: "currencyConversion", createCustomerSale: null, updateCustomerSale: "customerSale",
@@ -101,8 +101,8 @@ describe("2. the server's 'today' is the Africa/Lubumbashi day — at CAT midnig
 describe("3. where it is enforced, and where it deliberately is not (source)", () => {
   const actions = code("app/actions.ts");
   const body = (fn: string) => { const i = actions.indexOf(`export async function ${fn}(`); assert.ok(i >= 0, fn); const n = actions.indexOf("\nexport async function ", i + 10); return actions.slice(i, n === -1 ? undefined : n); };
-  test("all 32 transaction actions check the date on the server, straight after the permission check and before anything is read or written", () => {
-    assert.equal(Object.keys(GUARDED).length, 32);
+  test("all 34 transaction actions check the date on the server, straight after the permission check and before anything is read or written", () => {
+    assert.equal(Object.keys(GUARDED).length, 34);
     for (const [fn, model] of Object.entries(GUARDED)) {
       const b = body(fn);
       const call = model ? `futureTransactionDateError(input.date, { model: "${model}", id: input.id })` : "futureTransactionDateError(input.date)";
@@ -112,7 +112,7 @@ describe("3. where it is enforced, and where it deliberately is not (source)", (
       assert.ok(perm >= 0 && perm < guard, `${fn}: permission first`);
       assert.ok(firstDb === -1 || guard < firstDb, `${fn}: checked before any database work`);
     }
-    assert.equal((actions.match(/futureTransactionDateError\(/g) ?? []).length, 32, "no action is guarded that is not listed here");
+    assert.equal((actions.match(/futureTransactionDateError\(/g) ?? []).length, 34, "no action is guarded that is not listed here");
   });
   test("every other action that takes a date is a listed exception — a new date-bearing action must be classified one way or the other", () => {
     const withDate = [...actions.matchAll(/\nexport async function (\w+)\(/g)].map((m) => m[1]).filter((fn) => /\b(create|update|save|set)[A-Z]/.test(fn) && /parseBusinessDate\(|parse\w*OpeningBalanceInput\(|parseZonedDateTime\(/.test(body(fn)));
@@ -126,7 +126,7 @@ describe("3. where it is enforced, and where it deliberately is not (source)", (
   test("the forms cap the picker at the canonical business date (a convenience — the server above is the authority) and show the server's message", () => {
     for (const f of ["components/suppliers/PaySupplierForm.tsx", "components/suppliers/PayDeclarerForm.tsx", "components/suppliers/RecordPurchaseForm.tsx", "components/suppliers/RecordGoodsSettlementForm.tsx",
       "components/suppliers/DeclarerDispatchForm.tsx", "components/suppliers/RecordTransportForm.tsx", "components/suppliers/RecordTransportButton.tsx", "components/suppliers/PayTransportButton.tsx",
-      "components/suppliers/RecordTransportPaymentForm.tsx", "components/customers/RecordSaleForm.tsx", "components/customers/ReceiveCustomerPaymentForm.tsx", "components/expenses/NewExpenseForm.tsx",
+      "components/suppliers/RecordTransportPaymentForm.tsx", "components/suppliers/EditDriverPaymentButton.tsx", "components/customers/RecordSaleForm.tsx", "components/customers/ReceiveCustomerPaymentForm.tsx", "components/expenses/NewExpenseForm.tsx",
       "components/branches/accounts/RecordBranchPaymentForm.tsx", "components/branches/accounts/RecordBranchGoodsSettlementForm.tsx", "components/branches/accounts/RecordBranchDispatchForm.tsx",
       "components/branches/accounts/RecordBranchToBranchPaymentForm.tsx", "components/branch-manager/BranchExpenseForm.tsx", "components/finance/AddConvertedUsdForm.tsx", "components/finance/EditConversionForm.tsx"]) {
       const src = code(f);
@@ -142,7 +142,7 @@ describe("3. where it is enforced, and where it deliberately is not (source)", (
 describe("3b. the error is shown beside the date field it is about (source)", () => {
   const FORMS = ["components/suppliers/PaySupplierForm.tsx", "components/suppliers/PayDeclarerForm.tsx", "components/suppliers/RecordPurchaseForm.tsx", "components/suppliers/RecordGoodsSettlementForm.tsx",
     "components/suppliers/DeclarerDispatchForm.tsx", "components/suppliers/RecordTransportForm.tsx", "components/suppliers/RecordTransportButton.tsx", "components/suppliers/PayTransportButton.tsx",
-    "components/suppliers/RecordTransportPaymentForm.tsx", "components/customers/RecordSaleForm.tsx", "components/customers/ReceiveCustomerPaymentForm.tsx", "components/expenses/NewExpenseForm.tsx",
+    "components/suppliers/RecordTransportPaymentForm.tsx", "components/suppliers/EditDriverPaymentButton.tsx", "components/customers/RecordSaleForm.tsx", "components/customers/ReceiveCustomerPaymentForm.tsx", "components/expenses/NewExpenseForm.tsx",
     "components/branches/accounts/RecordBranchPaymentForm.tsx", "components/branches/accounts/RecordBranchGoodsSettlementForm.tsx", "components/branches/accounts/RecordBranchDispatchForm.tsx",
     "components/branches/accounts/RecordBranchToBranchPaymentForm.tsx", "components/branch-manager/BranchExpenseForm.tsx", "components/finance/AddConvertedUsdForm.tsx", "components/finance/EditConversionForm.tsx"];
   test("all 19 transaction forms render the shared field error directly after the transaction-date input — and only there", () => {

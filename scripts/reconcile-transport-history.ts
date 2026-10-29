@@ -29,7 +29,7 @@
 // Usage:  npx tsx scripts/reconcile-transport-history.ts          (summary + every finding)
 //         npx tsx scripts/reconcile-transport-history.ts --json   (machine-readable)
 import { prisma } from "../lib/db";
-import { getTransportPayableRows, foldTransportTotals, getTransportOpeningBalances, foldTransportByDriver, applyDriverOpeningBalance, dispatchDriverSnapshot } from "../lib/transport";
+import { getTransportPayableRows, foldTransportTotals, getTransportOpeningBalances, foldTransportByDriver, applyDriverOpeningBalance, dispatchDriverSnapshot, getDriverOtherPayments, foldDriverOtherPayments } from "../lib/transport";
 import { lineTransportFromPerUnit, lineTransportPerUnit } from "../lib/lineTransport";
 import { getDrivers } from "../lib/drivers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
@@ -47,16 +47,17 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   const counts: Record<string, number> = {};
   const note = (check: string, severity: Finding["severity"], detail: string) => findings.push({ check, severity, detail });
 
-  const [transports, purchaseLines, dispatchLines, dispatches, drivers, openings, payments] = await Promise.all([
-    prisma.transport.findMany({ select: { id: true, seq: true, purchaseId: true, dispatchId: true, lineAllocated: true, amount: true, currency: true, transporterName: true, payments: { select: { amount: true } } } }),
+  const [transports, purchaseLines, dispatchLines, dispatches, drivers, openings, payments, otherPaymentCount] = await Promise.all([
+    prisma.transport.findMany({ select: { id: true, seq: true, purchaseId: true, dispatchId: true, lineAllocated: true, amount: true, currency: true, transporterName: true, dispatch: { select: { status: true } }, payments: { select: { amount: true } } } }),
     prisma.supplierPurchaseLine.findMany({ select: { purchaseId: true, quantity: true, transportCost: true, purchase: { select: { voidedAt: true } } } }),
     prisma.declarerDispatchLine.findMany({ select: { dispatchId: true, quantity: true, transportCost: true } }),
     prisma.declarerDispatch.findMany({ select: { id: true, driverId: true, driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } }),
     prisma.driver.findMany({ select: { id: true, name: true, driverNo: true } }),
     prisma.driverOpeningBalance.findMany(),
     prisma.transportPayment.count({ where: { status: "approved" } }),
+    prisma.driverPayment.count({ where: { status: "approved" } }), // "Other" driver payments sit in the same Cash Flow entry type
   ]);
-  counts.transports = transports.length; counts.transportPayments = payments;
+  counts.transports = transports.length; counts.transportPayments = payments; counts.otherDriverPayments = otherPaymentCount;
   counts.purchaseLines = purchaseLines.length; counts.dispatchLines = dispatchLines.length;
   counts.dispatches = dispatches.length; counts.drivers = drivers.length; counts.driverOpeningBalances = openings.length;
 
@@ -127,32 +128,34 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   // T7 — driver outstanding folds exactly.
   const rows = await getTransportPayableRows();
   const byDriver = foldTransportByDriver(rows);
+  const otherAmounts = foldDriverOtherPayments(await getDriverOtherPayments()); // approved "Other" driver payments (2026-10-29)
   const openingByDriver = new Map(openings.map((o) => [o.driverId, o]));
   let t7Mismatch = 0;
   for (const d of drivers) {
-    const folded = applyDriverOpeningBalance(byDriver.filter((t) => t.driverId === d.id), openingByDriver.get(d.id) ?? null, d);
-    for (const f of folded) if (!near(f.outstanding, f.openingBalance + f.transportCost - f.paid)) { t7Mismatch++; note("T7", "error", `${d.name} ${f.currency}: outstanding ${f.outstanding} ≠ ${f.openingBalance} + ${f.transportCost} − ${f.paid}`); }
+    const folded = applyDriverOpeningBalance(byDriver.filter((t) => t.driverId === d.id), openingByDriver.get(d.id) ?? null, d, otherAmounts);
+    for (const f of folded) if (!near(f.outstanding, f.openingBalance + f.transportCost - f.paid - f.otherApplied)) { t7Mismatch++; note("T7", "error", `${d.name} ${f.currency}: outstanding ${f.outstanding} ≠ ${f.openingBalance} + ${f.transportCost} − ${f.paid}`); }
   }
   const listed = await getDrivers({ withTransport: true });
   for (const d of listed) for (const t of d.transport) {
-    const f = applyDriverOpeningBalance(byDriver.filter((x) => x.driverId === d.id), openingByDriver.get(d.id) ?? null, d).find((x) => x.currency === t.currency);
+    const f = applyDriverOpeningBalance(byDriver.filter((x) => x.driverId === d.id), openingByDriver.get(d.id) ?? null, d, otherAmounts).find((x) => x.currency === t.currency);
     if (!f || !near(f.outstanding, t.outstanding)) { t7Mismatch++; note("T7", "error", `${d.name} ${t.currency}: Drivers List outstanding ${t.outstanding} ≠ fold ${f?.outstanding}`); }
   }
   counts.t7DriverFoldMismatches = t7Mismatch;
   counts.driversWithOpeningBalance = drivers.filter((d) => openingByDriver.has(d.id)).length;
 
   // T8 — company totals and Cash Flow.
-  const totals = foldTransportTotals(rows, await getTransportOpeningBalances());
+  const totals = foldTransportTotals(rows, await getTransportOpeningBalances(), otherAmounts);
   let t8Mismatch = 0;
   for (const cur of ["CDF", "USD"] as const) {
-    const raw = transports.filter((t) => t.currency === cur);
+    // a pending dispatch's transport is not an obligation yet (APPROVED_SOURCE_WHERE, lib/transport.ts)
+    const raw = transports.filter((t) => t.currency === cur && (!t.dispatch || t.dispatch.status === "approved"));
     const rawCost = raw.reduce((a, t) => a + t.amount, 0), rawPaid = raw.reduce((a, t) => a + t.payments.reduce((x, p) => x + p.amount, 0), 0);
     const t = totals.find((x) => x.currency === cur);
     if ((raw.length > 0 || t) && (!t || !near(t.transportCost, rawCost) || !near(t.paid, rawPaid))) { t8Mismatch++; note("T8", "error", `${cur}: foldTransportTotals cost/paid ${t?.transportCost}/${t?.paid} ≠ raw ${rawCost}/${rawPaid}`); }
   }
   const ledgerTransportPayments = (await getCashLedger({})).filter((e) => e.type === "Transport Payment").length;
   counts.t8CashFlowTransportPaymentEntries = ledgerTransportPayments;
-  if (ledgerTransportPayments !== payments) { t8Mismatch++; note("T8", "error", `Cash Flow has ${ledgerTransportPayments} Transport Payment entries but ${payments} TransportPayment rows exist`); }
+  if (ledgerTransportPayments !== payments + otherPaymentCount) { t8Mismatch++; note("T8", "error", `Cash Flow has ${ledgerTransportPayments} Transport Payment entries but ${payments} TransportPayment + ${otherPaymentCount} DriverPayment rows exist`); }
   counts.t8TotalsMismatches = t8Mismatch;
 
   // T9 — valuation identities.

@@ -5,6 +5,7 @@ import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import ProductQuickEntry, { type ProductOption } from "@/components/shared/ProductQuickEntry";
+import { purchaseStockHint } from "@/lib/centralStockLineCheck";
 import { transportInCurrency, lineTransportFromPerUnit } from "@/lib/lineTransport";
 
 export { transportInCurrency };
@@ -91,7 +92,7 @@ export function transactionLineTransport(l: TransactionLine): number {
 export default function TransactionProductLines({
   lines, onChange, products, onProductCreated, canCreateProduct, requireProductSelection,
   currency, priceMode, declarationMode, addLabel = "Add Product", quantityLabel = "Qty",
-  showConvertedValue = false, exchangeRate = null, transportMode = "hidden", transportCurrency,
+  showConvertedValue = false, exchangeRate = null, transportMode = "hidden", transportCurrency, availableStock,
 }: {
   lines: TransactionLine[];
   onChange: (lines: TransactionLine[]) => void;
@@ -118,6 +119,9 @@ export default function TransactionProductLines({
   // byte-for-byte what it was for every other consumer.
   transportMode?: LineFieldMode;
   transportCurrency?: "CDF" | "USD";
+  // Opt-in (Supplier → New Purchase only): the Central Stock on hand under each chosen product, as the Goods Dispatch form shows it.
+  // undefined = off, so every other consumer renders exactly as before.
+  availableStock?: Record<string, number> | null | "error";
 }) {
   function updateLine(i: number, patch: Partial<TransactionLine>) {
     onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -202,6 +206,10 @@ export default function TransactionProductLines({
                       requireSelection={requireProductSelection}
                       placeholder="e.g. Bunga, Cement, Diesel…"
                     />
+                    {availableStock !== undefined && (() => {
+                      const hint = purchaseStockHint(l, availableStock, products.find((p) => p.id === l.productId)?.unit);
+                      return hint ? <div className={`central-stock-hint${hint.tone === "zero" ? " is-short" : ""}`} data-stock-hint={hint.tone}>{hint.text}</div> : null;
+                    })()}
                   </td>
                   <td className="num"><input className="field num" placeholder="0" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} /></td>
                   {priceMode !== "hidden" && (

@@ -35,7 +35,7 @@ export function futureBusinessDateError(date: string, today: string): string | n
 
 // The models whose `date` is an actual transaction date.
 export type TransactionDateModel =
-  | "goodsReceipt" | "supplierPurchase" | "transportPayment" | "declarerPayment" | "declarerDispatch" | "supplierPayment"
+  | "goodsReceipt" | "supplierPurchase" | "transportPayment" | "driverPayment" | "declarerPayment" | "declarerDispatch" | "supplierPayment"
   | "supplierGoodsSettlement" | "currencyConversion" | "customerSale" | "customerPayment" | "companyExpense"
   | "branchGoodsDispatch" | "branchGoodsSettlement" | "branchPayment";
 

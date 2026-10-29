@@ -14,7 +14,8 @@
 //   Suppliers / Branches / Customers / Declarers  = the CLOSING BALANCE as at the end of `to`
 //     (every eligible transaction dated on or before `to`, folded by the canonical balance
 //     functions). It is a balance, not a period movement — the start date does not change it.
-//   Central Stock / Declarer Stock / Expenses / Cash / Transport = always the live figure as of
+//   Expenses = the APPROVED expense records (the Expenses module's own) dated inside the period; all-time when no period.
+//   Central Stock / Declarer Stock / Cash / Transport = always the live figure as of
 //     today; no historical reconstruction exists for them anywhere in this app.
 // Both facts are spelled out in the heading rather than implied by the row layout.
 import { isValidBusinessDate, formatBusinessDate, compareBusinessDates } from "./businessDate";
@@ -87,7 +88,7 @@ export type GeneralReportScope = {
 };
 
 export const BALANCE_ROWS_LABEL = "Suppliers/Branches/Customers/Declarers";
-export const TODAY_ROWS_LABEL = "Central Stock/Declarer Stock/Expenses/Cash/Transport";
+export const TODAY_ROWS_LABEL = "Central Stock/Declarer Stock/Cash/Transport";
 
 // One sentence, no " — " (it travels inside the exported "Period:" line): which rows, how much
 // CDF (signed, in each row's own account convention), and why. Each amount appears exactly once.
@@ -107,7 +108,7 @@ export function describeGeneralReportScope(period: GeneralReportPeriod | null, t
   const rateNote = missingRateNote(unconverted);
   if (!period) {
     const balanceNote = `${BALANCE_ROWS_LABEL}: current balances as of today (${todayLabel})`;
-    const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel})`;
+    const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}); Expenses: all approved expenses`;
     return {
       periodText: `as of ${todayLabel}`,
       subtitle: `Current financial and inventory position — as of ${todayLabel}`,
@@ -120,7 +121,7 @@ export function describeGeneralReportScope(period: GeneralReportPeriod | null, t
   const balanceNote = single
     ? `${BALANCE_ROWS_LABEL}: closing balances as at the end of ${closing} (single date)`
     : `${BALANCE_ROWS_LABEL}: closing balances as at the end of ${closing} (selected period ${label}; the start date does not change a closing balance)`;
-  const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}), not scoped to the selected period`;
+  const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}), not scoped to the selected period; Expenses: approved expenses dated ${label}`;
   return { periodText: label, subtitle: `${BALANCE_ROWS_LABEL} — ${label}`, balanceNote, todayNote, closingLabel: closing, rateNote };
 }
 

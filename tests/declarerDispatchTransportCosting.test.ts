@@ -182,8 +182,8 @@ describe("approval captures the rate, refuses a silent omission, and keeps its l
   });
   test("Central Stock reads the captured rate for the dispatch leg and the landed cost; the migration is additive", () => {
     const lib = code("lib/distribution.ts");
-    assert.match(lib, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;/); assert.match(lib, /const historical = l\.dispatch\.exchangeRate \?\? undefined;/);
-    assert.match(lib, /costFrom\(unitWithTransport, l\.currency, productCurrency, historical\), dispatchShare \? costFrom\(dispatchShare, l\.currency, productCurrency, historical\) : undefined\)/);
+    assert.match(lib, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;/); assert.match(lib, /const sourceRate = l\.dispatch\.exchangeRate \?\? sourceRates\.get\(l\.dispatch\.declarerId\)\?\.get\(l\.productId\)\?\.\[l\.currency === "USD" \? "USD" : "CDF"\] \?\? null;\s+const historical = sourceRate \?\? undefined;/); // 2026-10-30: no captured rate → the source purchases\' recorded rates (lib/centralSourceRate.ts), never today\'s
+    assert.match(lib, /costFrom\(unitWithTransport, l\.currency, productCurrency, historical\), dispatchShare \? costFrom\(dispatchShare, l\.currency, productCurrency, historical\) : undefined,\s*orGap\(costGap\(unitWithTransport, l\.currency, sourceRate\), transportGap\(l, l\.currency, transportCurrency, l\.dispatch\.exchangeRate \?\? sourceRate\)\)\);/); // 2026-10-29: + the rate-gap flag (presentation only — no cost changes)
     const sql = read("database/prisma/migrations/20261007150000_declarer_dispatch_exchange_rate/migration.sql");
     assert.match(sql, /ALTER TABLE "DeclarerDispatch" ADD COLUMN "exchangeRate" DOUBLE PRECISION;/);
     assert.doesNotMatch(sql.split("\n").filter((l) => !l.startsWith("--")).join("\n"), /UPDATE|DELETE|DROP|DEFAULT|NOT NULL/i);

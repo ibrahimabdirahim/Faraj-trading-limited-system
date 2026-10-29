@@ -10,12 +10,13 @@ import ExportToolbar from "@/components/shared/ExportToolbar";
 import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { toast } from "@/lib/toast";
 import { fmtDate, money } from "@/lib/format";
-import { splitSavedTransportPayments, transportNumber, transportPaymentNumber, type SavedTransportPayment, type TransportPayableRow } from "@/lib/transport";
-import { approveTransportPayment, unapproveTransportPayment, deleteTransportPayment } from "@/app/actions";
+import { splitSavedTransportPayments, transportNumber, transportPaymentNumber, driverPaymentNumber, type SavedTransportPayment, type TransportPayableRow, type DriverOtherPaymentRow } from "@/lib/transport";
+import { approveTransportPayment, unapproveTransportPayment, deleteTransportPayment, approveDriverPayment, unapproveDriverPayment, deleteDriverPayment } from "@/app/actions";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import PayTransportButton from "./PayTransportButton";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 import TransportDetailModal from "./TransportDetailModal";
+import EditDriverPaymentButton from "./EditDriverPaymentButton";
 import type { DriverListEntry } from "./DriversListPanel";
 
 // The Transport Transactions tab's saved-payment table (2026-10-01) — a deliberate copy of the saved
@@ -79,31 +80,91 @@ function RowActions({ p, canEdit, canApprove, canDelete, onView, tz }: { p: Save
   );
 }
 
+// Row actions for an "Other" payment to a driver (no dispatch behind it): same lifecycle as above —
+// pending → Edit · Approve · Delete; approved → Unlock. The server actions re-check permission and status.
+function OtherRowActions({ p, canEdit, canApprove, canDelete, tz }: { p: DriverOtherPaymentRow; canEdit: boolean; canApprove: boolean; canDelete: boolean; tz: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  async function run(fn: () => Promise<{ ok: boolean; error?: string }>, okTitle: string, errTitle: string) {
+    setBusy(true);
+    try {
+      const res = await fn();
+      if (!res.ok) { toast(errTitle, res.error ?? "Please try again.", "err"); return; }
+      toast(okTitle, `${p.driverName} · ${money(p.amount, p.currency)}`);
+      router.refresh();
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      toast(errTitle, "Something went wrong. Please try again.", "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+      {!p.locked && canEdit && <EditDriverPaymentButton payment={p} tz={tz} />}
+      {p.status === "pending" && canApprove && (
+        <button type="button" className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={() => run(() => approveDriverPayment(p.id), "Driver payment approved", "Could not approve")}><Icon name="check" size={15} /></button>
+      )}
+      {p.locked ? (
+        canEdit && <button type="button" className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={() => run(() => unapproveDriverPayment(p.id), "Driver payment unapproved — back to pending", "Could not unapprove")}><Icon name="unlock" size={15} /></button>
+      ) : (
+        canDelete && <button type="button" className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
+      )}
+      {confirmDelete && (
+        <ConfirmDeleteModal
+          title="Delete this driver payment?"
+          description="This payment is still pending, so no balance or Available Cash has moved. Deleting it can't be undone."
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={(password) => deleteDriverPayment(p.id, password)}
+          onSuccess={() => { setConfirmDelete(false); toast("Driver payment deleted", p.driverName); router.refresh(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+type Entry = { kind: "dispatch"; p: SavedTransportPayment } | { kind: "other"; p: DriverOtherPaymentRow };
+const entryCurrency = (e: Entry) => (e.kind === "dispatch" ? e.p.transportCurrency : e.p.currency);
+const entryName = (e: Entry) => (e.kind === "dispatch" ? e.p.transporterName : e.p.driverName);
+
 const PAY_FILTERS = { q: "", from: "", to: "", status: "all" };
 
-export default function SavedTransportPaymentsPanel({ rows, drivers, canCreate, canEdit, canApprove, canDelete, canExport = false, tz }: {
-  rows: TransportPayableRow[]; drivers: DriverListEntry[]; canCreate: boolean; canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; tz: string;
+export default function SavedTransportPaymentsPanel({ rows, drivers, otherPayments = [], canCreate, canEdit, canApprove, canDelete, canExport = false, tz }: {
+  rows: TransportPayableRow[]; drivers: DriverListEntry[]; otherPayments?: DriverOtherPaymentRow[]; canCreate: boolean; canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
-  const { all } = useMemo(() => splitSavedTransportPayments(rows), [rows]);
+  const { all: dispatchPayments } = useMemo(() => splitSavedTransportPayments(rows), [rows]);
+  // Dispatch payments and "Other" driver payments share one table, newest first; `kind` picks the row's actions.
+  const all = useMemo<Entry[]>(() => {
+    const merged: Entry[] = [...dispatchPayments.map((p) => ({ kind: "dispatch" as const, p })), ...otherPayments.map((p) => ({ kind: "other" as const, p }))];
+    return merged.sort((a, b) => (a.p.date < b.p.date ? 1 : a.p.date > b.p.date ? -1 : 0));
+  }, [dispatchPayments, otherPayments]);
+
   const [detailFor, setDetailFor] = useState<string | null>(null);
   const [{ q, from, to, status }, setFilterState] = useState(PAY_FILTERS);
   const setFilter = (k: keyof typeof PAY_FILTERS, v: string) => setFilterState((f) => ({ ...f, [k]: v }));
-  const filtered = useMemo(() => all.filter((p) => {
-    if (q && !`${p.transporterName} ${p.driverName ?? ""} ${p.referenceNumber} ${p.method} ${p.status} ${transportNumber(p.transportSeq)} ${transportPaymentNumber(p.seq)} ${p.sourceLabel} ${p.createdByName}`.toLowerCase().includes(q.toLowerCase())) return false;
+  const filtered = useMemo(() => all.filter((e) => {
+    const p = e.p;
+    const hay = e.kind === "dispatch"
+      ? `${e.p.transporterName} ${e.p.driverName ?? ""} ${e.p.referenceNumber} ${e.p.method} ${e.p.status} ${transportNumber(e.p.transportSeq)} ${transportPaymentNumber(e.p.seq)} ${e.p.sourceLabel} ${e.p.createdByName}`
+      : `${e.p.driverName} ${e.p.driverNo} ${e.p.referenceNumber} ${e.p.method} ${e.p.status} ${driverPaymentNumber(e.p.seq)} ${e.p.notes} other ${e.p.createdByName}`;
+    if (q && !hay.toLowerCase().includes(q.toLowerCase())) return false;
     if (status !== "all" && p.status !== status) return false;
     // Plain "YYYY-MM-DD" string comparison, applied to pending and approved alike.
     if (from && p.date < from) return false;
     if (to && p.date > to) return false;
     return true;
   }), [all, q, from, to, status]);
-  const pendingCount = useMemo(() => all.filter((p) => p.status === "pending").length, [all]);
+  const pendingCount = useMemo(() => all.filter((e) => e.p.status === "pending").length, [all]);
   // Per-currency totals, kept apart: approved is what has actually been paid; pending is waiting for
   // approval and has moved nothing. Never summed together, never mixed across currencies.
   const totals = useMemo(() => {
     const m = new Map<string, { approved: number; pending: number }>();
-    for (const p of filtered) {
-      const t = m.get(p.transportCurrency) ?? { approved: 0, pending: 0 };
-      t[p.status] += p.amount; m.set(p.transportCurrency, t);
+    for (const e of filtered) {
+      const cur = entryCurrency(e);
+      const t = m.get(cur) ?? { approved: 0, pending: 0 };
+      t[e.p.status === "approved" ? "approved" : "pending"] += e.p.amount; m.set(cur, t);
     }
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [filtered]);
@@ -111,7 +172,9 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, canCreate, 
   const reset = () => setFilterState(PAY_FILTERS);
 
   const exportColumns = ["Payment #", "Date", "Driver / Transporter", "Transport #", "Amount", "Currency", "Method", "Reference", "Status", "User"];
-  const exportRows = filtered.map((p) => [transportPaymentNumber(p.seq), fmtDate(p.date), p.transporterName, transportNumber(p.transportSeq), p.amount, p.transportCurrency, p.method, p.referenceNumber || "—", p.status === "approved" ? "Approved" : "Pending", p.createdByName]);
+  const exportRows = filtered.map((e) => e.kind === "dispatch"
+    ? [transportPaymentNumber(e.p.seq), fmtDate(e.p.date), e.p.transporterName, transportNumber(e.p.transportSeq), e.p.amount, e.p.transportCurrency, e.p.method, e.p.referenceNumber || "—", e.p.status === "approved" ? "Approved" : "Pending", e.p.createdByName]
+    : [driverPaymentNumber(e.p.seq), fmtDate(e.p.date), e.p.driverName, "Other", e.p.amount, e.p.currency, e.p.method, e.p.referenceNumber || "—", e.p.status === "approved" ? "Approved" : "Pending", e.p.createdByName]);
 
   return (
     <div className="card" style={{ padding: 16, marginBottom: 16 }}>
@@ -126,7 +189,7 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, canCreate, 
             </div>
           </div>
         </div>
-        {canCreate && <PayTransportButton drivers={drivers} rows={rows} tz={tz} />}
+        {canCreate && <PayTransportButton drivers={drivers} rows={rows} otherPayments={otherPayments} tz={tz} />}
       </div>
 
       {all.length === 0 ? (
@@ -150,20 +213,24 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, canCreate, 
               <table>
                 <thead><tr><th>Payment #</th><th>Date</th><th>Driver / Transporter</th><th>Transport #</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>User</th><th></th></tr></thead>
                 <tbody>
-                  {filtered.map((p) => (
+                  {filtered.map((e) => { const p = e.p; return (
                     <tr key={p.id}>
-                      <td className="t-sub">{transportPaymentNumber(p.seq)}</td>
+                      <td className="t-sub">{e.kind === "dispatch" ? transportPaymentNumber(e.p.seq) : driverPaymentNumber(e.p.seq)}</td>
                       <td className="num">{fmtDate(p.date)}</td>
-                      <td className="t-name">{p.transporterName}</td>
-                      <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{transportNumber(p.transportSeq)}</td>
-                      <td className="num">{money(p.amount, p.transportCurrency as "CDF" | "USD")}</td>
+                      <td className="t-name">{entryName(e)}</td>
+                      <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{e.kind === "dispatch" ? transportNumber(e.p.transportSeq) : <span title={e.p.notes}>Other</span>}</td>
+                      <td className="num">{money(p.amount, entryCurrency(e) as "CDF" | "USD")}{e.kind === "other" && e.p.status === "approved" && (e.p.excessOwed > 0 || e.p.appliedToOutstanding > 0) && (
+                        <div className="t-sub">{e.p.appliedToOutstanding > 0 ? `reduced owed ${money(e.p.appliedToOutstanding, e.p.currency)}` : ""}{e.p.appliedToOutstanding > 0 && e.p.excessOwed > 0 ? " · " : ""}{e.p.excessOwed > 0 ? `owed to driver ${money(e.p.excessOwed, e.p.currency)}` : ""}</div>
+                      )}</td>
                       <td className="t-sub">{p.method}</td>
                       <td className="t-sub">{p.referenceNumber || "—"}</td>
                       <td><StatusBadge status={p.status} tone={p.status === "approved" ? "locked" : "pending"} label={p.status === "approved" ? "Approved" : "Pending"} /></td>
                       <td className="t-sub">{p.createdByName}</td>
-                      <td><RowActions p={p} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} onView={() => setDetailFor(p.transportId)} tz={tz} /></td>
+                      <td>{e.kind === "dispatch"
+                        ? <RowActions p={e.p} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} onView={() => setDetailFor(e.p.transportId)} tz={tz} />
+                        : <OtherRowActions p={e.p} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} />}</td>
                     </tr>
-                  ))}
+                  ); })}
                 </tbody>
                 <tfoot>
                   {totals.map(([cur, t]) => (

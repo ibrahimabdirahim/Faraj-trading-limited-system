@@ -204,7 +204,7 @@ describe("7: Declarer Dispatch uses the same single-obligation rule", () => {
     const declarer = await prisma.declarer.create({ data: { name: `[test] transport-declarer ${tag}` } });
     const user = await makeUser();
     const products = await Promise.all(ABC.map((l) => prisma.product.create({ data: { name: `[test] ${l.name} ${tag}`, unit: "Unit", baseCost: 0, currency: "CDF" } })));
-    const dispatch = await prisma.declarerDispatch.create({ data: { declarerId: declarer.id, date: DATE } });
+    const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId: declarer.id, date: DATE } });
     try {
       await prisma.$transaction(async (tx) => {
         await tx.declarerDispatchLine.createMany({ data: ABC.map((l, i) => ({ dispatchId: dispatch.id, productId: products[i].id, quantity: l.qty, unitCost: l.price, currency: "CDF", transportCost: l.transport })) });

@@ -23,7 +23,7 @@ const single = (currency: string, amount: number, sign: 1 | -1): Pair => ({ cdf:
 
 // Every row that can move company cash, with its signed effect — no date filter at all.
 export async function loadAllCashRows(): Promise<CashRow[]> {
-  const [reports, supplierPayments, branchPayments, companyExpenses, conversions, declarerPayments, customerPayments, transportPayments, cashGiven] = await Promise.all([
+  const [reports, supplierPayments, branchPayments, companyExpenses, conversions, declarerPayments, customerPayments, transportPayments, driverPayments, cashGiven] = await Promise.all([
     prisma.dailyReport.findMany({ where: { status: "approved", deletedAt: null }, include: { branch: { select: { name: true } } } }),
     prisma.supplierPayment.findMany({ where: { status: "approved" }, include: { supplier: { select: { name: true } } } }),
     prisma.branchPayment.findMany({ where: { status: "approved" }, include: { branch: { select: { name: true } }, dailyReport: { select: { status: true, deletedAt: true } } } }),
@@ -32,6 +32,7 @@ export async function loadAllCashRows(): Promise<CashRow[]> {
     prisma.declarerPayment.findMany({ where: { status: "approved" }, include: { declarer: { select: { name: true } } } }),
     prisma.customerPayment.findMany({ where: { status: "approved" }, include: { customer: { select: { name: true } } } }),
     prisma.transportPayment.findMany({ where: { status: "approved" }, include: { transport: { select: { transporterName: true } } } }),
+    prisma.driverPayment.findMany({ where: { status: "approved" }, include: { driver: { select: { name: true } } } }),
     prisma.branchCashGiven.findMany({ include: { branch: { select: { name: true } } } }),
   ]);
   const rows: CashRow[] = [];
@@ -55,6 +56,7 @@ export async function loadAllCashRows(): Promise<CashRow[]> {
   for (const p of declarerPayments) rows.push({ type: "Declarer Payment", id: p.id, date: p.date, ref: p.declarer.name, cdf: -p.amountCdf, usd: -p.amountUsd });
   for (const p of customerPayments) rows.push({ type: "Customer Payment", id: p.id, date: p.date, ref: p.customer.name, cdf: p.amountCdf, usd: p.amountUsd });
   for (const p of transportPayments) rows.push({ type: "Transport Payment", id: p.id, date: p.date, ref: p.transport.transporterName || "Transport", ...single(p.currency, p.amount, -1) });
+  for (const p of driverPayments) rows.push({ type: "Transport Payment", id: p.id, date: p.date, ref: p.driver.name, ...single(p.currency, p.amount, -1) });
   for (const g of cashGiven) rows.push({ type: "Give Cash", id: g.id, date: g.date, ref: g.branch.name, cdf: -g.amountCdf, usd: -g.amountUsd });
   return rows;
 }

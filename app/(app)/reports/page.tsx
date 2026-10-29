@@ -99,7 +99,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const cashFlowInitialTo = cashWindowView.toInput;
   // 2026-09-19 "General Report — USD Only" — the SAME shared function generalTable (lib/reports.ts,
   // Print/PDF/Excel/CSV) calls, so the on-screen worksheet and every export can never disagree.
-  const generalUsd = await getGeneralReportUsd(summary);
+  const generalUsd = await getGeneralReportUsd(summary, { range, branchIds: access.allBranches ? undefined : access.branchIds });
   const cashFlowInitialRows = cashFlowRows.map((r) => ({
     date: fmtDateInput(r.date), type: r.type, description: r.description,
     inCdf: r.inCdf, outCdf: r.outCdf, inUsd: r.inUsd, outUsd: r.outUsd,

@@ -115,8 +115,11 @@ describe("UI — Central Stock / Branch Stock / Declarer Stock tables now render
 
   test("WarehouseStockTable (Central Stock) reads stockValueCdf/stockValueUsd, both rendered", () => {
     assert.match(warehouseTableSrc, /stockValueCdf: number; stockValueUsd: number/);
-    assert.match(warehouseTableSrc, /fmt\(r\.stockValueCdf\)/);
-    assert.match(warehouseTableSrc, /fmt\(r\.stockValueUsd, 2\)/);
+    // 2026-10-29 owner request ("Central Stock currency selector"): since then ONE of the two stored figures per cell, chosen by the
+    // card's selector through lib/centralStockDisplay.ts (the same two loader fields, no new calculation; "—" where no recorded historical
+    // rate backs it) — see tests/centralStockCurrencySelector.test.ts.
+    assert.match(warehouseTableSrc, /centralLandedValue\(r, currency\)/);
+    assert.match(fs.readFileSync(path.join(__dirname, "..", "lib/centralStockDisplay.ts"), "utf8"), /currency === "USD" \? r\.stockValueUsd : r\.stockValueCdf/);
   });
 
   test("BranchStockTable reads stockValueCdf/stockValueUsd, both rendered", () => {

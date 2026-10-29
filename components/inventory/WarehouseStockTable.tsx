@@ -10,20 +10,20 @@ import DeleteProductButton from "@/components/products/DeleteProductButton";
 import ProductDetailModal from "@/components/products/ProductDetailModal";
 import SetStockPriceModal from "./SetStockPriceModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
-import { fmt, unitMoney } from "@/lib/format";
+import CurrencySelect from "@/components/shared/CurrencySelect";
+import type { CurrencyCode } from "@/lib/currencyOptions";
+import { centralLandedValue, centralTotal } from "@/lib/centralStockDisplay";
+import { fmt, money } from "@/lib/format";
 import { useSortableRows } from "@/lib/useSortableRows";
 
 type Option = { id: string; name: string };
-// stockValueCdf/stockValueUsd (2026-09-20 "all stocks must show prices in both currencies") — the
-// SAME real, historically-correct figures getWarehouseStockRowsForWarehouses already computes
-// (lib/distribution.ts — purchase-sourced quantity converts via each purchase's own historical
-// exchangeRate, never today's rate); this table simply wasn't reading them before. No new
-// calculation here, only a wider local type + rendering both values.
+// Central Stock rows (lib/distribution.ts WarehouseStockRow): the table shows Product, Quantity, Landed Stock Value and Status (2026-10-29).
+// stockValueCdf/stockValueUsd are the loader's own figures — every inflow converted at ITS source's recorded historical rate, never
+// today's — and rateGapCdf/rateGapUsd flag a currency whose value is not backed by such a rate (shown as "—", see lib/centralStockDisplay.ts).
+// `unitCost`/`costCurrency` stay on the row for Set New Price (the actions column).
 type StockRow = {
-  productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; stockValue: number; stockValueCdf: number; stockValueUsd: number;
-  // 2026-10-01 breakdown of the same landed figures (lib/distribution.ts WarehouseStockRow).
-  goodsUnitCost: number; goodsValue: number; goodsValueCdf: number; goodsValueUsd: number;
-  dispatchTransportUnitCost: number; dispatchTransportValue: number; dispatchTransportValueCdf: number; dispatchTransportValueUsd: number;
+  productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string;
+  stockValueCdf: number; stockValueUsd: number; rateGapCdf: boolean; rateGapUsd: boolean;
 };
 
 // Module-level, not inline — useSortableRows depends on this staying stable across renders (same
@@ -48,16 +48,21 @@ const SORTERS = { quantity: (r: StockRow) => r.available };
 // view/edit implementation, never a second Inventory-specific one. There is deliberately no
 // delete action here — see the Products page for why (product deletion was removed entirely).
 export default function WarehouseStockTable({
-  warehouses, stockByWarehouse, productCatalog, categories, canEdit, canSetPrice = false, tz, canDelete = false,
+  warehouses, stockByWarehouse, productCatalog, categories, canEdit, canSetPrice = false, tz, canDelete = false, defaultCurrency = "CDF",
 }: {
   warehouses: Option[]; stockByWarehouse: Record<string, StockRow[]>;
   productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean;
   // Set New Price (2026-10-07) — inventory "edit" (the same grant as a Stock Adjustment).
   canSetPrice?: boolean; tz: string;
   canDelete?: boolean; // products:delete (2026-10-19) — Delete Product on a Central Stock row
+  // DISPLAY CURRENCY (2026-10-29): the initial selection is the company's Primary currency (Settings → primaryCurrency). View state only —
+  // never persisted or sent anywhere. It picks the Landed Stock Value in that currency from the loader's historically-converted figures
+  // (lib/centralStockDisplay.ts; "—" where no recorded historical rate backs it). Independent of Declarer Stock's own selector.
+  defaultCurrency?: CurrencyCode;
 }) {
   const warehouseId = warehouses[0]?.id ?? "";
   const [q, setQ] = useState("");
+  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency);
   const [viewing, setViewing] = useState<ProductRow | null>(null);
   const [pricing, setPricing] = useState<StockRow | null>(null);
   const productById = useMemo(() => new Map(productCatalog.map((p) => [p.id, p])), [productCatalog]);
@@ -73,19 +78,16 @@ export default function WarehouseStockTable({
   // reverses to ascending (lowest first) — see useSortableRows' own toggleSort.
   const sorters = useMemo(() => ({
     ...SORTERS,
-    product: (r: StockRow) => r.productName, category: (r: StockRow) => productById.get(r.productId)?.categoryName,
-    unitCost: (r: StockRow) => r.unitCost, stockValue: (r: StockRow) => r.stockValueCdf,
-    goodsUnitCost: (r: StockRow) => r.goodsUnitCost, goodsValue: (r: StockRow) => r.goodsValueCdf, dispatchTransport: (r: StockRow) => r.dispatchTransportValueCdf,
+    product: (r: StockRow) => r.productName,
+    // The displayed amount in the chosen currency (an unavailable value sorts as missing).
+    stockValue: (r: StockRow) => centralLandedValue(r, currency) ?? undefined,
     status: (r: StockRow) => productById.get(r.productId)?.status,
-  }), [productById]);
+  }), [productById, currency]);
   const { sorted: rows_, sortKey, sortDir, toggleSort } = useSortableRows(rows, sorters);
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
-  const totalValueByCurrency = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const r of rows) totals.set(r.costCurrency, (totals.get(r.costCurrency) ?? 0) + r.stockValue);
-    return totals;
-  }, [rows]);
+  // The summary total = the Landed Stock Value column summed in the SAME currency; products with no recorded historical rate are left out and counted.
+  const { total, unvalued } = useMemo(() => centralTotal(rows, currency), [rows, currency]);
 
   if (warehouses.length === 0) {
     return <EmptyState icon="inventory" title="No Central Stock location configured" description="Create a branch with Type: Warehouse in Settings → Branches first." />;
@@ -95,13 +97,14 @@ export default function WarehouseStockTable({
     <div className="card">
       <div className="card-head">
         <div><h3>Central Stock</h3></div>
+        <div className="card-head-actions">
+          <CurrencySelect value={currency} onChange={setCurrency} id="central-stock-currency" />
+        </div>
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
         <SearchInput value={q} onChange={setQ} placeholder="Search product…" width={220} />
         <div style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)" }}>
-          Total: <b style={{ color: "var(--text)" }}>
-            {[...totalValueByCurrency.entries()].map(([cur, v]) => `${cur === "USD" ? "$" : ""}${fmt(v, cur === "USD" ? 2 : 0)}${cur === "CDF" ? " CDF" : ""}`).join(" · ") || "0 CDF"}
-          </b>
+          Total ({currency}): <b style={{ color: "var(--text)" }}>{money(total, currency)}</b>{unvalued > 0 && <> · <span title={`${unvalued} product${unvalued === 1 ? "" : "s"} with no recorded historical exchange rate into ${currency} — shown as "—" and not counted`}>{unvalued} of {rows.length} not valued in {currency}</span></>}
         </div>
       </div>
       {rows_.length === 0 ? (
@@ -110,34 +113,22 @@ export default function WarehouseStockTable({
         <div className="table-wrap">
           <table>
             <thead><tr>
-              {h("Product", "product")}{h("Category", "category")}
+              {h("Product", "product")}
               <SortableHeader label="Quantity" sortKey="quantity" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              {h("Goods Unit Cost", "goodsUnitCost", "num")}{h("Goods Value", "goodsValue", "num")}{h("Dispatch Transport", "dispatchTransport", "num")}
-              {h("Landed Unit Cost", "unitCost", "num")}{h("Landed Stock Value", "stockValue", "num")}{h("Status", "status")}<th></th>
+              {h(`Landed Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {rows_.map((r) => {
                 const product = productById.get(r.productId);
+                const value = centralLandedValue(r, currency);
                 return (
                   <tr key={r.productId}>
                     <td className="t-name">{r.productName}</td>
-                    <td><span className="prod-cat">{product?.categoryName ?? "—"}</span></td>
                     <td className="num">{fmt(r.available)} {r.unit}</td>
-                    {/* Goods (snapshot: supplier price + declaration + purchase transport) and the
-                        dispatch's own transport, shown apart; Landed = the two together — the same
-                        figures as before, now broken down (2026-10-01). */}
-                    <td className="num t-sub">{unitMoney(r.goodsUnitCost, r.costCurrency as "CDF" | "USD")}</td>
-                    <td className="num">
-                      <div>{fmt(r.goodsValueCdf)} FC</div>
-                      <div className="t-sub">${fmt(r.goodsValueUsd, 2)}</div>
-                    </td>
-                    <td className="num">
-                      {r.dispatchTransportValue ? (<><div>{fmt(r.dispatchTransportValueCdf)} FC</div><div className="t-sub">${fmt(r.dispatchTransportValueUsd, 2)}</div></>) : <span className="t-sub">—</span>}
-                    </td>
-                    <td className="num t-sub">{unitMoney(r.unitCost, r.costCurrency as "CDF" | "USD")}</td>
                     <td className="num" style={{ fontWeight: 640 }}>
-                      <div>{fmt(r.stockValueCdf)} FC</div>
-                      <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
+                      {value == null
+                        ? <span className="t-sub" title={`No recorded historical exchange rate for this product's cost — its value can't be expressed in ${currency} (nothing is estimated)`}>—</span>
+                        : money(value, currency)}
                     </td>
                     <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>

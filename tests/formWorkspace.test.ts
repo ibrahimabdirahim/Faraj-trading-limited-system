@@ -30,7 +30,7 @@ const SUBSTANTIAL = [
   "components/suppliers/AddSupplierForm.tsx", "components/suppliers/SupplierRowActions.tsx", "components/suppliers/DeclarerForm.tsx",
   "components/suppliers/DeclarerDispatchForm.tsx", "components/suppliers/PayDeclarerForm.tsx", "components/suppliers/PaySupplierForm.tsx",
   "components/suppliers/RecordGoodsSettlementForm.tsx", "components/suppliers/RecordPurchaseForm.tsx",
-  "components/suppliers/RecordTransportButton.tsx", "components/suppliers/RecordTransportForm.tsx", "components/suppliers/RecordTransportPaymentForm.tsx", "components/suppliers/PayTransportButton.tsx",
+  "components/suppliers/RecordTransportButton.tsx", "components/suppliers/RecordTransportForm.tsx", "components/suppliers/RecordTransportPaymentForm.tsx", "components/suppliers/PayTransportButton.tsx", "components/suppliers/EditDriverPaymentButton.tsx",
   "components/suppliers/TransportOpeningBalanceForm.tsx",
   "components/tasksGoals/CreateTaskWizard.tsx", "components/tasksGoals/CreateGoalWizard.tsx",
   "components/users/AddUserForm.tsx", "components/users/EditUserForm.tsx", "components/users/PermissionMatrixForm.tsx",

@@ -1,0 +1,27 @@
+// Central Stock table — the Landed Stock Value in ONE currency (2026-10-29, third revision of the Central Stock selector).
+// PURE: no database, no rate. Each row carries the value in BOTH currencies that the loader (getWarehouseStockRowsForWarehouses,
+// lib/distribution.ts) built from the moving-average engine, every inflow converted at ITS OWN source's recorded historical rate
+// (purchase rate, the rate captured when a Declarer Dispatch entered Central Stock, a settlement's or price change's stored rate) —
+// never today's. Choosing a currency picks the value in that currency; nothing is recalculated here.
+//
+// UNAVAILABLE, NEVER INVENTED. When any inflow still blended into a product's price had no usable recorded rate in the currency
+// being shown (the loader flags it: rateGapCdf / rateGapUsd), that value is not backed by a historical rate — it was today's company
+// rate or dropped to 0 — so it is reported as unavailable (null → "—") instead of being displayed, and is left out of the total
+// (which says how many products it left out). A product with nothing on hand has no value to express: its 0 is a real 0.
+export type CentralDisplayCurrency = "CDF" | "USD";
+export type CentralDisplayRow = { available: number; stockValueCdf: number; stockValueUsd: number; rateGapCdf?: boolean; rateGapUsd?: boolean };
+
+export function centralLandedValue(r: CentralDisplayRow, currency: CentralDisplayCurrency): number | null {
+  const value = currency === "USD" ? r.stockValueUsd : r.stockValueCdf;
+  const gap = currency === "USD" ? r.rateGapUsd : r.rateGapCdf;
+  if (gap && r.available !== 0) return null;
+  return value;
+}
+
+// The summary total: the Landed Stock Value column summed in the chosen currency over the rows that CAN be expressed in it;
+// `unvalued` counts the rows left out so the screen can say so.
+export function centralTotal(rows: CentralDisplayRow[], currency: CentralDisplayCurrency): { total: number; unvalued: number } {
+  let total = 0, unvalued = 0;
+  for (const r of rows) { const v = centralLandedValue(r, currency); if (v == null) unvalued++; else total += v; }
+  return { total: total + 0, unvalued };
+}

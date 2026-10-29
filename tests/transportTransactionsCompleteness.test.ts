@@ -94,7 +94,7 @@ describe("1/2/3 — a Purchase's transport and a Declarer Dispatch's transport b
     await withFixture(async ({ userId, supplierId, declarerId, productId, driverId, driverName, driverNo }) => {
       const purchase = await prisma.supplierPurchase.create({ data: { supplierId, date: DATE, totalAmount: 10_000, currency: "CDF", invoiceNumber: "INV-9001" } });
       await savePurchaseLines(purchase.id, [{ name: "Rice", qty: 100, price: 100, transport: 2000 }], userId);
-      const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId, reference: "DSP-REF-1" } });
+      const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId, reference: "DSP-REF-1" } });
       await saveDispatchLines(dispatch.id, productId, [{ qty: 300, price: 20, transport: 2700 }], userId);
 
       const rows = await getTransportPayableRows();
@@ -113,7 +113,7 @@ describe("1/2/3 — a Purchase's transport and a Declarer Dispatch's transport b
       assert.equal(transportNumber(dispatchRow.seq), `TR-${1000 + dispatchRow.seq}`, "2: a transport number exists");
       assert.deepEqual([dispatchRow.driverId, dispatchRow.transporterName], [driverId, driverName], "2: the assigned driver is resolved");
       assert.deepEqual([dispatchRow.amount, dispatchRow.paid, dispatchRow.outstanding, dispatchRow.status], [2700, 0, 2700, "unpaid"]);
-      assert.equal(dispatchRow.dispatchStatus, "pending", "2: the real (unapproved) source status is shown, never fabricated");
+      assert.equal(dispatchRow.dispatchStatus, "approved", "2: only an APPROVED dispatch's transport is an obligation (2026-10-29); its real source status is shown, never fabricated");
     });
   });
 });
@@ -138,7 +138,7 @@ describe("4 — multiple transport entries on ONE source are all represented, no
   test("real DB: a dispatch's line-allocated Transport plus two standalone ones all appear, and fold correctly per driver", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     await withFixture(async ({ userId, declarerId, productId, driverId, driverName, driverNo }) => {
-      const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
+      const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
       await saveDispatchLines(dispatch.id, productId, [{ qty: 200, price: 15, transport: 1900 }], userId);
       await prisma.transport.create({ data: { dispatchId: dispatch.id, transporterName: "", amount: 800, currency: "CDF", date: DATE, createdById: userId } });
       await prisma.transport.create({ data: { dispatchId: dispatch.id, transporterName: "", amount: 400, currency: "CDF", date: DATE, createdById: userId } });
@@ -156,7 +156,7 @@ describe("3 (payments) — recording a payment updates ONLY the correct transact
     await withFixture(async ({ userId, supplierId, declarerId, productId, driverId, driverName, driverNo }) => {
       const purchase = await prisma.supplierPurchase.create({ data: { supplierId, date: DATE, totalAmount: 3000, currency: "CDF" } });
       await savePurchaseLines(purchase.id, [{ name: "Sugar", qty: 100, price: 10, transport: 1000 }], userId);
-      const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
+      const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
       await saveDispatchLines(dispatch.id, productId, [{ qty: 100, price: 10, transport: 1000 }], userId);
 
       const purchaseTid = (await getTransportPayableRows()).find((r) => r.sourceId === purchase.id)!.id;
@@ -203,13 +203,13 @@ describe("6/edit/approve — no duplicates on edit, approval, or repeated viewin
     });
   });
 
-  test("real DB: approving a Declarer Dispatch (pending → approved) changes its Source Status but never touches or duplicates its Transport", async (t) => {
+  test("real DB: a PENDING Declarer Dispatch's Transport is hidden (2026-10-29); approving it makes the one existing row count, never duplicating it", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     await withFixture(async ({ userId, declarerId, productId, driverId, driverName, driverNo }) => {
       const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
       await saveDispatchLines(dispatch.id, productId, [{ qty: 100, price: 10, transport: 400 }], userId);
-      const before = (await getTransportPayableRows()).find((r) => r.sourceId === dispatch.id)!;
-      assert.equal(before.dispatchStatus, "pending");
+      assert.equal((await getTransportPayableRows()).some((r) => r.sourceId === dispatch.id), false, "pending: not an obligation yet");
+      const before = await prisma.transport.findFirstOrThrow({ where: { dispatchId: dispatch.id } });
       // approveDeclarerDispatch's own effect: status/locked flip, nothing else — reproduced exactly
       // (the action itself needs a session and can't be called from a test).
       await prisma.declarerDispatch.update({ where: { id: dispatch.id }, data: { status: "approved", locked: true, approvedAt: DATE } });
@@ -225,7 +225,7 @@ describe("7 — a driverless dispatch's transport is shown as 'Not assigned', ne
   test("real DB: a dispatch created with no driver still produces a visible Transport Transactions row", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     await withFixture(async ({ userId, declarerId, productId }) => {
-      const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, date: DATE, createdById: userId } });
+      const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId, date: DATE, createdById: userId } });
       await saveDispatchLines(dispatch.id, productId, [{ qty: 50, price: 8, transport: 300 }], userId);
       const rows = await getTransportPayableRows();
       const row = rows.find((r) => r.sourceId === dispatch.id);
@@ -245,7 +245,7 @@ describe("8 — historical transactions remain visible after later, unrelated ac
       const historicalTid = (await getTransportPayableRows()).find((r) => r.sourceId === purchase.id)!.id;
       const historicalSnapshot = (await getTransportPayableRows()).find((r) => r.id === historicalTid)!;
 
-      const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
+      const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
       await saveDispatchLines(dispatch.id, productId, [{ qty: 60, price: 12, transport: 600 }], userId);
       const newTid = (await getTransportPayableRows()).find((r) => r.sourceId === dispatch.id)!.id;
       await pay(newTid, 600, "CDF", userId);
@@ -278,7 +278,8 @@ describe("source: revalidatePath ties both creation paths to the Transport page,
   test("source: getTransportPayableRows has no source-type filter and no per-source row limit — every Transport row, from either source, is read", () => {
     const lib = fs.readFileSync(path.join(__dirname, "../lib/transport.ts"), "utf8");
     const fn = lib.slice(lib.indexOf("export async function getTransportPayableRows("), lib.indexOf("\n}\n", lib.indexOf("export async function getTransportPayableRows(")));
-    assert.match(fn, /const rows = await prisma\.transport\.findMany\(\{\n\s+where: range \? \{ date: \{ gte: range\.from, lt: range\.to \} \} : undefined,/, "the ONLY filter is an optional date range — never purchaseId/dispatchId/driverId");
+    assert.match(fn, /const rows = await prisma\.transport\.findMany\(\{\n\s+where: range \? \{ AND: \[APPROVED_SOURCE_WHERE, \{ date: \{ gte: range\.from, lt: range\.to \} \}\] \} : APPROVED_SOURCE_WHERE,/, "the ONLY filters are the optional date range and the approved-source rule (a pending dispatch's transport is not yet an obligation, 2026-10-29) — never purchaseId/driverId");
+    assert.match(lib, /export const APPROVED_SOURCE_WHERE[^\n]*\{ OR: \[\{ dispatchId: null \}, \{ dispatch: \{ status: "approved" \} \}\] \}/);
     assert.doesNotMatch(fn, /\.slice\(0, |take:|\btop\b/i, "no row limit that could silently drop obligations");
   });
 });

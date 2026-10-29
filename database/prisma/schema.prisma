@@ -45,6 +45,7 @@ model User {
   purchasesVoided                   SupplierPurchase[]          @relation("SupplierPurchaseVoidedBy")
   transportsCreated                 Transport[]                 @relation("TransportCreatedBy")
   transportPaymentsCreated          TransportPayment[]          @relation("TransportPaymentCreatedBy")
+  driverPaymentsCreated             DriverPayment[]             @relation("DriverPaymentCreatedBy")
   transportOpeningBalancesCreated   TransportOpeningBalance[]   @relation("TransportOpeningBalanceCreatedBy")
   transportOpeningBalancesUpdated   TransportOpeningBalance[]   @relation("TransportOpeningBalanceUpdatedBy")
   paymentsCreated                   SupplierPayment[]
@@ -1902,6 +1903,48 @@ model Driver {
 
   dispatches     DeclarerDispatch[]
   openingBalance DriverOpeningBalance?
+  payments       DriverPayment[]
+}
+
+// An "OTHER" payment to a driver (2026-10-29 Pay Transport → Transport Obligation: Other) — cash paid to a managed Driver that is NOT
+// linked to a specific dispatch's Transport obligation. A TransportPayment always belongs to exactly one Transport row (there is no
+// cross-obligation allocation in this app), and inventing a Transport obligation to hang this on would fabricate a cost that never
+// happened — so it is its own record, never a fake Transport. Lifecycle identical to TransportPayment/SupplierPayment: saved PENDING
+// (no balance and no Available Cash effect, editable/deletable), APPROVED + locked by approveDriverPayment (counts once, under a
+// per-driver advisory lock), unapprove returns it to pending. Single-currency like Transport (currency is chosen on the form).
+// ALLOCATION SNAPSHOT, written ONLY at approval (zero until then, cleared on unapprove) from the driver's authoritative outstanding in
+// that currency at that moment (opening balance + Transport costs − approved Transport payments − earlier approved applied amounts):
+//   appliedToOutstanding = min(amount, max(0, outstanding))   — reduces what is owed to the driver
+//   excessOwed           = amount − appliedToOutstanding       — the part beyond what was owed (the whole amount when nothing was
+//                          owed), recorded as an amount Faraj owes the driver (owner decision, 2026-10-29)
+// appliedToOutstanding + excessOwed === amount always (allocateDriverPayment, lib/transport.ts). Stored, not recomputed, so a later
+// change to an obligation can never silently re-split an already approved payment. Cash leaves for the FULL amount.
+// onDelete: Restrict — a driver with payments is never deleted (deleteDriver refuses); mark it Inactive instead.
+model DriverPayment {
+  id                   String    @id @default(cuid())
+  seq                  Int       @default(autoincrement())
+  driverId             String
+  driver               Driver    @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  amount               Float
+  currency             String    @default("CDF")
+  date                 DateTime
+  method               String    @default("Cash")
+  referenceNumber      String    @default("")
+  notes                String    @default("")
+  version              Int       @default(1)
+  status               String    @default("pending") // pending | approved
+  locked               Boolean   @default(false)
+  approvedAt           DateTime?
+  approvedById         String?
+  appliedToOutstanding Float     @default(0)
+  excessOwed           Float     @default(0)
+  createdById          String?
+  createdBy            User?     @relation("DriverPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt            DateTime  @default(now())
+
+  @@index([driverId])
+  @@index([status, date])
+  @@index([date])
 }
 
 // A driver's balance carried forward as of a given date (2026-09-26 "move Driver Opening Balance

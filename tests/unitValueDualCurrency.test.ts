@@ -180,7 +180,9 @@ describe("wiring: every audited Unit Value renders the one shared component with
     for (const f of ["components/inventory/WarehouseStockTable.tsx", "components/inventory/BranchStockTable.tsx"]) {
       const src = read(f);
       assert.doesNotMatch(src, /UnitValueEquivalent/, f);
-      assert.match(src, /unitMoney\(r\.unitCost, r\.costCurrency as "CDF" \| "USD"\)/, f);
+      // Central Stock (2026-10-29, owner request): the table no longer shows unit-cost columns at all (Product, Quantity, Landed Stock Value, Status).
+      if (f.includes("WarehouseStockTable")) assert.doesNotMatch(src, /unitMoney\(/, f);
+      else assert.match(src, /unitMoney\(r\.unitCost, r\.costCurrency as "CDF" \| "USD"\)/, f);
     }
     assert.doesNotMatch(read("lib/stockCosting.ts"), /unitValue|UnitValueEquivalent/);
   });

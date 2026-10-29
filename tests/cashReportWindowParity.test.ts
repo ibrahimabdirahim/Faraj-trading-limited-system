@@ -151,9 +151,10 @@ describe("6. custom / historical ranges still work and are labelled as such", ()
     assert.ok(report.subtitle.startsWith(CASH_REPORT_CUSTOM_LABEL), report.subtitle);
     assert.ok(report.subtitle.includes(CASH_REPORT_CUSTOM_NOTE));
     assert.ok(!report.subtitle.includes(CASH_REPORT_CURRENT_LABEL));
-    // sanity: a windowed ledger's running balance is that window's own net, starting from 0
+    // 2026-10-29: a period OPENS with everything before its start — the "Balance brought forward" row — so closing = opening + the period's net
     const net = rows.reduce((a, r) => ({ cdf: a.cdf + r.inCdf - r.outCdf, usd: a.usd + r.inUsd - r.outUsd }), { cdf: 0, usd: 0 });
-    assert.deepEqual(lastBalance(rows), net);
+    const carry = rows[0]?.description === "Balance brought forward" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
+    assert.deepEqual(lastBalance(rows), { cdf: carry.cdf + net.cdf, usd: carry.usd + net.usd });
   });
   test("a branch- or supplier-scoped cash book keeps its own (non-canonical) default and label", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);

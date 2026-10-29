@@ -83,7 +83,7 @@ async function withDriver(fn: (ctx: { userId: string; declarerId: string; produc
 }
 
 async function makeTransport(declarerId: string, productId: string, driverId: string, driverName: string, driverNo: string, userId: string, qty: number, unitCost: number, transportAmount: number, currency: "CDF" | "USD") {
-  const d = await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
+  const d = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId, driverId, driverName, driverNo, date: DATE, createdById: userId } });
   await prisma.declarerDispatchLine.create({ data: { dispatchId: d.id, productId, quantity: qty, unitCost, currency: "CDF", transportCost: transportAmount } });
   const t = await prisma.transport.create({ data: { dispatchId: d.id, transporterName: "", amount: transportAmount, currency, lineAllocated: true, date: DATE, createdById: userId } });
   return { dispatchId: d.id, transportId: t.id };
@@ -251,7 +251,7 @@ describe("Drivers List / Pay Transport: the opening balance shows up wherever Ou
 
   test("source: Pay Transport's 'Current Outstanding' display uses the SAME applyDriverOpeningBalance fold — informational only, the payment itself is still capped at the chosen obligation's own outstanding", () => {
     const btn = code("components/suppliers/PayTransportButton.tsx");
-    assert.match(btn, /applyDriverOpeningBalance\(byDriver\.filter\(\(t\) => t\.driverId === driverId\), selectedDriver\.openingBalance, selectedDriver\)/);
+    assert.match(btn, /applyDriverOpeningBalance\(byDriver\.filter\(\(t\) => t\.driverId === driverId\), selectedDriver\.openingBalance, selectedDriver, otherAmounts\)/);
     assert.match(btn, /transportPaymentAmountError\(amountNum, transportRoom\(obligation\)\)/, "the actual payment cap is still the real Transport obligation's own outstanding, never the driver's combined figure");
   });
 });

@@ -206,7 +206,7 @@ describe("§21: the Transport Report shows every required field", () => {
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
     assert.match(fn, /"Date", "Transport #", "Source", "Source Ref", "Transporter", "Cost USD", "Cost CDF", "Paid USD", "Paid CDF", "Outstanding USD", "Outstanding CDF", "Status", "Payments", "Payment History"/);
-    assert.match(fn, /const outstandingByCurrency = new Map\(foldTransportTotals\(transports, openingBalances\)\.map/);
+    assert.match(fn, /const outstandingByCurrency = new Map\(foldTransportTotals\(transports, openingBalances, otherAmounts\)\.map/);
   });
 });
 

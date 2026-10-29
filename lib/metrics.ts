@@ -11,7 +11,7 @@ import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirecti
 import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, openingBalanceSign } from "./accountSigns";
-import { transportNumber } from "./transport";
+import { transportNumber, driverPaymentNumber } from "./transport";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -2159,9 +2159,14 @@ export const getCustomerPaymentsTotal = cache(async (): Promise<{ cdf: number; u
 // and moves no cash until approved, so only APPROVED rows count here. Rows saved before the
 // lifecycle existed are approved by migration, so historical cash is unchanged.
 export const getTransportPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
-  const rows = await prisma.transportPayment.findMany({ where: { status: "approved" }, select: { amount: true, currency: true } });
+  const [rows, driverRows] = await Promise.all([
+    prisma.transportPayment.findMany({ where: { status: "approved" }, select: { amount: true, currency: true } }),
+    // "Other" payments to a driver (DriverPayment, 2026-10-29): cash out for the FULL approved amount, exactly like a transport payment
+    // (how it is split between the driver's outstanding and an amount owed to the driver never changes the cash that left).
+    prisma.driverPayment.findMany({ where: { status: "approved" }, select: { amount: true, currency: true } }),
+  ]);
   let cdf = 0, usd = 0;
-  for (const r of rows) { if (r.currency === "USD") usd += r.amount; else cdf += r.amount; }
+  for (const r of [...rows, ...driverRows]) { if (r.currency === "USD") usd += r.amount; else cdf += r.amount; }
   return { cdf, usd };
 });
 
@@ -2648,6 +2653,11 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     where: { status: "approved", ...dateWhere },
     include: { transport: { select: { seq: true, transporterName: true } } },
   });
+  // "Other" driver payments (2026-10-29) — the SAME approved rows getTransportPaymentsTotal adds, so the ledger keeps telescoping to Available Cash.
+  const driverPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.driverPayment.findMany({
+    where: { status: "approved", ...dateWhere },
+    include: { driver: { select: { name: true } } },
+  });
 
   // Give Cash — the SAME rows getBranchCashGivenTotal sums for getAvailableCash, so this ledger
   // keeps telescoping to Available Cash. Belongs to one branch, so it appears in the unfiltered
@@ -2774,14 +2784,39 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
     });
   }
 
+  for (const dp of driverPayments) {
+    entries.push({
+      date: dp.date, type: "Transport Payment", description: `Cash to Driver — ${dp.driver.name} (${driverPaymentNumber(dp.seq)}) · Other payment`,
+      inCdf: 0, outCdf: dp.currency === "CDF" ? dp.amount : 0, inUsd: 0, outUsd: dp.currency === "USD" ? dp.amount : 0,
+    });
+  }
+
   entries.sort((a, b) => a.date.getTime() - b.date.getTime());
 
+  // BALANCE BROUGHT FORWARD (2026-10-29): a period that starts after the cash book's own start (the Opening Cash Balance's effective date,
+  // or the very beginning when there is none) opens with everything that happened BEFORE its first day — never from zero. The carry is
+  // the closing balance of the SAME ledger over [book start, filters.from) (every approved/eligible row, same exclusions, same business
+  // dates), so opening + the period's net movement = the closing balance, and moving the start date moves the opening accordingly.
+  // `from` is a business-day start (an exclusive boundary for the carry, inclusive for the period), so a transaction dated on `from`
+  // is counted once, in the period. No carry when `from` is at/before the book's start (that range already begins at it).
   let balanceCdf = 0, balanceUsd = 0;
-  return entries.map((e) => {
+  const out: CashLedgerRow[] = [];
+  if (filters.from) {
+    const bookStart = filters.branchId || filters.supplierId ? undefined : (reportsNetFloor ?? undefined);
+    if (!bookStart || bookStart < filters.from) {
+      const before = await getCashLedger({ from: bookStart, to: filters.from, branchId: filters.branchId, supplierId: filters.supplierId });
+      if (before.length > 0) {
+        balanceCdf = before[before.length - 1].balanceCdf; balanceUsd = before[before.length - 1].balanceUsd;
+        out.push({ date: filters.from, type: "Opening Balance", description: "Balance brought forward", inCdf: 0, outCdf: 0, inUsd: 0, outUsd: 0, balanceCdf, balanceUsd });
+      }
+    }
+  }
+  for (const e of entries) {
     balanceCdf += e.inCdf - e.outCdf;
     balanceUsd += e.inUsd - e.outUsd;
-    return { ...e, balanceCdf, balanceUsd };
-  });
+    out.push({ ...e, balanceCdf, balanceUsd });
+  }
+  return out;
 }
 
 export type MissingBranchRow = { branchId: string; branchName: string; manager: string; missingDates: Date[] };

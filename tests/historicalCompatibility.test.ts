@@ -62,7 +62,7 @@ async function withLegacy(fn: (ctx: Record<string, string>) => Promise<void>) {
     await tx.declarerDispatchLine.createMany({ data: [{ dispatchId: preDriver.id, productId: product.id, quantity: 3, unitCost: 20, currency: "USD", transportCost: 1000 }] });
     await syncLineTransport(tx, { dispatchId: preDriver.id }, 1000, { transporterName: "", currency: "CDF" }, OLD, user.id);
   });
-  const noSnapshot = await prisma.declarerDispatch.create({ data: { declarerId: declarer.id, driverId: driver.id, driverName: "", driverNo: "", date: OLD, createdById: user.id } });
+  const noSnapshot = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId: declarer.id, driverId: driver.id, driverName: "", driverNo: "", date: OLD, createdById: user.id } });
   await prisma.$transaction(async (tx) => {
     await tx.declarerDispatchLine.createMany({ data: [{ dispatchId: noSnapshot.id, productId: product.id, quantity: 100, unitCost: 20, currency: "CDF", transportCost: 940 }] });
     await syncLineTransport(tx, { dispatchId: noSnapshot.id }, 940, { transporterName: "", currency: "CDF" }, OLD, user.id);
@@ -214,7 +214,7 @@ describe("reconciliation — the read-only script reports the LOCAL database's i
     const r = await reconcileTransportHistory();
     assert.match(r.database, /localhost|127\.0\.0\.1/, "this is a LOCAL check — production is never reached from here");
     for (const k of ["t1Mismatches", "t2MissingObligations", "t3UnlinkedLineAllocated", "t4Overpaid", "t6LossyPerUnitLines", "t7DriverFoldMismatches", "t8TotalsMismatches", "t9ValuationMismatches"]) assert.equal(r.counts[k], 0, k);
-    assert.equal(r.counts.t8CashFlowTransportPaymentEntries, r.counts.transportPayments, "one Cash Flow entry per TransportPayment");
+    assert.equal(r.counts.t8CashFlowTransportPaymentEntries, r.counts.transportPayments + r.counts.otherDriverPayments, "one Cash Flow entry per TransportPayment (and per approved Other driver payment)");
     // Standalone unlinked obligations (source deleted, SetNull) are WARNINGS for review — the script
     // never deletes or reattaches them; a line-allocated one would be an error and is asserted 0 above.
     for (const f of r.findings.filter((x) => x.check === "T3")) assert.equal(f.severity, "warn");

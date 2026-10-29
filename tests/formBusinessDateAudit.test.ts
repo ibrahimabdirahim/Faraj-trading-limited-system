@@ -65,6 +65,7 @@ const FORM_AUDIT: Record<string, { fields: string; source: Source }> = {
   "components/suppliers/PayDeclarerForm.tsx": { fields: "Date", source: "today|stored" },
   "components/suppliers/PaySupplierForm.tsx": { fields: "Date (Pay Supplier / Receive Cash)", source: "today|stored" },
   "components/suppliers/PayTransportButton.tsx": { fields: "Date", source: "today" },
+  "components/suppliers/EditDriverPaymentButton.tsx": { fields: "Date", source: "stored" },
   "components/suppliers/RecordGoodsSettlementForm.tsx": { fields: "Date", source: "today|stored" },
   "components/suppliers/RecordPurchaseForm.tsx": { fields: "Date; Due date", source: "today|stored" },
   "components/suppliers/RecordTransportButton.tsx": { fields: "Date", source: "today" },

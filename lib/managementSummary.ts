@@ -11,6 +11,7 @@ import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribu
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { convertOneWay } from "./currencySettlementMath";
 import { getTransportBalance } from "./transport";
+import { prisma } from "./db";
 
 export type CurrencyAmount = { cdf: number; usd: number };
 
@@ -167,7 +168,40 @@ export type GeneralReportUsd = {
 // (lib/distribution.ts) and getDeclarerStockRows (lib/declarers.ts) already use for their own
 // no-historical-basis buckets — never a hardcoded rate, never today's rate substituted for a real
 // historical one that exists elsewhere.
-export async function getGeneralReportUsd(summary: ManagementSummary): Promise<GeneralReportUsd> {
+// The General Report's Expenses row, built from the SAME records the Expenses module manages (2026-10-29): every APPROVED
+// CompanyExpense — Expense Settlement AND General Expense, both tabs of the sidebar Expenses page (owner decision 2026-10-29) (draft/submitted/rejected/cancelled never count — the status rule getApprovedCompanyExpensesTotal and the
+// Expenses page KPIs use), dated inside the selected period when there is one (`range.to` exclusive, like every report range),
+// and — for a branch-restricted caller — only the caller's branches (the getCompanyExpenses scope; a company-wide expense is
+// then excluded, exactly as on the Expenses page). Each expense is converted on its OWN terms: USD as is; CDF at the rate stored
+// on that expense when it has one (branch-scoped expenses snapshot it), otherwise at the current company rate (the documented
+// no-historical-basis fallback); with neither, its CDF is reported as unconverted — never a guessed rate. One query, one pass over
+// the rows (no join that could repeat an expense), so the total reconciles to the underlying records.
+export async function getGeneralReportExpenses(scope: { range?: { from: Date; to: Date }; branchIds?: string[] }): Promise<{ usd: number; unconvertedCdf: number }> {
+  const [rows, current] = await Promise.all([
+    prisma.companyExpense.findMany({
+      where: {
+        status: "approved",
+        ...(scope.range ? { date: { gte: scope.range.from, lt: scope.range.to } } : {}),
+        ...(scope.branchIds ? { branchId: { in: scope.branchIds } } : {}),
+      },
+      select: { amount: true, currency: true, exchangeRate: true, affectsBranchBalance: true, balanceEffect: true },
+    }),
+    getCurrentExchangeRate(),
+  ]);
+  const currentRate = current && current.rate > 0 ? current.rate : null;
+  let usd = 0, unconvertedCdf = 0;
+  for (const e of rows) {
+    // The REPORTS' direction (same as the Expenses page statement, lib/expensesReport.ts): a settlement subtracts; a general expense adds unless recorded as Decrease.
+    const sign = e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1;
+    if (e.currency === "USD") { usd += sign * e.amount; continue; }
+    const rate = e.exchangeRate && e.exchangeRate > 0 ? e.exchangeRate : currentRate;
+    const converted = convertOneWay(e.amount, "CDF", rate);
+    if (converted === null) unconvertedCdf += sign * e.amount; else usd += sign * converted;
+  }
+  return { usd, unconvertedCdf };
+}
+
+export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { range?: { from: Date; to: Date }; branchIds?: string[] }): Promise<GeneralReportUsd> {
   const rate = await getCurrentExchangeRate();
   const toUsd = (amount: CurrencyAmount) => amount.usd + (convertOneWay(amount.cdf, "CDF", rate?.rate ?? null) ?? 0);
   const suppliers = summary.suppliers.usd;
@@ -176,7 +210,10 @@ export async function getGeneralReportUsd(summary: ManagementSummary): Promise<G
   const declarers = summary.declarers.usd;
   const centralStock = summary.centralStock.usd;
   const declarerStock = summary.declarerStock.usd;
-  const expenses = toUsd(summary.expenses);
+  // With a scope (every real caller) Expenses come straight from the approved expense records; without one, the live all-time
+  // total from the summary, as before.
+  const scopedExpenses = scope ? await getGeneralReportExpenses(scope) : null;
+  const expenses = scopedExpenses ? scopedExpenses.usd : toUsd(summary.expenses);
   const cash = toUsd(summary.cash);
   // Transport has no per-transaction historical rate concept either (Transport.exchangeRate
   // doesn't exist — it's single-currency, see its own schema comment) — same current-rate
@@ -196,7 +233,7 @@ export async function getGeneralReportUsd(summary: ManagementSummary): Promise<G
     rateMissing,
     unconvertedCdf: {
       suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
-      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: left(summary.expenses), cash: left(summary.cash), transport: left(summary.transport),
+      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: scopedExpenses ? scopedExpenses.unconvertedCdf : left(summary.expenses), cash: left(summary.cash), transport: left(summary.transport),
     },
   };
 }

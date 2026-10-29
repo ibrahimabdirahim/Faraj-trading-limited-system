@@ -334,7 +334,7 @@ describe("5/7/8. General Report — every balance row reconciles, and its unconv
       for (const f of [{}, parseReportFilters(new URLSearchParams({ from: "2026-09-14", to: "2026-09-14" }))]) {
         const table = await getReportTable("general", f);
         const summary = await getManagementSummary(undefined, f.from && f.to ? { from: f.from, to: f.to } : undefined);
-        const usd = await getGeneralReportUsd(summary);
+        const usd = await getGeneralReportUsd(summary, { range: f.from && f.to ? { from: f.from, to: f.to } : undefined, branchIds: undefined });
         const nine = [usd.suppliers, usd.branches, usd.customers, usd.declarers, usd.centralStock, usd.declarerStock, usd.expenses, usd.cash, usd.transport];
         assert.equal(table.totals?.[1], fmtUsdCell(nine.reduce((a, b) => a + b, 0)));
       }

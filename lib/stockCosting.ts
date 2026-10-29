@@ -38,7 +38,13 @@ export type StockCostEvent = {
   reprice?: StockUnitCost;
   // Where the event came from ("purchase", "declarer dispatch", …) — label only, for the trace.
   source?: string;
+  // RATE GAP (2026-10-29): the cost above (or the reprice) needed an exchange rate to be expressed in the other currency and the
+  // source had NO recorded historical rate of its own — it was expressed at the current company rate, or not at all (0). `cdf: true`
+  // means the CDF figure of this event is not backed by a recorded historical rate; `usd: true` likewise for USD. Presentation-only:
+  // no number in the walks below ever reads it. Read by computeMovingAverageGaps.
+  gap?: RateGap;
 };
+export type RateGap = { cdf: boolean; usd: boolean };
 
 export type MovingAverageCost = { quantity: number; unitCost: StockUnitCost };
 
@@ -55,9 +61,13 @@ const DAY_MS = 86_400_000;
 
 // The one walk. `onInflow` (trace only) receives every inflow's inputs and result; the numbers
 // it reports are exactly the ones fed to calculateCentralStockPrice — not recomputed.
+// The ONE event order every walk uses (business day, then creation time, then inflows before outflows).
+function orderedEvents(events: StockCostEvent[]): StockCostEvent[] {
+  return [...events].sort((a, b) => Math.floor(a.at / DAY_MS) - Math.floor(b.at / DAY_MS) || a.order - b.order || b.quantity - a.quantity);
+}
+
 function walkMovingAverage(events: StockCostEvent[], onInflow?: (productId: string, step: CentralStockPriceStep) => void): Map<string, MovingAverageCost> {
-  const sorted = [...events].sort((a, b) =>
-    Math.floor(a.at / DAY_MS) - Math.floor(b.at / DAY_MS) || a.order - b.order || b.quantity - a.quantity);
+  const sorted = orderedEvents(events);
   const result = new Map<string, MovingAverageCost>();
   for (const e of sorted) {
     if (e.reprice) {
@@ -113,4 +123,28 @@ export function traceMovingAverageCost(events: StockCostEvent[], productId: stri
   const result = walkMovingAverage(events, (id, step) => { if (id === productId) steps.push(step); });
   const outflows = events.filter((e) => e.productId === productId && e.quantity < 0);
   return { steps, outflows, final: result.get(productId) };
+}
+
+// WHICH CURRENCY'S VALUE IS NOT BACKED BY A RECORDED HISTORICAL RATE (2026-10-29 "Central Stock: convert at the historical rate or show —").
+// The moving average blends every inflow's per-unit cost (each already converted at its own source's rate), so a stock value in one
+// currency is only as historical as every inflow still blended into it. This walks the SAME events in the SAME order as the average and
+// carries the same state: an inflow into an empty pool (or an oversold one) STARTS the pool — its own gap becomes the pool's; an inflow
+// into stock on hand BLENDS — any gap in either contaminates the average; a Set New Price event sets the price — its own gap becomes the
+// pool's; outflows leave the average (and its gap) as they found it. Returns, per product, the currencies whose value is unavailable.
+// Pure; never changes any cost. A product with no entry has no gap.
+export function computeMovingAverageGaps(events: StockCostEvent[]): Map<string, RateGap> {
+  const state = new Map<string, { quantity: number; gap: RateGap }>();
+  for (const e of orderedEvents(events)) {
+    const s = state.get(e.productId) ?? { quantity: 0, gap: { cdf: false, usd: false } };
+    if (e.reprice) { s.gap = { cdf: !!e.gap?.cdf, usd: !!e.gap?.usd }; state.set(e.productId, s); continue; }
+    if (!e.quantity) continue;
+    if (e.quantity > 0) {
+      const onHand = Math.max(0, s.quantity);
+      s.gap = onHand > 0 ? { cdf: s.gap.cdf || !!e.gap?.cdf, usd: s.gap.usd || !!e.gap?.usd } : { cdf: !!e.gap?.cdf, usd: !!e.gap?.usd };
+    }
+    s.quantity += e.quantity; state.set(e.productId, s);
+  }
+  const out = new Map<string, RateGap>();
+  for (const [id, s] of state) if (s.gap.cdf || s.gap.usd) out.set(id, s.gap);
+  return out;
 }

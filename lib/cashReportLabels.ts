@@ -12,4 +12,4 @@
 //             Balance row when the opening date falls inside the range) — never Available Cash.
 export const CASH_REPORT_CURRENT_LABEL = "Current cash position";
 export const CASH_REPORT_CUSTOM_LABEL = "Custom period";
-export const CASH_REPORT_CUSTOM_NOTE = "closing balance for this period only, not Available Cash";
+export const CASH_REPORT_CUSTOM_NOTE = "opening balance brought forward from before the start date; closing balance at the end of this period, not Available Cash";

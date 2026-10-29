@@ -161,7 +161,9 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
       const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
       const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
       const expectedCash = summary.cash.usd + (convertOneWay(summary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);
-      const expectedExpenses = summary.expenses.usd + (convertOneWay(summary.expenses.cdf, "CDF", rate?.rate ?? null) ?? 0);
+      // Expenses (2026-10-29) = the approved CompanyExpense records, each on its own stored rate else the current one — an independent raw re-sum.
+      const expRows = await prisma.companyExpense.findMany({ where: { status: "approved" }, select: { amount: true, currency: true, exchangeRate: true, affectsBranchBalance: true, balanceEffect: true } });
+      const expectedExpenses = expRows.reduce((a, e) => a + (e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1) * (e.currency === "USD" ? e.amount : (convertOneWay(e.amount, "CDF", e.exchangeRate && e.exchangeRate > 0 ? e.exchangeRate : (rate?.rate ?? null)) ?? 0)), 0);
       assert.ok(Math.abs(parse(rowByLabel.get("Cash")!) - expectedCash) < 0.01, `Cash: report shows ${parse(rowByLabel.get("Cash")!)}, expected ${expectedCash}`);
       assert.ok(Math.abs(parse(rowByLabel.get("Expenses")!) - expectedExpenses) < 0.01, `Expenses: report shows ${parse(rowByLabel.get("Expenses")!)}, expected ${expectedExpenses}`);
     });

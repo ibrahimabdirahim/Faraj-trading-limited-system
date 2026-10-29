@@ -44,6 +44,29 @@ export function expenseBalanceEffect(e: { amount: number; balanceEffect?: string
   return e.balanceEffect === "decrease" ? -e.amount : e.amount;
 }
 
+// The "Balance" column of Expenses → Manage Categories (2026-10-29, replacing the bill count): each category's TOTAL balance, one
+// figure per currency (CDF and USD are never added together). It is the canonical category balance — the stored Opening Balance(s) +
+// every APPROVED expense up to and including today (draft/submitted/rejected/cancelled never count; CompanyExpense has no separate
+// payment status, approval is what makes it count) — folded by getExpenseCategoryBalances in ONE pass over the expense rows, so
+// nothing is joined and nothing can be counted twice. Direction = the Reports' rule (an Expense Settlement subtracts, an expense
+// recorded as Decrease subtracts, everything else adds), so this equals the category's "Current bal" in the Expenses Report.
+export type CategoryBalanceLine = { currency: "CDF" | "USD"; amount: number };
+export function sumCategoryBalances(rows: Pick<ExpenseCategoryBalanceRow, "categoryId" | "currency" | "endingBalance">[]): Map<string, CategoryBalanceLine[]> {
+  const byKey = new Map<string, number>();
+  for (const r of rows) byKey.set(`${r.categoryId}|${r.currency}`, (byKey.get(`${r.categoryId}|${r.currency}`) ?? 0) + r.endingBalance);
+  const out = new Map<string, CategoryBalanceLine[]>();
+  for (const [key, amount] of byKey) {
+    const [categoryId, currency] = key.split("|");
+    out.set(categoryId, [...(out.get(categoryId) ?? []), { currency: currency as "CDF" | "USD", amount }]);
+  }
+  for (const lines of out.values()) lines.sort((a, b) => a.currency.localeCompare(b.currency));
+  return out;
+}
+export async function getExpenseCategoryTotals(): Promise<Map<string, CategoryBalanceLine[]>> {
+  const today = startOfToday(await getConfiguredTimezone());
+  return sumCategoryBalances(await getExpenseCategoryBalances(new Date(Date.UTC(1970, 0, 1)), addDays(today, 1), { settlementSubtracts: true }));
+}
+
 export type CompanyExpenseListRow = {
   id: string; seq: number; date: string; categoryName: string; description: string;
   vendorName: string; branchId: string | null; branchName: string | null; currency: string; amount: number;
@@ -253,7 +276,9 @@ export type ExpenseCategoryBalanceRow = {
 // feature was built against.
 export async function getExpenseCategoryBalances(
   from: Date, to: Date,
-  filters: { categoryId?: string; branchId?: string; branchIds?: string[] } = {},
+  // settlementSubtracts (2026-10-29): the REPORTS' direction rule — an Expense Settlement subtracts, exactly as the Expenses page's
+  // statement does (lib/expensesReport.ts statementEffect), so the Reports Center's balances equal that statement. Off by default.
+  filters: { categoryId?: string; branchId?: string; branchIds?: string[]; settlementSubtracts?: boolean } = {},
 ): Promise<ExpenseCategoryBalanceRow[]> {
   const branchFilter = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
   const [openings, expenses] = await Promise.all([
@@ -286,7 +311,7 @@ export async function getExpenseCategoryBalances(
     const key = keyOf(e.categoryId, e.branchId, e.currency);
     const existing = byKey.get(key);
     // Signed by the expense's own direction (expenseBalanceEffect) — an "increase" adds, a "decrease" takes away.
-    const effect = expenseBalanceEffect(e);
+    const effect = filters.settlementSubtracts && e.affectsBranchBalance ? -e.amount : expenseBalanceEffect(e);
     if (existing) { existing.periodActivity += effect; existing.endingBalance += effect; continue; }
     byKey.set(key, {
       categoryId: e.categoryId, categoryName: e.category.name, branchId: e.branchId, branchName: e.branch?.name ?? "Head Office",

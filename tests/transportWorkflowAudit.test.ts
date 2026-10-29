@@ -104,7 +104,7 @@ describe("end-to-end trace — purchase (free-text transporter, no driver) + dis
       });
       // Dispatch with a driver and an opening balance on that driver.
       await prisma.driverOpeningBalance.create({ data: { driverId: driver.id, amountCdf: 3000, amountUsd: 0, effectiveDate: DATE, createdById: user.id } });
-      const dispatch = await prisma.declarerDispatch.create({ data: { declarerId: declarer.id, driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, date: DATE, createdById: user.id } });
+      const dispatch = await prisma.declarerDispatch.create({ data: { status: "approved", locked: true, declarerId: declarer.id, driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, date: DATE, createdById: user.id } });
       await prisma.$transaction(async (tx) => {
         await tx.declarerDispatchLine.createMany({ data: [{ dispatchId: dispatch.id, productId: product.id, quantity: 500, unitCost: 20, currency: "CDF", transportCost: 4700 }] });
         await syncLineTransport(tx, { dispatchId: dispatch.id }, 4700, { transporterName: "", currency: "CDF" }, DATE, user.id);
@@ -115,7 +115,7 @@ describe("end-to-end trace — purchase (free-text transporter, no driver) + dis
       assert.ok(pRow && bRow && dRow, "1/2/3: all three obligations, from both sources, in ONE read");
       assert.deepEqual([pRow.sourceType, pRow.transporterName, pRow.driverId, pRow.amount], ["purchase", "Kambale Transport", null, 10_500], "purchase: free-text transporter kept, no driver, transport = Σ line amounts (counted once)");
       assert.deepEqual([bRow.sourceType, bRow.transporterName, bRow.driverId], ["purchase", "Not assigned", null], "5: a purchase with no transporter reads 'Not assigned', still visible");
-      assert.deepEqual([dRow.sourceType, dRow.transporterName, dRow.driverId, dRow.dispatchSeq, dRow.dispatchStatus, dRow.amount], ["dispatch", driver.name, driver.id, dispatch.seq, "pending", 4700], "6: driver via the dispatch snapshot; real source status");
+      assert.deepEqual([dRow.sourceType, dRow.transporterName, dRow.driverId, dRow.dispatchSeq, dRow.dispatchStatus, dRow.amount], ["dispatch", driver.name, driver.id, dispatch.seq, "approved", 4700], "6: driver via the dispatch snapshot; real source status");
       assert.equal((await prisma.supplierPurchase.findUniqueOrThrow({ where: { id: purchase.id } })).totalAmount, 190_000, "9: the supplier amount is never inflated by transport");
 
       // Payment against the dispatch's obligation — through the exact row the table shows.
@@ -166,7 +166,7 @@ describe("policy boundaries the audit must confirm are still in place", () => {
     // Two segments only; + Pay Transport and + Add Driver where the ticket keeps them.
     const ws = code("components/suppliers/TransportWorkspace.tsx");
     assert.equal((ws.match(/key: "/g) ?? []).length, 2);
-    assert.match(code("components/suppliers/SavedTransportPaymentsPanel.tsx"), /<PayTransportButton drivers=\{drivers\} rows=\{rows\} tz=\{tz\} \/>/);
+    assert.match(code("components/suppliers/SavedTransportPaymentsPanel.tsx"), /<PayTransportButton drivers=\{drivers\} rows=\{rows\} otherPayments=\{otherPayments\} tz=\{tz\} \/>/);
     assert.match(code("components/suppliers/DriversListPanel.tsx"), /\{canManageDrivers && <DriverForm \/>\}/);
     assert.match(code("components/inventory/DriverForm.tsx"), /Opening Balance \(CDF\)/);
   });

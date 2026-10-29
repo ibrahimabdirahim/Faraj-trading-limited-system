@@ -68,7 +68,7 @@ describe("1. exactly two saved-payment views â€” Pending Approval and Approved â
     assert.doesNotMatch(panel, /PaymentsTypeSwitch|key: "pending"|key: "approved"/, "the separate Pending Approval / Approved tabs are gone");
     assert.equal((panel.match(/<table>/g) ?? []).length, 1, "exactly one table");
     assert.match(panel, /const PAY_FILTERS = \{ q: "", from: "", to: "", status: "all" \}/);
-    assert.match(panel, /const \{ all \} = useMemo\(\(\) => splitSavedTransportPayments\(rows\)/, "every saved payment, both statuses");
+    assert.match(panel, /const \{ all: dispatchPayments \} = useMemo\(\(\) => splitSavedTransportPayments\(rows\)/, "every saved payment, both statuses");
     assert.match(panel, /status !== "all" && p\.status !== status/); assert.match(panel, /<StatusBadge status=\{p\.status\}/);
     assert.doesNotMatch(panel, /<TransportPayableTable|foldTransportTotals\(|await getTransportPayableRows/, "no obligation list or cost fold");
     const ws = read("components/suppliers/TransportWorkspace.tsx");
@@ -80,7 +80,7 @@ describe("1. exactly two saved-payment views â€” Pending Approval and Approved â
     assert.match(panel, /\{pendingCount\} pending approval/);
     assert.match(panel, /if \(from && p\.date < from\) return false;\s*\n\s*if \(to && p\.date > to\) return false;/);
     assert.match(panel, /const exportRows = filtered\.map\(/); assert.match(panel, /<ExportToolbar filename="transport-payments"/); assert.match(panel, /canExport &&/);
-    assert.match(panel, /t\[p\.status\] \+= p\.amount/); assert.match(panel, /pending \(not yet counted\)/);
+    assert.match(panel, /t\[e\.p\.status === "approved" \? "approved" : "pending"\] \+= e\.p\.amount/); assert.match(panel, /pending \(not yet counted\)/);
   });
 });
 
@@ -143,7 +143,7 @@ describe("6/8. server-side workflow, permissions, transitions and audit", () => 
   });
   test("approve: pending â†’ approved + locked + approvedAt as ONE compare-and-set inside the per-obligation lock; a second approval is rejected; audited", () => {
     const f = fnSrc("approveTransportPayment", "\n// Unapprove = unlock");
-    assert.match(f, /withAdvisoryLock\(LOCK\.CREATE_DEDUP, existing\.transportId/);
+    assert.match(f, /\[LOCK\.CREATE_DEDUP, existing\.transportId\]/);
     assert.match(f, /if \(current\.status === "approved"\) throw new RejectedError\("This payment was already approved\."\)/);
     assert.match(f, /updateMany\(\{ where: \{ id, status: "pending" \}, data: \{ status: "approved", locked: true, approvedAt: new Date\(\)/);
     assert.match(f, /already approved by someone else/); assert.match(f, /audit\(user\.id, "approve", "TransportPayment"/);

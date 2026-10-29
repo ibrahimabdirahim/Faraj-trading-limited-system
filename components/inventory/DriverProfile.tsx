@@ -6,7 +6,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
 import { fmt, fmtDate, money, declarerDispatchNumber } from "@/lib/format";
 import { formatLocalDate } from "@/lib/timezone";
-import { transportNumber, transportRoom, type TransportPaymentStatus } from "@/lib/transport";
+import { transportNumber, transportRoom, driverPaymentNumber, type TransportPaymentStatus } from "@/lib/transport";
 import type { DriverProfile as DriverProfileData } from "@/lib/drivers";
 import RecordTransportPaymentForm from "@/components/suppliers/RecordTransportPaymentForm";
 import TransportDetailModal from "@/components/suppliers/TransportDetailModal";
@@ -26,7 +26,7 @@ const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", par
 // So Pay Driver opens a picker of this driver's open obligations, and each one is paid through
 // the SAME RecordTransportPaymentForm the Transport page uses — never a second payment path.
 export default function DriverProfile({ profile, canViewTransport, canPay, tz }: { profile: DriverProfileData; canViewTransport: boolean; canPay: boolean; tz: string }) {
-  const { driver, dispatchCount, transportJobs, openingBalance, totals, dispatches, transports, payments } = profile;
+  const { driver, dispatchCount, transportJobs, openingBalance, totals, dispatches, transports, payments, otherPayments } = profile;
   // Opening Balance is Driver data (2026-09-26) — shown to anyone who can open this profile
   // (inventory:view), independent of canViewTransport (that gate is for Transport-derived money).
   const openingLines: { currency: "CDF" | "USD"; amount: number }[] = openingBalance
@@ -158,6 +158,32 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {canViewTransport && otherPayments.length > 0 && (
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <div style={{ marginBottom: 12 }}><h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Other Payments ({otherPayments.length})</h3>
+            <div className="t-sub">Payments not linked to a dispatch. Only approved ones change the balance.</div></div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Payment #</th><th>Date</th><th className="num">Amount</th><th>Details</th><th>Method</th><th>Status</th><th className="num">Reduced owed</th><th className="num">Owed to driver</th></tr></thead>
+              <tbody>
+                {otherPayments.map((p) => (
+                  <tr key={p.id}>
+                    <td className="t-sub">{driverPaymentNumber(p.seq)}</td>
+                    <td className="num">{fmtDate(p.date)}</td>
+                    <td className="num">{money(p.amount, p.currency)}</td>
+                    <td className="t-sub">{p.notes}</td>
+                    <td className="t-sub">{p.method}</td>
+                    <td><StatusBadge status={p.status} tone={p.status === "approved" ? "locked" : "pending"} label={p.status === "approved" ? "Approved" : "Pending"} /></td>
+                    <td className="num">{p.status === "approved" ? money(p.appliedToOutstanding, p.currency) : "—"}</td>
+                    <td className="num">{p.status === "approved" ? money(p.excessOwed, p.currency) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

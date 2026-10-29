@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createSupplierPurchase, updateSupplierPurchase, getCurrentExchangeRateForForm } from "@/app/actions";
+import { createSupplierPurchase, updateSupplierPurchase, getCurrentExchangeRateForForm, getCentralStockAvailabilityAction } from "@/app/actions";
 import { resizeToDataUrl } from "@/lib/image";
 import { fmt, todayInZone, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
@@ -72,6 +72,15 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   // Own copy of the product catalogue, seeded from the `products` prop, so a product quick-
   // created in one line row is immediately selectable in every other row without a page refetch.
   const [productList, setProductList] = useState<ProductOption[]>(products);
+  // CENTRAL STOCK ON HAND (2026-10-29): the canonical per-product Central Stock quantity (the Goods Dispatch form's figure), fetched when the
+  // form opens, shown under each chosen product as information only — a purchase adds stock, so it never gates anything here.
+  const [central, setCentral] = useState<Record<string, number> | null | "error">(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    getCentralStockAvailabilityAction().then((m) => { if (!cancelled) setCentral(m); }).catch((err) => { if (isNextRedirectError(err)) throw err; if (!cancelled) setCentral("error"); });
+    return () => { cancelled = true; };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -305,6 +314,7 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
                 exchangeRate={rateNum || null}
                 transportMode={canRecordTransport ? "editable" : "hidden"}
                 transportCurrency={transportDraft.currency}
+                availableStock={central}
               />
               <div className="txf-help" style={{ margin: "10px 0 0" }}>
                 {hasDeclarer

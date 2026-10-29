@@ -16,6 +16,24 @@ export function availableText(available: number | undefined, unit?: string): str
   return `Available: ${qty(available)}${unit ? ` ${unit}` : ""}`;
 }
 
+// The "In Central Stock" hint under a product on the Supplier → New Purchase form (2026-10-29): purely informational — a purchase ADDS
+// stock, so nothing here ever blocks it, and the figure is the product's on-hand quantity, never the quantity being entered.
+// `available` is productId → canonical Central Stock quantity (getCentralStockAvailability), null while loading, "error" when the
+// read failed. Returns null when there is nothing to say (no product typed/picked yet).
+export type PurchaseStockHint = { text: string; tone: "ok" | "zero" | "muted" };
+export function purchaseStockHint(
+  line: { productId: string | null; productName: string }, available: Record<string, number> | null | "error", unit?: string,
+): PurchaseStockHint | null {
+  if (!line.productId) return line.productName.trim() ? { text: "Not a registered product — no Central Stock figure", tone: "muted" } : null;
+  if (available === "error") return { text: "Central Stock: unavailable", tone: "muted" };
+  if (available === null) return { text: "In Central Stock: …", tone: "muted" };
+  const onHand = available[line.productId];
+  // A registered product with no stock movement at all is 0 on hand (the same reading as the Goods Dispatch form).
+  const n = onHand === undefined ? 0 : onHand;
+  const u = unit ? ` ${unit}` : "";
+  return n <= 1e-9 ? { text: `In Central Stock: 0${u} — none available`, tone: "zero" } : { text: `In Central Stock: ${qty(n)}${u}`, tone: "ok" };
+}
+
 // The message for ONE line, given every line (same-product lines share one available figure).
 // `available` is productId → canonical Central Stock quantity; undefined while loading = no verdict.
 export function centralStockLineIssue(

@@ -14,7 +14,7 @@ import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, r
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
-import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals } from "./transport";
+import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
@@ -521,7 +521,7 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   if (filters.from && filters.to && filters.to.getTime() <= filters.from.getTime()) throw new ReportDateRangeError(GENERAL_REPORT_PERIOD_ERRORS.reversed);
   const range = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   const summary = await getManagementSummary(filters.branchIds, range);
-  const usd = await getGeneralReportUsd(summary);
+  const usd = await getGeneralReportUsd(summary, { range, branchIds: filters.branchIds });
   const columns = ["Description", "Value"];
   const rowDefs: { label: string; usd: number }[] = [
     { label: "Suppliers", usd: usd.suppliers },
@@ -1185,15 +1185,24 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   // one of them — see TransportOpeningBalance's own schema comment.
   const scoped = !!(filters.supplierId || filters.declarerId);
   const openingBalances = scoped ? [] : await getTransportOpeningBalances();
-  const outstandingByCurrency = new Map(foldTransportTotals(transports, openingBalances).map((t) => [t.currency, t.outstanding]));
+  // Approved "Other" driver payments (2026-10-29) are company-wide facts too, so they join the same unscoped view.
+  const otherAmounts = scoped ? [] : foldDriverOtherPayments(await getDriverOtherPayments());
+  const outstandingByCurrency = new Map(foldTransportTotals(transports, openingBalances, otherAmounts).map((t) => [t.currency, t.outstanding]));
   const outstandingTotal = (cur: "USD" | "CDF") => outstandingByCurrency.get(cur) ?? 0;
+  // Approved "Other" driver payments (no obligation row of their own) that REDUCED what is owed count as Paid in the totals row, so
+  // Cost − Paid (+ opening balance, + any excess owed to drivers) = Outstanding reconciles on the page; the excess is a separate note.
+  const otherApplied = (cur: "USD" | "CDF") => otherAmounts.filter((o) => o.currency === cur).reduce((a, o) => a + o.applied, 0);
+  const otherExcess = (cur: "USD" | "CDF") => otherAmounts.filter((o) => o.currency === cur).reduce((a, o) => a + o.excess, 0);
+  const paidTotal = (cur: "USD" | "CDF") => sum((t) => t.paid, cur) + otherApplied(cur);
   const openingNote = scoped || openingBalances.every((o) => o.amount === 0)
     ? ""
     : ` — Outstanding totals include the company Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")})`;
+  const otherNote = (["CDF", "USD"] as const).flatMap((cur) => (otherApplied(cur) || otherExcess(cur)
+    ? [`${cur}: "Other" driver payments reduced owed by ${money(otherApplied(cur), cur)}${otherExcess(cur) ? `, owed to drivers ${money(otherExcess(cur), cur)}` : ""}`] : [])).join("; ");
   return {
-    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote,
+    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + (otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
-    totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), sum((t) => t.paid, "USD"), sum((t) => t.paid, "CDF"), outstandingTotal("USD"), outstandingTotal("CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
+    totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), paidTotal("USD"), paidTotal("CDF"), outstandingTotal("USD"), outstandingTotal("CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
     numericCols: [5, 6, 7, 8, 9, 10, 12],
     resolvedFrom: from, resolvedTo: to,
   };
@@ -1671,7 +1680,7 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
 // informational only, read here for display, not fed back into any transaction total.
 async function buildExpenseBalanceSection(filters: ReportFilters): Promise<SupplierSection> {
   const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
-  const balances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds });
+  const balances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds, settlementSubtracts: true }); // the same direction the Expenses page's statement uses
   const columns = ["Category", "Branch", "Currency", "Opening Balance", "Period Expenses", "Ending Balance", "Effective Date"];
   const rows = balances.map((b) => [
     b.categoryName, b.branchName, b.currency, b.openingBalance, b.periodActivity, b.endingBalance, b.effectiveDate ?? "—",

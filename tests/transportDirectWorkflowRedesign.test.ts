@@ -236,7 +236,7 @@ describe("§10/§11/§14: Cash Flow only receives the PAYMENT, and it references
 
   test("source: the ledger row's description includes transportNumber(tp.transport.seq) — imported from lib/transport.ts, never a second numbering scheme", () => {
     const metrics = read("lib/metrics.ts");
-    assert.match(metrics, /import \{ transportNumber \} from "\.\/transport";/);
+    assert.match(metrics, /import \{ transportNumber, driverPaymentNumber \} from "\.\/transport";/);
     assert.match(metrics, /description: `Cash to Transporter — \$\{tp\.transport\.transporterName \|\| "Not assigned"\} \(\$\{transportNumber\(tp\.transport\.seq\)\}\)`,/);
   });
 });
