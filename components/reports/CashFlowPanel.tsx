@@ -58,7 +58,7 @@ function balCell(n: number, digits: number): string {
 // server-side by app/(app)/reports/page.tsx — so on open, the sheet's "Cash at Hand" IS the
 // Dashboard's Available Cash (same ledger, same window). The user may still pick any custom
 // range; the sheet then says so plainly (CUSTOM PERIOD — it OPENS with the balance brought forward from every eligible transaction before the start date
-// (getCashLedger's "Balance brought forward" row; a start before the Opening Cash Balance is clamped to it) and its closing balance is the balance at the end of the
+// (getCashLedger's "Opening Balance (Balance Brought Forward)" row, dated the selected From; a start before the Opening Cash Balance opens with the stored balance rolled BACK over the eligible transactions between the start and its effective date) and its closing balance is the balance at the end of the
 // period, not Available Cash) and offers "Current cash position" to return to the canonical window. The
 // distinction is decided by comparing the picker's own from/to with the canonical strings, never
 // by re-deriving a window here; Print/PDF/Excel/CSV receive the exact same from/to and cashTable

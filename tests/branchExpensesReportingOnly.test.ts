@@ -128,7 +128,8 @@ describe("§7/§8/§14: Cash Flow and Available Cash are unaffected — no ledge
           expenses: { create: [{ category: "Transport", description: "Big expense", amount: 30_000, currency: "CDF" }] },
         },
       });
-      const ledger = await getCashLedger({ branchId: branch.id, from: new Date("2026-08-01"), to: new Date("2026-08-02") });
+      // (a date-bounded ledger always leads with its Opening Balance (Balance Brought Forward) row — not a movement)
+      const ledger = (await getCashLedger({ branchId: branch.id, from: new Date("2026-08-01"), to: new Date("2026-08-02") })).filter((r) => r.type !== "Opening Balance");
       assert.equal(ledger.length, 1, "exactly one row — the Revenue row — no separate Expense row");
       assert.equal(ledger[0].type, "Revenue");
       assert.equal(ledger[0].inCdf, 100_000);

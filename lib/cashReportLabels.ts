@@ -13,3 +13,6 @@
 export const CASH_REPORT_CURRENT_LABEL = "Current cash position";
 export const CASH_REPORT_CUSTOM_LABEL = "Custom period";
 export const CASH_REPORT_CUSTOM_NOTE = "opening balance brought forward from before the start date; closing balance at the end of this period, not Available Cash";
+
+// First row of every date-bounded Cash Flow ledger: dated the selected From date, never the stored Opening Cash Balance's effective date.
+export const CASH_BF_LABEL = "Opening Balance (Balance Brought Forward)";

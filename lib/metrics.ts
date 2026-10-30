@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { CASH_BF_LABEL } from "./cashReportLabels";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getMonthlyBranchProfits } from "./branchProfit";
@@ -2572,7 +2573,7 @@ export type CashLedgerRow = {
 // "double-counted" — so this ledger's closing Balance CDF/USD now telescopes to exactly the same
 // figure getAvailableCash computes (Opening Balance + every real inflow − every real outflow,
 // unrolled day by day instead of collapsed into one closed-form sum).
-export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchId?: string; supplierId?: string }): Promise<CashLedgerRow[]> {
+export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchId?: string; supplierId?: string; backCalc?: boolean }): Promise<CashLedgerRow[]> {
   // Fetched once, up front — feeds both the Opening Balance row below (unfiltered view only) and
   // the Branch Payment exclusion window (reportsNetFloor) a few lines down. `cache()`-wrapped, so
   // this is free even though getAvailableCash also calls it in the same request.
@@ -2580,13 +2581,20 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // Same startOfToday(tz) comparison as getAvailableCash's own identical reportsNetFloor — see
   // that function's comment for why a raw `new Date()` instant here is wrong.
   const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
-  // THE COMPANY CASH BOOK STARTS AT THE OPENING CASH BALANCE (2026-10-30, Cash Flow opening-balance fix). The Opening Cash Balance is the company's
-  // starting cash position as of its effective date — it already stands for everything that happened before — so a period that begins EARLIER than
-  // that date must not also add the earlier transactions on top of it: they are not eligible (the canonical window / Available Cash never counts
-  // them). Such a period is clamped to start at the Opening Cash Balance's date, which also keeps its closing balance equal to Available Cash. A
-  // branch- or supplier-scoped book has no opening row, so it is never clamped. A from-less call is unchanged.
-  const bookFloor = filtersIn.branchId || filtersIn.supplierId ? null : reportsNetFloor;
-  const filters = filtersIn.from && bookFloor && filtersIn.from < bookFloor ? { ...filtersIn, from: bookFloor } : filtersIn;
+  // PERIODS STARTING BEFORE THE OPENING CASH BALANCE'S EFFECTIVE DATE (2026-10-30, reconstructed BACKWARD). The stored Opening Cash Balance is the company's
+  // actual cash on its effective date ("we started with this much cash on this date" — schema; Available Cash counts only from that date), so it ALREADY
+  // includes everything that happened earlier: earlier transactions must never be added on top of it (that double-counts them). A period that starts
+  // earlier keeps its own start date and every eligible transaction in it appears once; its opening is the stored amount rolled BACK over the
+  // eligible transactions dated in [From, effective date): opening = stored − net(those). Hence opening + the period's net movement = stored + net since the
+  // effective date = the same closing the canonical window/Available Cash gives. From == effective date → exactly the stored amount; From after it →
+  // stored + eligible movements since (forward). The Opening Cash Balance is never a movement row in a period that has a brought-forward row.
+  // `backCalc` marks an internal rows-only call over [From, effective date): no brought-forward row, and the same "already covered by an approved
+  // Daily Report" Branch Payment exclusion as the outer period. A branch/supplier-scoped book has no opening and is never rolled back.
+  const scoped = !!(filtersIn.branchId || filtersIn.supplierId);
+  const rollBack = !scoped && !filtersIn.backCalc && !!reportsNetFloor && !!filtersIn.from && filtersIn.from < reportsNetFloor;
+  const carryOpeningIntoPeriod = !scoped && !filtersIn.backCalc && !!opening && !!filtersIn.from && !!reportsNetFloor && filtersIn.from.getTime() <= reportsNetFloor.getTime();
+  const exclusionFloor = rollBack || filtersIn.backCalc ? null : reportsNetFloor;
+  const filters = filtersIn;
   // Either bound may be given on its own (the canonical window has no lower bound when there is no
   // Opening Cash Balance).
   const dateWhere = filters.from || filters.to ? { date: { ...(filters.from ? { gte: filters.from } : {}), ...(filters.to ? { lt: filters.to } : {}) } } : {};
@@ -2613,7 +2621,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
       OR: [
         { dailyReportId: null },
         { dailyReport: { status: { not: "approved" } } },
-        ...(reportsNetFloor ? [{ date: { lt: reportsNetFloor } }] : []),
+        ...(exclusionFloor ? [{ date: { lt: exclusionFloor } }] : []),
       ],
     },
     include: { branch: true },
@@ -2687,7 +2695,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // from"/"Cash to" always matches this function's own real inCdf/outCdf/inUsd/outUsd split,
   // never guessed.
   if (!filters.branchId && !filters.supplierId) {
-    if (opening && (!filters.from || opening.effectiveDate >= filters.from) && (!filters.to || opening.effectiveDate < filters.to)) {
+    if (opening && !carryOpeningIntoPeriod && !filtersIn.backCalc && (!filters.from || opening.effectiveDate >= filters.from) && (!filters.to || opening.effectiveDate < filters.to)) {
       entries.push({
         date: opening.effectiveDate, type: "Opening Balance", description: "Opening Cash Balance",
         inCdf: opening.amountCdf, outCdf: 0, inUsd: opening.amountUsd, outUsd: 0,
@@ -2807,15 +2815,26 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // is counted once, in the period. No carry when `from` is at/before the book's start (that range already begins at it).
   let balanceCdf = 0, balanceUsd = 0;
   const out: CashLedgerRow[] = [];
-  if (filters.from) {
-    const bookStart = filters.branchId || filters.supplierId ? undefined : (reportsNetFloor ?? undefined);
-    if (!bookStart || bookStart < filters.from) {
-      const before = await getCashLedger({ from: bookStart, to: filters.from, branchId: filters.branchId, supplierId: filters.supplierId });
-      if (before.length > 0) {
-        balanceCdf = before[before.length - 1].balanceCdf; balanceUsd = before[before.length - 1].balanceUsd;
-        out.push({ date: filters.from, type: "Opening Balance", description: "Balance brought forward", inCdf: 0, outCdf: 0, inUsd: 0, outUsd: 0, balanceCdf, balanceUsd });
+  if (filters.from && !filtersIn.backCalc) {
+    // ALWAYS one first row, dated the selected From date (never the stored Opening Cash Balance's effective date): the balance immediately before it.
+    // Unscoped book: Opening Cash Balance amount + (start-of-books period: every eligible transaction before From | From on the effective date: nothing
+    // earlier, the opening is exactly the stored amount | From after it: everything since it). Scoped books carry only their own earlier rows.
+    if (carryOpeningIntoPeriod && opening && reportsNetFloor) {
+      let rb = { cdf: 0, usd: 0 };
+      if (rollBack) {
+        const between = await getCashLedger({ from: filters.from, to: reportsNetFloor, backCalc: true });
+        rb = between.reduce((acc, r) => ({ cdf: acc.cdf + r.inCdf - r.outCdf, usd: acc.usd + r.inUsd - r.outUsd }), { cdf: 0, usd: 0 });
+      }
+      balanceCdf = opening.amountCdf - rb.cdf;
+      balanceUsd = opening.amountUsd - rb.usd;
+    } else {
+      const bookStart = scoped ? undefined : (reportsNetFloor ?? undefined);
+      if (!bookStart || bookStart < filters.from) {
+        const before = await getCashLedger({ from: bookStart, to: filters.from, branchId: filters.branchId, supplierId: filters.supplierId });
+        if (before.length > 0) { balanceCdf = before[before.length - 1].balanceCdf; balanceUsd = before[before.length - 1].balanceUsd; }
       }
     }
+    out.push({ date: filters.from, type: "Opening Balance", description: CASH_BF_LABEL, inCdf: 0, outCdf: 0, inUsd: 0, outUsd: 0, balanceCdf, balanceUsd });
   }
   for (const e of entries) {
     balanceCdf += e.inCdf - e.outCdf;

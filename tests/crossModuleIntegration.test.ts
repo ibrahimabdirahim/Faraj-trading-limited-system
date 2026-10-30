@@ -202,7 +202,7 @@ describe("one workflow, every subsystem", () => {
     const closing = { cdf: whole.at(-1)!.balanceCdf, usd: whole.at(-1)!.balanceUsd };
     for (const from of ["2026-09-01", "2026-09-15", "2026-09-16", "2026-09-17", "2026-10-10", "2026-10-29"]) {
       const rows = await getCashLedger({ from: D(from), to: end });
-      const open = rows[0]?.description === "Balance brought forward" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
+      const open = rows[0]?.description === "Opening Balance (Balance Brought Forward)" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
       const net = rows.reduce((a, r) => ({ cdf: a.cdf + r.inCdf - r.outCdf, usd: a.usd + r.inUsd - r.outUsd }), { cdf: 0, usd: 0 });
       const last = rows.at(-1) ? { cdf: rows.at(-1)!.balanceCdf, usd: rows.at(-1)!.balanceUsd } : open;
       assert.deepEqual(last, { cdf: open.cdf + net.cdf, usd: open.usd + net.usd }, `${from}: opening + net = closing`);

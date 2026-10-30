@@ -38,7 +38,7 @@ after(async () => {
 function ledger(from: string | undefined, to: string) { return getCashLedger({ from: from ? D(from) : undefined, to: D(to), supplierId }); }
 function last(rows: Awaited<ReturnType<typeof ledger>>) { return rows.length ? { cdf: rows.at(-1)!.balanceCdf, usd: rows.at(-1)!.balanceUsd } : { cdf: 0, usd: 0 }; }
 const plus = (a: { cdf: number; usd: number }, b: { cdf: number; usd: number }) => ({ cdf: a.cdf + b.cdf, usd: a.usd + b.usd });
-const opening = (rows: Awaited<ReturnType<typeof ledger>>) => rows[0]?.description === "Balance brought forward" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
+const opening = (rows: Awaited<ReturnType<typeof ledger>>) => rows[0]?.description === "Opening Balance (Balance Brought Forward)" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
 const net = (rows: Awaited<ReturnType<typeof ledger>>) => rows.reduce((a, r) => ({ cdf: a.cdf + r.inCdf - r.outCdf, usd: a.usd + r.inUsd - r.outUsd }), { cdf: 0, usd: 0 });
 
 describe("a period opens with everything before its start date", () => {
@@ -69,14 +69,14 @@ describe("a period opens with everything before its start date", () => {
   test("boundaries: a transaction dated on the start day is counted once (in the period); the end day is exclusive; no activity = just the carried balance", async (t) => {
     if (!ok) return t.skip(skip);
     const a = await ledger("2031-03-10", "2031-03-11");           // exactly one day
-    assert.equal(a.filter((r) => r.description !== "Balance brought forward" && r.date.getTime() === D("2031-03-10").getTime()).length, 2, "the 2 same-day rows (a payment and a receipt), once each");
+    assert.equal(a.filter((r) => r.description !== "Opening Balance (Balance Brought Forward)" && r.date.getTime() === D("2031-03-10").getTime()).length, 2, "the 2 same-day rows (a payment and a receipt), once each");
     assert.deepEqual(opening(a), plus(base, { cdf: -100, usd: 0 })); assert.deepEqual(last(a), plus(base, { cdf: -270, usd: -50 }));
     const b = await ledger("2031-03-10", "2031-03-10");           // empty window (to exclusive = from)
-    assert.deepEqual(b.map((r) => r.description), ["Balance brought forward"], "nothing in the window → only the brought-forward row");
+    assert.deepEqual(b.map((r) => r.description), ["Opening Balance (Balance Brought Forward)"], "nothing in the window → only the brought-forward row");
     assert.deepEqual(last(b), plus(base, { cdf: -100, usd: 0 }));
     const c = await ledger("2031-03-14", "2031-03-19");           // quiet period between two transactions
     assert.equal(c.length, 1); assert.deepEqual(last(c), plus(base, { cdf: -270, usd: -50 }));
-    assert.deepEqual(c[0].description, "Balance brought forward");
+    assert.deepEqual(c[0].description, "Opening Balance (Balance Brought Forward)");
     const d = await ledger("2031-03-21", "2031-03-31");           // after all activity
     assert.deepEqual([d.length, last(d)], [1, plus(base, { cdf: -670, usd: -50 })]);
   });
@@ -88,8 +88,8 @@ describe("a period opens with everything before its start date", () => {
     const between = await getCashLedger({ from: D("2031-03-01"), to: D("2031-03-11") });
     // closing of the whole period is the same whichever start date is chosen
     assert.deepEqual(last(s1), last(s2));
-    const open = (rows: typeof s1) => rows[0]?.description === "Balance brought forward" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
-    const nb = net(between.filter((r) => r.description !== "Balance brought forward"));
+    const open = (rows: typeof s1) => rows[0]?.description === "Opening Balance (Balance Brought Forward)" ? { cdf: rows[0].balanceCdf, usd: rows[0].balanceUsd } : { cdf: 0, usd: 0 };
+    const nb = net(between.filter((r) => r.description !== "Opening Balance (Balance Brought Forward)"));
     assert.deepEqual({ cdf: open(s2).cdf - open(s1).cdf, usd: open(s2).usd - open(s1).usd }, nb, "opening(S2) − opening(S1) = the net of [S1, S2)");
   });
 });
