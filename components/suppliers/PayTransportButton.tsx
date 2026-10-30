@@ -5,7 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createTransportPayment, createDriverPayment } from "@/app/actions";
 import { todayInZone, money, declarerDispatchNumber } from "@/lib/format";
-import { transportPaymentAmountError, transportRoom, transportNumber, foldTransportByDriver, applyDriverOpeningBalance, allocateDriverPayment, foldDriverOtherPayments, type TransportPayableRow, type DriverOtherPaymentRow } from "@/lib/transport";
+import { transportPaymentAmountError, transportRoom, transportNumber, foldTransportByDriver, applyDriverOpeningBalance, foldDriverOtherPayments, type TransportPayableRow, type DriverOtherPaymentRow } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { DriverListEntry } from "./DriversListPanel";
 import DateFieldError from "@/components/shared/DateFieldError";
@@ -89,7 +89,6 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
 
   const amountNum = parseNum(amount);
   const liveError = obligation && amount !== "" ? transportPaymentAmountError(amountNum, transportRoom(obligation)) : null;
-  const split = isOther && amountNum > 0 ? allocateDriverPayment(driverOwed, amountNum) : null;
 
   async function save() {
     setError(null);
@@ -141,7 +140,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
                   <div className="review-block" style={{ marginBottom: 0, padding: "2px 12px" }}>
                     {driverTotals.length === 0
                       ? <div className="review-line"><span className="rl">Select a driver</span><span className="rv">—</span></div>
-                      : driverTotals.map((t) => <div key={t.currency} className="review-line"><span className="rl">{t.currency}{t.owedToDriver > 0 ? ` · plus ${money(t.owedToDriver, t.currency)} owed to driver (overpaid)` : ""}</span><span className="rv num" style={{ color: "var(--crit)", fontWeight: 700 }}>{money(t.outstanding, t.currency)}</span></div>)}
+                      : driverTotals.map((t) => <div key={t.currency} className="review-line"><span className="rl">{t.currency}{t.outstanding < 0 ? " · overpaid (driver credit)" : ""}</span><span className="rv num" style={{ color: "var(--crit)", fontWeight: 700 }}>{money(t.outstanding, t.currency)}</span></div>)}
                   </div>
                 </div>
               </div>
@@ -154,8 +153,8 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
                   </select>
                   {isOther && (
                     <div className="t-sub" style={{ marginTop: 6 }}>
-                      Not linked to a dispatch. After approval it first reduces what is owed to this driver; any excess (or the whole amount, if nothing is owed) is recorded as owed to the driver.
-                      {split && <> Preview in {currency}: reduces owed by <b>{money(split.applied, currency)}</b>{split.excess > 0 && <>, owed to driver <b>{money(split.excess, currency)}</b></>}.</>}
+                      Not linked to a dispatch. After approval the whole amount is subtracted from this driver&apos;s balance; paying more than is owed leaves a negative balance (overpaid — driver credit).
+                      {amountNum > 0 && <> Balance after in {currency}: <b>{money(driverOwed - amountNum, currency)}</b>{driverOwed - amountNum < 0 && <> (overpaid — driver credit)</>}.</>}
                     </div>
                   )}
                   {obligation && <div className="t-sub" style={{ marginTop: 6 }}>Transport {money(obligation.amount, currency)} · paid {money(obligation.paid, currency)} · outstanding {money(obligation.outstanding, currency)}</div>}

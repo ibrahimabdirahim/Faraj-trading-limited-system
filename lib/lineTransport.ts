@@ -79,12 +79,20 @@ export function carryOverLineTransport<T extends { productId?: string | null; pr
   return next.map((l) => ({ ...l, transportCost: remaining.get(keyOf(l))?.shift() ?? 0 }));
 }
 
+// Same value as LOCK.CREATE_DEDUP (lib/txRetry.ts). Not imported: this file is also bundled into client components and txRetry pulls in Prisma.
+const CREATE_DEDUP_LOCK_CLASS = 6;
+
 // Makes the source's one line-allocated Transport row equal `total`. Call inside the same
 // transaction that saves the source's lines, so the lines and the obligation can never disagree.
 export async function syncLineTransport(
   tx: Prisma.TransactionClient, source: LineTransportSource, total: number, meta: LineTransportMeta, date: Date, userId: string,
 ): Promise<LineTransportResult | null> {
   const sourceWhere = "purchaseId" in source ? { purchaseId: source.purchaseId } : { dispatchId: source.dispatchId };
+  // One writer per source at a time (2026-10-30 transport audit): the "at most ONE line-allocated Transport per source" rule is application-level
+  // (no partial unique index), so two concurrent saves that both found no obligation could each create one and the source would be counted twice.
+  // Serialising the find-then-create/update on the source id closes that window without a schema change.
+  const sourceKey = "purchaseId" in source ? `line-transport:${source.purchaseId}` : `line-transport:${source.dispatchId}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CREATE_DEDUP_LOCK_CLASS}::int, hashtext(${sourceKey}))`;
   const existing = await tx.transport.findFirst({ where: { ...sourceWhere, lineAllocated: true }, include: { payments: { select: { amount: true } } } });
   const transporterName = meta.transporterName?.trim() || "";
   const amount = round2(total);

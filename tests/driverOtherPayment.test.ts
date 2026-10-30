@@ -8,7 +8,7 @@ import Module from "node:module";
 import { readFileSync } from "node:fs";
 import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
-import { allocateDriverPayment, foldDriverOtherPayments, applyDriverOpeningBalance, foldTransportTotals, getDriverOtherPayments, getTransportPayableRows } from "../lib/transport";
+import { allocateDriverPayment, foldTransportByDriver, foldDriverOtherPayments, applyDriverOpeningBalance, foldTransportTotals, getDriverOtherPayments, getTransportPayableRows } from "../lib/transport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
 
 let token = "";
@@ -44,13 +44,13 @@ describe("allocateDriverPayment / folds (pure)", () => {
     assert.deepEqual(f.find((x) => x.currency === "CDF"), { driverId: "d1", currency: "CDF", applied: 100, excess: 50 });
     assert.deepEqual(f.find((x) => x.currency === "USD"), { driverId: "d1", currency: "USD", applied: 0, excess: 20 });
   });
-  test("driver and company totals: applied reduces owed, excess adds to owed; currencies never blend", () => {
+  test("driver and company totals (TRUE NET BALANCE): the whole Other payment is subtracted — applied and beyond-owed alike; a negative result is an overpayment; currencies never blend", () => {
     const drv = { id: "d1", name: "D", driverNo: "DRV-1" };
     const t = applyDriverOpeningBalance([], { amountCdf: 1_000, amountUsd: 0 } as never, drv, [{ driverId: "d1", currency: "CDF", applied: 400, excess: 0 }, { driverId: "d1", currency: "USD", applied: 0, excess: 30 }]);
     assert.equal(t.find((x) => x.currency === "CDF")!.outstanding, 600);
-    assert.equal(t.find((x) => x.currency === "USD")!.owedToDriver, 30);
+    assert.deepEqual([t.find((x) => x.currency === "USD")!.outstanding, t.find((x) => x.currency === "USD")!.otherBeyondOwed], [-30, 30], "30 paid with nothing owed → overpaid by 30 (never capped at zero)");
     const co = foldTransportTotals([], [], [{ driverId: "d1", currency: "CDF", applied: 0, excess: 250 }]);
-    assert.equal(co.find((x) => x.currency === "CDF")!.outstanding, 250);
+    assert.equal(co.find((x) => x.currency === "CDF")!.outstanding, -250, "company total: 250 of Other payments with nothing owed → -250, not +250");
   });
 });
 
@@ -138,7 +138,7 @@ const balance = async (driverId: string, currency: "CDF" | "USD") => {
 };
 
 describe("Other payments through the real actions", () => {
-  test("outstanding driver: pending moves nothing; approval reduces owed; excess is owed to the driver; unapprove reverses; both currencies", async (t) => {
+  test("outstanding driver: pending moves nothing; approval reduces owed; the whole payment is subtracted so the balance goes negative (overpaid); unapprove reverses; both currencies", async (t) => {
     if (!ready) return t.skip(skipReason);
     const id = await newDriver({ cdf: 1_000, usd: 100 });
     const cash0 = await getTransportPaymentsTotal();
@@ -152,7 +152,7 @@ describe("Other payments through the real actions", () => {
     const r = await row(pid);
     assert.deepEqual([r.status, r.locked, r.appliedToOutstanding, r.excessOwed], ["approved", true, 1_000, 500]);
     const b = (await balance(id, "CDF"))!;
-    assert.deepEqual([b.outstanding, b.owedToDriver], [0, 500]);
+    assert.deepEqual([b.outstanding, b.otherBeyondOwed], [-500, 500], "1,000 owed − 1,500 paid = −500 (overpaid), the 500 counted once");
     assert.equal((await balance(id, "USD"))!.outstanding, 100, "USD untouched by a CDF payment");
     assert.equal((await getTransportPaymentsTotal()).cdf, cash0.cdf + 1_500, "cash out is the full amount");
     assert.equal((await A().approveDriverPayment(pid)).ok, false, "second approval does not double-count");
@@ -166,7 +166,7 @@ describe("Other payments through the real actions", () => {
     assert.equal((await balance(id, "USD"))!.outstanding, 60);
   });
 
-  test("zero balance: the whole approved amount is owed to the driver", async (t) => {
+  test("zero balance: the whole approved amount is an overpayment (negative balance)", async (t) => {
     if (!ready) return t.skip(skipReason);
     const id = await newDriver();
     as("all");
@@ -174,7 +174,7 @@ describe("Other payments through the real actions", () => {
     assert.equal((await A().approveDriverPayment(c.id)).ok, true);
     const r = await row(c.id);
     assert.deepEqual([r.appliedToOutstanding, r.excessOwed], [0, 700]);
-    const b = (await balance(id, "CDF"))!; assert.deepEqual([b.outstanding, b.owedToDriver], [0, 700]);
+    const b = (await balance(id, "CDF"))!; assert.deepEqual([b.outstanding, b.otherBeyondOwed], [-700, 700]);
   });
 
   test("validation, permissions, duplicate submit, edit/delete rules", async (t) => {
@@ -204,7 +204,7 @@ describe("Other payments through the real actions", () => {
     assert.equal(await prisma.driverPayment.count({ where: { driverId: id } }), 0);
   });
 
-  test("a dispatch obligation is untouched by Other, and an obligation payment after an Other payment cannot double-deduct", async (t) => {
+  test("a dispatch obligation is untouched by Other, and an obligation payment after an Other payment is a further payment (net balance, counted once each)", async (t) => {
     if (!ready) return t.skip(skipReason);
     const id = await newDriver();
     const supplier = await prisma.supplier.create({ data: { name: `${tag} sup` } });
@@ -223,9 +223,15 @@ describe("Other payments through the real actions", () => {
       assert.equal(rows.find((r) => r.id === tr.id)!.outstanding, 1_000, "the obligation itself is not rewritten");
       const b = (await balance(id, "CDF"))!;
       assert.equal(b.otherApplied, 400);
-      // The driver now owes 600 on the ledger; paying the full 1,000 obligation would deduct 1,400 in total → refused.
+      const fullNet = async () => applyDriverOpeningBalance(foldTransportByDriver(await getTransportPayableRows()).filter((x) => x.driverId === id), null, { id, name: "", driverNo: "" }, foldDriverOtherPayments(await getDriverOtherPayments())).find((x) => x.currency === "CDF")!.outstanding;
+      assert.equal(await fullNet(), 600, "1,000 obligation − 400 Other = 600 owed");
+      // True net balance (2026-10-30): the obligation payment is a separate payment, so it is simply subtracted too: 1,000 − 400 − 1,000 = −400 (overpaid).
       const pay = await A().createTransportPayment({ transportId: tr.id, amount: 1_000, currency: "CDF", date: "2026-09-02", method: "Cash" }) as { ok: boolean; id?: string };
-      if (pay.ok) assert.equal((await A().approveTransportPayment(pay.id!)).ok, false, "double deduction refused at approval");
+      assert.equal(pay.ok, true); assert.equal((await A().approveTransportPayment(pay.id!)).ok, true);
+      assert.equal((await balance(id, "CDF"))!.otherApplied, 400, "the Other payment is counted once");
+      const net = (await getTransportPayableRows()).find((r) => r.id === tr.id)!;
+      assert.equal(net.outstanding, 0, "the obligation itself is fully paid — its own cap is unchanged");
+      assert.equal(await fullNet(), -400, "1,000 − 1,000 − 400 = −400: overpaid by the Other payment, each payment subtracted exactly once");
       await prisma.transportPayment.deleteMany({ where: { transportId: tr.id } });
       await prisma.transport.delete({ where: { id: tr.id } });
     } finally {

@@ -167,7 +167,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
             <div className="t-sub">Payments not linked to a dispatch. Only approved ones change the balance.</div></div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Payment #</th><th>Date</th><th className="num">Amount</th><th>Details</th><th>Method</th><th>Status</th><th className="num">Reduced owed</th><th className="num">Owed to driver</th></tr></thead>
+              <thead><tr><th>Payment #</th><th>Date</th><th className="num">Amount</th><th>Details</th><th>Method</th><th>Status</th><th className="num">Reduced owed</th><th className="num">Beyond owed (credit)</th></tr></thead>
               <tbody>
                 {otherPayments.map((p) => (
                   <tr key={p.id}>

@@ -2139,23 +2139,24 @@ export async function approveTransportPayment(id: string) {
   let chargeSync: ChargeSync = { action: "none", expenseId: null, seq: null };
   try {
     await withAdvisoryLocks(locks, async (tx) => {
-      const current = await tx.transportPayment.findUnique({ where: { id }, include: { transport: { select: { amount: true } } } });
+      const current = await tx.transportPayment.findUnique({ where: { id }, include: { transport: { select: { amount: true, currency: true, dispatchId: true } } } });
       if (!current) throw new RejectedError("Transport payment not found.");
       if (current.status === "approved") throw new RejectedError("This payment was already approved.");
+      // Re-judged INSIDE the lock (2026-10-30 transport audit): the pre-lock reads above can be stale. A payment only ever reduces an obligation in ITS OWN
+      // currency, and only while the source dispatch is still approved — the dispatch row is read FOR SHARE so a concurrent unapprove (which updates that
+      // row) is waited for and its result seen, never raced past.
+      if (current.currency !== current.transport.currency) throw new RejectedError(`This payment is in ${current.currency} but the transport obligation is in ${current.transport.currency} — it cannot reduce it.`);
+      if (current.transport.dispatchId) {
+        const src = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "DeclarerDispatch" WHERE "id" = ${current.transport.dispatchId} FOR SHARE`;
+        if (src[0] && src[0].status !== "approved") throw new RejectedError(PENDING_DISPATCH_TRANSPORT_ERROR);
+      }
       // Never let an approval push the obligation's APPROVED total past its amount.
       const approvedOthers = (await tx.transportPayment.aggregate({ where: { transportId: current.transportId, status: "approved", id: { not: id } }, _sum: { amount: true } }))._sum.amount ?? 0;
       const amountError = transportPaymentAmountError(current.amount, current.transport.amount - approvedOthers);
       if (amountError) throw new RejectedError(amountError);
-      // A driver whose balance an approved "Other" payment already reduced can't also be paid the same money against an obligation:
-      // refused (nothing written) when this payment exceeds what the driver is now still owed. Drivers with no approved Other payment
-      // in this currency are never judged here — the obligation's own rule above is unchanged for them.
-      if (driverId) {
-        const other = await driverOtherApplied(tx, driverId, current.currency);
-        if (other > 0) {
-          const owed = await driverOutstandingIn(tx, driverId, current.currency);
-          if (current.amount > owed + 1e-6) throw new RejectedError(`Cannot approve — an "Other" payment already approved for this driver settled part of what they were owed (still owed: ${money(Math.max(0, owed), current.currency as "CDF" | "USD")}). Unapprove that "Other" payment first, or lower this payment.`);
-        }
-      }
+      // (2026-10-30 true net balance) No cross-check against "Other" payments any more: an Other payment is a separate payment and is subtracted in full from
+      // the driver's net balance, so paying an obligation afterwards is simply a further payment — the balance may go negative (overpaid / driver credit).
+      // Each obligation's own cap above is unchanged, and the same payment can never count twice (one row, one approval).
       const claim = await tx.transportPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), version: { increment: 1 } } });
       if (claim.count === 0) throw new RejectedError("This payment was already approved by someone else.");
       // Payment CHARGES (2026-10-30): ONE linked expense, in this same transaction (the cash outflow), exactly once — lib/paymentCharges.ts.
@@ -2209,25 +2210,25 @@ export async function unapproveTransportPayment(id: string) {
 // Cash paid to a managed Driver that is NOT tied to a dispatch's Transport obligation. Same lifecycle as Transport/Supplier Payments:
 //   Save → PENDING (no balance, no Available Cash effect; editable, deletable) · Approve → APPROVED + locked (counts once; the allocation
 //   snapshot is taken under the DRIVER's advisory lock) · Unapprove → back to PENDING (effect reversed, snapshot cleared).
-// Allocation (allocateDriverPayment, lib/transport.ts): the payment first reduces what is owed to the driver; the rest — the whole amount
-// when nothing is owed — is recorded as an amount Faraj owes the driver. Cash leaves for the FULL amount. No Transport obligation and no
+// Net balance (2026-10-30): the WHOLE approved payment is subtracted from the driver's outstanding (Opening + costs − payments − Other); a result below
+// zero is an overpayment (driver credit), never capped. allocateDriverPayment's applied/excess split is stored for audit only. Cash leaves for the FULL amount. No Transport obligation and no
 // Transport payment is ever created or altered by it.
 // ============================================================================
 const driverLockKey = (driverId: string) => `driverpay:${driverId}`;
 
-// What a driver's APPROVED "Other" payments have already taken off what they were owed, in one currency.
-async function driverOtherApplied(tx: Prisma.TransactionClient, driverId: string, currency: string): Promise<number> {
-  return (await tx.driverPayment.aggregate({ where: { driverId, currency, status: "approved" }, _sum: { appliedToOutstanding: true } }))._sum.appliedToOutstanding ?? 0;
+// Everything a driver's APPROVED "Other" payments have taken off their net balance, in one currency (the full payment amounts).
+async function driverOtherPaid(tx: Prisma.TransactionClient, driverId: string, currency: string): Promise<number> {
+  return (await tx.driverPayment.aggregate({ where: { driverId, currency, status: "approved" }, _sum: { amount: true } }))._sum.amount ?? 0;
 }
 
 // THE driver outstanding in one currency, from the authoritative rows — the same formula as applyDriverOpeningBalance:
-//   Opening Balance + Transport costs (dispatches this driver carried) − approved Transport payments − approved "Other" applied.
+//   Opening Balance + Transport costs (dispatches this driver carried) − approved Transport payments − approved "Other" payments (in full; may be negative).
 async function driverOutstandingIn(tx: Prisma.TransactionClient, driverId: string, currency: string): Promise<number> {
   const [opening, costs, paid, other] = await Promise.all([
     tx.driverOpeningBalance.findUnique({ where: { driverId }, select: { amountCdf: true, amountUsd: true } }),
     tx.transport.aggregate({ where: { currency, dispatch: { driverId, status: "approved" } }, _sum: { amount: true } }),
     tx.transportPayment.aggregate({ where: { currency, status: "approved", transport: { dispatch: { driverId, status: "approved" } } }, _sum: { amount: true } }),
-    driverOtherApplied(tx, driverId, currency),
+    driverOtherPaid(tx, driverId, currency),
   ]);
   const openingAmount = currency === "USD" ? (opening?.amountUsd ?? 0) : (opening?.amountCdf ?? 0);
   return openingAmount + (costs._sum.amount ?? 0) - (paid._sum.amount ?? 0) - other;
@@ -2362,7 +2363,7 @@ export async function approveDriverPayment(id: string) {
   const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id }, include: { driver: { select: { name: true } } } });
   await auditChargeSync(user.id, chargeSync, `${driverPaymentAuditText(p, p.driver.name)}${chargesText(p.charges, p.chargesCurrency)}`);
   const cur = p.currency as "CDF" | "USD";
-  await audit(user.id, "approve", "DriverPayment", `Driver payment approved — ${driverPaymentAuditText(p, p.driver.name)} · applied to outstanding ${money(split.applied, cur)} · owed to driver ${money(split.excess, cur)}`);
+  await audit(user.id, "approve", "DriverPayment", `Driver payment approved — ${driverPaymentAuditText(p, p.driver.name)} · reduced owed ${money(split.applied, cur)} · beyond owed (driver credit) ${money(split.excess, cur)}`);
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers"); revalidatePath("/dashboard");
   return { ok: true, applied: split.applied, excess: split.excess };
 }
@@ -3601,6 +3602,9 @@ export async function unapproveDeclarerDispatch(id: string) {
         }
       }
       await tx.declarerDispatch.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
+      // Re-checked AFTER the dispatch row is locked by the update above (2026-10-30 transport audit): an approved payment that landed since the early check
+      // would otherwise be left on an obligation that just stopped counting. A payment approval reads this row FOR SHARE, so one of the two always loses.
+      if (await tx.transportPayment.count({ where: { status: "approved", transport: { dispatchId: id } } }) > 0) throw new RejectedError("Cannot unapprove — an approved transport payment already settles part of this dispatch's transport. Unapprove the payment first.");
     };
     const locks: [number, string][] = [[LOCK.DECLARER_STOCK, existing.declarerId]];
     if (central) locks.push([LOCK.WAREHOUSE_STOCK, central.id]);

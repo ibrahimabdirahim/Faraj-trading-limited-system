@@ -105,7 +105,7 @@ export default function DriversListPanel({ drivers, rows, otherPayments = [], ca
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{r.driverNo || "—"}</td>
                     {/* One line per currency — CDF and USD are never added together. */}
                     <td className="num">{r.totals.length === 0 ? "—" : r.totals.map((t) => (
-                      <div key={t.currency}><div style={t.outstanding > 0 ? { color: "var(--crit)", fontWeight: 650 } : undefined}>{money(t.outstanding, t.currency)}</div>{t.owedToDriver > 0 && <div className="t-sub">+ {money(t.owedToDriver, t.currency)} owed to driver (overpaid)</div>}</div>
+                      <div key={t.currency}><div style={t.outstanding > 0 ? { color: "var(--crit)", fontWeight: 650 } : undefined}>{money(t.outstanding, t.currency)}</div>{t.outstanding < 0 && <div className="t-sub">overpaid — driver credit</div>}</div>
                     ))}</td>
                     <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
                     <td>

@@ -75,7 +75,7 @@ async function snapshot() {
   const cash = await getTransportPaymentsTotal();
   return {
     mine, cdfRow: mine.find((r) => r.id === cdfId), usdRow: mine.find((r) => r.id === usdId),
-    drvCdf: drv("CDF")?.outstanding ?? 0, drvUsd: drv("USD")?.outstanding ?? 0, drvOwedCdf: drv("CDF")?.owedToDriver ?? 0,
+    drvCdf: drv("CDF")?.outstanding ?? 0, drvUsd: drv("USD")?.outstanding ?? 0, drvBeyondCdf: drv("CDF")?.otherBeyondOwed ?? 0,
     repRowCdf: rep.rows.filter((r) => String(r[4]).includes(tag)).reduce((a, r) => a + num(r[10]), 0),
     repRowUsd: rep.rows.filter((r) => String(r[4]).includes(tag)).reduce((a, r) => a + num(r[9]), 0),
     repTotals: { costCdf: num(rep.totals![6]), paidCdf: num(rep.totals![8]), outCdf: num(rep.totals![10]), outUsd: num(rep.totals![9]) },
@@ -134,13 +134,13 @@ describe("transport obligations and payments reconcile across every reader", () 
     check(s, { drvCdf: 0, drvUsd: 100, balCdf: 0, cash: 10_000, paidTotal: 10_000 }, "fully paid");
     assert.equal((await pay(cdfId, 1, "CDF")).ok, false, "over-payment of an obligation is refused");
 
-    // 6 "Other" payment on a zero CDF balance: the whole amount is owed TO the driver (existing driver-accounting rule)
+    // 6 "Other" payment on a zero CDF balance (TRUE NET BALANCE, 2026-10-30): the whole amount is subtracted, so the driver is overpaid by 500 → −500
     const o1 = await A().createDriverPayment({ driverId, amount: 500, currency: "CDF", date: "2026-09-02", method: "Cash", notes: "advance" }) as { ok: boolean; id: string };
-    s = await snapshot(); assert.equal(s.drvOwedCdf, 0, "pending moves nothing");
+    s = await snapshot(); assert.equal(s.drvBeyondCdf, 0, "pending moves nothing");
     assert.equal((await A().approveDriverPayment(o1.id)).ok, true);
     s = await snapshot();
-    assert.equal(s.drvCdf - base.drvCdf, 0, "outstanding never goes negative"); assert.equal(s.drvOwedCdf, 500, "excess recorded as owed to the driver");
-    assert.equal(s.balCdf - base.balCdf, -500, "the company balance (Faraj owes) reflects it once");
+    assert.equal(s.drvCdf - base.drvCdf, -500, "outstanding goes NEGATIVE (overpaid), never capped at zero"); assert.equal(s.drvBeyondCdf, 500, "the 500 is informational — inside the −500 once");
+    assert.equal(s.balCdf - base.balCdf, 500, "the company balance (payable shown negative) moves by the same 500, once");
     assert.equal(s.cashCdf - base.cashCdf, 10_500, "cash out is the full 500");
     assert.equal((await A().approveDriverPayment(o1.id)).ok, false, "no double approval");
 
@@ -148,19 +148,18 @@ describe("transport obligations and payments reconcile across every reader", () 
     const o2 = await A().createDriverPayment({ driverId, amount: 30, currency: "USD", date: "2026-09-02", method: "Cash", notes: "fuel" }) as { ok: boolean; id: string };
     assert.equal((await A().approveDriverPayment(o2.id)).ok, true);
     s = await snapshot();
-    assert.equal(s.drvUsd - base.drvUsd, 70, "100 − 30"); assert.equal(s.drvCdf - base.drvCdf, 0, "CDF untouched");
+    assert.equal(s.drvUsd - base.drvUsd, 70, "100 − 30"); assert.equal(s.drvCdf - base.drvCdf, -500, "CDF untouched by the USD payment (still the −500 from step 6)");
 
-    // 8 the Transport Report's totals row reconciles on the page: Cost − Paid(+Other applied) + owed-to-drivers = Outstanding (+ opening)
+    // 8 the Transport Report's totals row reconciles on the page: Opening + Cost − Paid (obligation payments + ALL Other payments) = Outstanding
     const rep = await getReportTable("transport", {});
     const cost = num(rep.totals![6]), paid = num(rep.totals![8]), out = num(rep.totals![10]);
-    const other = foldDriverOtherPayments(await getDriverOtherPayments()).filter((o) => o.currency === "CDF").reduce((a, o) => a + o.excess, 0);
-    const opening = (await prisma.transportOpeningBalance.findMany({ where: { currency: "CDF" } })).reduce((a, o) => a + o.amount, 0);
-    assert.equal(cost - paid + other + opening, out, "the report's own totals reconcile");
+        const opening = (await prisma.transportOpeningBalance.findMany({ where: { currency: "CDF" } })).reduce((a, o) => a + o.amount, 0);
+    assert.equal(cost - paid + opening, out, "the report's own totals reconcile");
 
     // 9 unapprove reverses exactly once
     assert.equal((await A().unapproveTransportPayment(p2.id!)).ok, true);
     s = await snapshot();
     assert.deepEqual([s.cdfRow!.status, s.cdfRow!.outstanding], ["partial", 6_000]);
-    assert.equal(s.drvCdf - base.drvCdf, 6_000);
+    assert.equal(s.drvCdf - base.drvCdf, 5_500, "6,000 re-opened − the 500 Other payment");
   });
 });

@@ -133,7 +133,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   let t7Mismatch = 0;
   for (const d of drivers) {
     const folded = applyDriverOpeningBalance(byDriver.filter((t) => t.driverId === d.id), openingByDriver.get(d.id) ?? null, d, otherAmounts);
-    for (const f of folded) if (!near(f.outstanding, f.openingBalance + f.transportCost - f.paid - f.otherApplied)) { t7Mismatch++; note("T7", "error", `${d.name} ${f.currency}: outstanding ${f.outstanding} ≠ ${f.openingBalance} + ${f.transportCost} − ${f.paid}`); }
+    for (const f of folded) if (!near(f.outstanding, f.openingBalance + f.transportCost - f.paid - f.otherApplied - f.otherBeyondOwed)) { t7Mismatch++; note("T7", "error", `${d.name} ${f.currency}: outstanding ${f.outstanding} ≠ ${f.openingBalance} + ${f.transportCost} − ${f.paid}`); }
   }
   const listed = await getDrivers({ withTransport: true });
   for (const d of listed) for (const t of d.transport) {

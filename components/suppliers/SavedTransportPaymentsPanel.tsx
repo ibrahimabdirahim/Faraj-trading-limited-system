@@ -220,7 +220,7 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, otherPaymen
                       <td className="t-name">{entryName(e)}</td>
                       <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{e.kind === "dispatch" ? transportNumber(e.p.transportSeq) : <span title={e.p.notes}>Other</span>}</td>
                       <td className="num">{money(p.amount, entryCurrency(e) as "CDF" | "USD")}{e.kind === "other" && e.p.status === "approved" && (e.p.excessOwed > 0 || e.p.appliedToOutstanding > 0) && (
-                        <div className="t-sub">{e.p.appliedToOutstanding > 0 ? `reduced owed ${money(e.p.appliedToOutstanding, e.p.currency)}` : ""}{e.p.appliedToOutstanding > 0 && e.p.excessOwed > 0 ? " · " : ""}{e.p.excessOwed > 0 ? `owed to driver ${money(e.p.excessOwed, e.p.currency)}` : ""}</div>
+                        <div className="t-sub">{e.p.appliedToOutstanding > 0 ? `reduced owed ${money(e.p.appliedToOutstanding, e.p.currency)}` : ""}{e.p.appliedToOutstanding > 0 && e.p.excessOwed > 0 ? " · " : ""}{e.p.excessOwed > 0 ? `beyond owed (driver credit) ${money(e.p.excessOwed, e.p.currency)}` : ""}</div>
                       )}</td>
                       <td className="t-sub">{p.method}</td>
                       <td className="t-sub">{p.referenceNumber || "—"}</td>

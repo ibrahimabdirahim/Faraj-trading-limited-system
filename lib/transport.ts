@@ -285,9 +285,11 @@ export function flattenTransportPaymentHistory(rows: TransportPayableRow[]): Tra
 // per-row "Transport Opening Balance" column always reads 0 — see TransportOpeningBalance's own
 // schema comment). One row per currency; a currency present in either the obligations or the
 // opening balances (but not both) still gets a row, with the missing side at 0.
-// `otherApplied` / `owedToDrivers` (2026-10-29): approved "Other" driver payments' applied part (reduces Outstanding) and excess part (Faraj owes
-// the drivers — added to Outstanding). Both 0 unless the optional `other` argument is passed.
-export type TransportCurrencyTotals = { currency: "CDF" | "USD"; openingBalance: number; transportCost: number; paid: number; outstanding: number; otherApplied: number; owedToDrivers: number };
+// `otherApplied` / `otherBeyondOwed` (2026-10-29, net-balance rule 2026-10-30): approved "Other" driver payments split into the part that reduced a
+// positive balance and the part beyond what was owed. BOTH are payments and BOTH are subtracted from Outstanding (true net balance: a negative
+// company/driver figure = overpaid, a driver credit); `otherBeyondOwed` is informational and is never added or subtracted a second time.
+// Both 0 unless the optional `other` argument is passed.
+export type TransportCurrencyTotals = { currency: "CDF" | "USD"; openingBalance: number; transportCost: number; paid: number; outstanding: number; otherApplied: number; otherBeyondOwed: number };
 
 export function foldTransportTotals(rows: TransportPayableRow[], openingBalances: TransportOpeningBalanceRow[], other: DriverOtherAmounts[] = []): TransportCurrencyTotals[] {
   const byCurrency = new Map<"CDF" | "USD", { transportCost: number; paid: number; outstanding: number }>();
@@ -306,7 +308,7 @@ export function foldTransportTotals(rows: TransportPayableRow[], openingBalances
     const t = byCurrency.get(currency) ?? { transportCost: 0, paid: 0, outstanding: 0 };
     const openingBalance = openingByCurrency.get(currency) ?? 0;
     const o = otherByCurrency.get(currency) ?? { applied: 0, excess: 0 };
-    return { currency, openingBalance, transportCost: t.transportCost, paid: t.paid, outstanding: openingBalance + t.outstanding - o.applied + o.excess, otherApplied: o.applied, owedToDrivers: o.excess };
+    return { currency, openingBalance, transportCost: t.transportCost, paid: t.paid, outstanding: openingBalance + t.outstanding - o.applied - o.excess, otherApplied: o.applied, otherBeyondOwed: o.excess };
   });
 }
 
@@ -351,14 +353,15 @@ export type DriverOpeningBalance = { amountCdf: number; amountUsd: number };
 // importing that server-only module (it wraps prisma) into client code.
 export type DriverOpeningBalanceRow = DriverOpeningBalance & { effectiveDate: string; notes: string };
 
-// `otherApplied` / `owedToDriver` (2026-10-29 "Other" payments, DriverPayment): the part of the driver's APPROVED Other payments that
-// reduced what was owed, and the part recorded as an amount Faraj owes the driver. Both 0 when the driver has none.
-export type DriverBalanceTotals = DriverTransportTotals & { openingBalance: number; otherApplied: number; owedToDriver: number };
+// `otherApplied` / `otherBeyondOwed` (2026-10-29 "Other" payments, DriverPayment; net-balance rule 2026-10-30): the part of the driver's APPROVED Other
+// payments that reduced what was owed, and the part beyond it. Both are already inside `outstanding` (applied + beyond = the full payment). Both 0 when none.
+export type DriverBalanceTotals = DriverTransportTotals & { openingBalance: number; otherApplied: number; otherBeyondOwed: number };
 
 // ---- "Other" payments to a driver (DriverPayment, 2026-10-29) ----
-// THE allocation rule, in one place. A payment first reduces what is OWED to the driver (never below zero); whatever is left —
-// the whole amount when nothing is owed — is recorded as an amount Faraj owes the driver (owner decision, 2026-10-29). Pure; always
-// applied + excess === amount; never Math.abs(), never a negative part.
+// THE split of one Other payment, in one place (stored for audit at approval). `applied` = the part that reduced a positive balance (never below
+// zero); `excess` = whatever is left — the whole amount when nothing is owed — i.e. the part beyond what was owed. Since 2026-10-30 BOTH parts are
+// payments that reduce the net balance (the whole amount is subtracted once; a negative result = overpaid), the split no longer changes any balance.
+// Pure; always applied + excess === amount; never Math.abs(), never a negative part.
 export function allocateDriverPayment(outstanding: number, amount: number): { applied: number; excess: number } {
   if (!Number.isFinite(amount) || amount <= 0) return { applied: 0, excess: 0 };
   const owed = Number.isFinite(outstanding) && outstanding > 0 ? outstanding : 0;
@@ -399,13 +402,13 @@ export function foldDriverOtherPayments(payments: Pick<DriverOtherPaymentRow, "d
 // computed it (outstanding unchanged). Never combines CDF and USD; never mutates `totals`.
 //
 // "OTHER" PAYMENTS (2026-10-29): the optional 4th argument carries this driver's APPROVED DriverPayment amounts per currency
-// (foldDriverOtherPayments); Outstanding = Opening Balance + Transport Costs − Transport Payments − OtherApplied, and `owedToDriver`
-// is the excess part Faraj owes the driver on top. Omitted (every pre-existing caller/test) → both 0 and nothing changes.
+// (foldDriverOtherPayments); Outstanding = Opening Balance + Transport Costs − Transport Payments − OtherApplied − OtherBeyondOwed (the whole
+// Other payment), so it can go NEGATIVE (overpaid / driver credit). Omitted (every pre-existing caller/test) → both 0 and nothing changes.
 export function applyDriverOpeningBalance(totals: DriverTransportTotals[], opening: DriverOpeningBalance | null, driver: { id: string; name: string; driverNo: string }, other: DriverOtherAmounts[] = []): DriverBalanceTotals[] {
   const byCurrency = new Map<"CDF" | "USD", DriverBalanceTotals>();
-  for (const t of totals) byCurrency.set(t.currency, { ...t, openingBalance: 0, otherApplied: 0, owedToDriver: 0 });
+  for (const t of totals) byCurrency.set(t.currency, { ...t, openingBalance: 0, otherApplied: 0, otherBeyondOwed: 0 });
   const openings: [ "CDF" | "USD", number ][] = [["CDF", opening?.amountCdf ?? 0], ["USD", opening?.amountUsd ?? 0]];
-  const blank = (currency: "CDF" | "USD"): DriverBalanceTotals => ({ driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0, openingBalance: 0, otherApplied: 0, owedToDriver: 0 });
+  const blank = (currency: "CDF" | "USD"): DriverBalanceTotals => ({ driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo, currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0, openingBalance: 0, otherApplied: 0, otherBeyondOwed: 0 });
   for (const [currency, amount] of openings) {
     if (amount === 0 && !byCurrency.has(currency)) continue;
     const existing = byCurrency.get(currency) ?? blank(currency);
@@ -416,8 +419,12 @@ export function applyDriverOpeningBalance(totals: DriverTransportTotals[], openi
   for (const o of other) {
     if (o.driverId !== driver.id || (o.applied === 0 && o.excess === 0)) continue;
     const existing = byCurrency.get(o.currency) ?? blank(o.currency);
-    existing.otherApplied += o.applied; existing.owedToDriver += o.excess;
-    existing.outstanding = existing.openingBalance + existing.transportCost - existing.paid - existing.otherApplied;
+    existing.otherApplied += o.applied; existing.otherBeyondOwed += o.excess;
+    // TRUE NET BALANCE (2026-10-30, owner decision — reverses the 2026-10-29 "excess is owed to the driver" rule): the WHOLE approved Other payment is a
+    // payment, so Outstanding = Opening + Transport costs − approved Transport payments − ALL approved Other payments (applied + beyond-owed). Positive =
+    // owed to the driver, zero = settled, NEGATIVE = overpaid (driver credit); never capped at zero. `otherBeyondOwed` is the part of Other payments that
+    // exceeded what was owed when approved — already inside Outstanding (it is why the balance can be negative); informational, never added again.
+    existing.outstanding = existing.openingBalance + existing.transportCost - existing.paid - existing.otherApplied - existing.otherBeyondOwed;
     byCurrency.set(o.currency, existing);
   }
   return [...byCurrency.values()].sort((a, b) => a.currency.localeCompare(b.currency));

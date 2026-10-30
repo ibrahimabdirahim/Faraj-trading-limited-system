@@ -1192,16 +1192,16 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   const otherAmounts = scoped ? [] : foldDriverOtherPayments(await getDriverOtherPayments());
   const outstandingByCurrency = new Map(foldTransportTotals(transports, openingBalances, otherAmounts).map((t) => [t.currency, t.outstanding]));
   const outstandingTotal = (cur: "USD" | "CDF") => outstandingByCurrency.get(cur) ?? 0;
-  // Approved "Other" driver payments (no obligation row of their own) that REDUCED what is owed count as Paid in the totals row, so
-  // Cost − Paid (+ opening balance, + any excess owed to drivers) = Outstanding reconciles on the page; the excess is a separate note.
+  // Approved "Other" driver payments (no obligation row of their own) count IN FULL as Paid in the totals row (true net balance, 2026-10-30), so
+  // Opening + Cost − Paid = Outstanding reconciles on the page — a negative Outstanding is an overpayment (driver credit); the split is only a note.
   const otherApplied = (cur: "USD" | "CDF") => otherAmounts.filter((o) => o.currency === cur).reduce((a, o) => a + o.applied, 0);
   const otherExcess = (cur: "USD" | "CDF") => otherAmounts.filter((o) => o.currency === cur).reduce((a, o) => a + o.excess, 0);
-  const paidTotal = (cur: "USD" | "CDF") => sum((t) => t.paid, cur) + otherApplied(cur);
+  const paidTotal = (cur: "USD" | "CDF") => sum((t) => t.paid, cur) + otherApplied(cur) + otherExcess(cur);
   const openingNote = scoped || openingBalances.every((o) => o.amount === 0)
     ? ""
     : ` — Outstanding totals include the company Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")})`;
   const otherNote = (["CDF", "USD"] as const).flatMap((cur) => (otherApplied(cur) || otherExcess(cur)
-    ? [`${cur}: "Other" driver payments reduced owed by ${money(otherApplied(cur), cur)}${otherExcess(cur) ? `, owed to drivers ${money(otherExcess(cur), cur)}` : ""}`] : [])).join("; ");
+    ? [`${cur}: "Other" driver payments ${money(otherApplied(cur) + otherExcess(cur), cur)}${otherExcess(cur) ? ` (${money(otherExcess(cur), cur)} beyond what was owed → driver credit)` : ""}`] : [])).join("; ");
   return {
     slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + (otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
