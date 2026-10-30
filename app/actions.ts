@@ -46,7 +46,7 @@ import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZoned
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
-import { getCompanyExpenseDetail as getCompanyExpenseDetailData } from "@/lib/expenses";
+import { getCompanyExpenseDetail as getCompanyExpenseDetailData, getExpenseCategoryTotals } from "@/lib/expenses";
 import { audit, auditChange } from "@/lib/audit";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { futureTransactionDateError } from "@/lib/futureDatePolicy";
@@ -6410,6 +6410,17 @@ export async function updateExpenseCategory(input: ExpenseCategoryUpdateInput) {
   await auditChange(user.id, "update", "ExpenseCategory", existing.name === c.name ? c.name : `${existing.name} → ${c.name}`, expenseCategorySnapshot(existing), expenseCategorySnapshot(c));
   revalidateExpenseManagement();
   return { ok: true, name: c.name };
+}
+
+// Category Details (View, 2026-10-30): the selected category's CURRENT saved values, read fresh from the database each time the dialog opens — full description
+// (never truncated), status, per-currency balance (the same getExpenseCategoryTotals the table's Balance column uses), creator and created date. Read-only; the
+// same view permission as the Manage Expense Categories page itself. null when the category no longer exists.
+export async function getExpenseCategoryDetailAction(id: string) {
+  await requirePermission("expense-management", "view");
+  const c = await prisma.expenseCategory.findUnique({ where: { id }, include: { createdBy: { select: { name: true } } } });
+  if (!c) return null;
+  const totals = await getExpenseCategoryTotals();
+  return { id: c.id, name: c.name, code: c.code, description: c.description, status: c.status, createdByName: c.createdBy?.name ?? "—", createdAt: c.createdAt, balances: totals.get(c.id) ?? [] };
 }
 
 export async function archiveExpenseCategory(id: string) {

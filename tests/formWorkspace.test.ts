@@ -40,7 +40,7 @@ const DIALOGS = [
   "components/reports/DeleteReportButton.tsx", "components/finance/DeleteConversionButton.tsx", "components/branches/DeleteBranchButton.tsx",
   "components/settings/CashResetPanel.tsx", "components/settings/SystemResetPanel.tsx", "components/settings/AuditChangeViewer.tsx",
   "components/users/UserRowActions.tsx", "components/users/UserDetailModal.tsx", "components/tasksGoals/TaskDetailView.tsx",
-  "components/expenses/ExpenseRowActions.tsx", "components/expenses/NewCategoryForm.tsx", "components/expenses/AddExpenseCategoryDialog.tsx", "components/expenses/ExpenseOpeningBalancesButton.tsx", "components/expenses/BranchExpenseMonthlySummary.tsx",
+  "components/expenses/ExpenseRowActions.tsx", "components/expenses/NewCategoryForm.tsx", "components/expenses/CategoriesTable.tsx", "components/expenses/AddExpenseCategoryDialog.tsx", "components/expenses/ExpenseOpeningBalancesButton.tsx", "components/expenses/BranchExpenseMonthlySummary.tsx",
   "components/suppliers/GoodsSettlementRowActions.tsx", "components/suppliers/SupplierDetailModal.tsx", "components/suppliers/SupplierPaymentDetailModal.tsx", "components/suppliers/DeclarerDetailModal.tsx",
   "components/suppliers/DeclarerPaymentDetailModal.tsx", "components/suppliers/DeclarerDispatchDetailModal.tsx", "components/suppliers/GoodsSettlementDetailModal.tsx", "components/suppliers/TransporterStatementModal.tsx",
   "components/branches/accounts/BranchDispatchDetailModal.tsx", "components/branches/accounts/BranchDispatchRowActions.tsx", "components/branches/accounts/BranchGoodsDetailModal.tsx",
