@@ -285,8 +285,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     });
   } else {
     const cellHooks = negativeAndCompositeCellHooks(doc, table.numericCols);
+    // Main-table heading (the Expenses Report's "Expense Category Balances" caption).
+    if (table.tableCaption) { doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(...hexToRgb(DOC_THEME.text)); doc.text(table.tableCaption, 10, topMargin + 2); }
     autoTable(doc, {
-      startY: topMargin,
+      startY: table.tableCaption ? topMargin + 6 : topMargin,
       head: [table.columns],
       body: table.rows.map((r) => formatPdfRow(r, table.numericCols)),
       foot: table.totals ? [uppercaseTotalsRow(table.totals, table.numericCols)] : undefined,

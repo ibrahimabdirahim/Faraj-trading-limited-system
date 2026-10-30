@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
-import { fmt, fmtDate, paymentNumber } from "@/lib/format";
+import { fmt, fmtDate, money, paymentNumber } from "@/lib/format";
 import { getSupplierPaymentBalanceContext } from "@/app/actions";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import type { PaymentRow } from "./PaymentsTable";
@@ -42,6 +42,7 @@ export default function SupplierPaymentDetailModal({ row, onClose }: { row: Paym
             <div className="review-line"><span className="rl">Rate</span><span className="rv num">{row.exchangeRate ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Method</span><span className="rv">{row.method}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>
+            {(row.charges ?? 0) > 0 && <div className="review-line"><span className="rl">Charges (separate expense)</span><span className="rv num">{money(row.charges ?? 0, row.chargesCurrency === "USD" ? "USD" : "CDF")}</span></div>}
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName || "—"}</span></div>
             <div className="review-line"><span className="rl">Status</span><span className="rv">{row.status === "approved" ? "Approved" : "Pending"}</span></div>
             <div className="review-line"><span className="rl">Recorded by</span><span className="rv">{row.createdByName}</span></div>

@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import { defaultChargeCurrency, paymentCurrencies, type ChargeCurrency } from "@/lib/paymentChargesMath";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -15,6 +17,7 @@ type Payment = {
   id: string; version: number; branchId: string; date: string; amountCdf: number; amountUsd: number;
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
+  charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -60,6 +63,8 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
   const [method, setMethod] = useState(payment?.method ?? "Cash");
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
+  const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
+  const [chargesCurrencyPick, setChargesCurrencyPick] = useState<ChargeCurrency>(payment?.chargesCurrency === "USD" ? "USD" : "CDF");
   const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
 
   useEffect(() => {
@@ -82,6 +87,8 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
   const balance = balanceData?.branchId === branchId ? balanceData : null;
   const balanceLoading = open && !!branchId && !balance;
   const cdfVal = parseNum(amountCdf), usdVal = parseNum(amountUsd), rateVal = parseNum(exchangeRate);
+  const chargeCurrencies = paymentCurrencies(cdfVal, usdVal);
+  const chargesCurrency: ChargeCurrency = chargeCurrencies.includes(chargesCurrencyPick) ? chargesCurrencyPick : defaultChargeCurrency(cdfVal, usdVal);
 
   // THE canonical calculation (2026-09-14 final fix) — the SAME function createBranchPayment/
   // updateBranchPayment call server-side, so this preview can never disagree with what actually
@@ -96,7 +103,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
 
   function reset() {
     setBranchId(branches[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
-    setMethod("Cash"); setReferenceNumber(""); setNotes("");
+    setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges("");
   }
 
   async function save() {
@@ -106,7 +113,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes };
+      const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes, charges: parseNum(charges), chargesCurrency };
       const res: { ok: boolean; error?: string; note?: string | null } = giveCash ? await createBranchCashGiven(input)
         : editing ? await updateBranchPayment({ id: payment.id, version: payment.version, ...input }) : await createBranchPayment(input);
       if (res.ok) {
@@ -193,6 +200,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
               </div>
             )}
 
+            <PaymentChargesField charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
             <div className="field-row txf-grid txf-grid-2">
               <div className="fg"><label className="field-label">Payment method</label>
                 <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

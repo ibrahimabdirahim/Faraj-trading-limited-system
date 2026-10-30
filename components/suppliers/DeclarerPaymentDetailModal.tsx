@@ -46,6 +46,7 @@ export default function DeclarerPaymentDetailModal({ row, onClose }: { row: Decl
             <div className="review-line"><span className="rl">Related Products</span><span className="rv">{row.products ?? "—"}</span></div>
             <div className="review-line"><span className="rl">Date</span><span className="rv">{fmtDate(row.date)}</span></div>
             <div className="review-line"><span className="rl">Reference</span><span className="rv">{row.referenceNumber || "—"}</span></div>
+            {(row.charges ?? 0) > 0 && <div className="review-line"><span className="rl">Charges (separate expense)</span><span className="rv num">{money(row.charges ?? 0, row.chargesCurrency === "USD" ? "USD" : "CDF")}</span></div>}
             <div className="review-line"><span className="rl">Branch</span><span className="rv">{row.branchName || "—"}</span></div>
             <div className="review-line"><span className="rl">Amount Paid (CDF)</span><span className="rv num">{row.amountCdf > 0 ? `${fmt(row.amountCdf)} CDF` : "—"}</span></div>
             <div className="review-line"><span className="rl">Amount Paid (USD)</span><span className="rv num">{row.amountUsd > 0 ? `$${fmt(row.amountUsd, 2)}` : "—"}</span></div>

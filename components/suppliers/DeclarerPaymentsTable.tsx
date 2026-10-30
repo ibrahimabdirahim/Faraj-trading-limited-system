@@ -36,6 +36,7 @@ export type DeclarerPaymentRow = {
   usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null; purchaseId: string | null; supplierName: string | null; products: string | null;
+  charges?: number; chargesCurrency?: string; // bank / transaction charges (2026-10-30)
 };
 
 function directionOf(r: { usdSettlesCdf: boolean; cdfSettlesUsd: boolean }): SettlementDirection {
@@ -93,7 +94,7 @@ function RowActions({ row, declarers, branches, canApprove, canEdit, canDelete, 
           payment={{
             id: row.id, version: row.version, declarerId: row.declarerId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
-            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, purchaseId: row.purchaseId,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, purchaseId: row.purchaseId, charges: row.charges, chargesCurrency: row.chargesCurrency,
           }}
         />
       )}

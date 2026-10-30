@@ -33,6 +33,7 @@ export type PaymentRow = {
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
   branchId: string | null; branchName: string | null;
   kind?: string; // "receive_cash" = Receive Cash (cash IN from the supplier); otherwise a payment
+  charges?: number; chargesCurrency?: string; // bank / transaction charges (2026-10-30)
 };
 
 // usdSettlesCdf/cdfSettlesUsd are the on-disk representation of the settlement direction — both
@@ -108,7 +109,7 @@ function RowActions({ row, isReceiveCash, suppliers, branches, canApprove, canEd
           payment={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
-            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, kind: row.kind,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, kind: row.kind, charges: row.charges, chargesCurrency: row.chargesCurrency,
           }}
         />
       )}

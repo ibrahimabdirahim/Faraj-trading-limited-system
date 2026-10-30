@@ -83,13 +83,15 @@ async function withFixture(fn: (c: {
 }
 const cash = async () => { const c = await getCashAtHand(); return { cdf: c.cdf, usd: c.usd }; };
 const stmt = async (branchId: string, currency: "CDF" | "USD") => (await getBranchStatement({ branchId, from: new Date("2026-01-01T00:00:00.000Z"), to: new Date("2027-01-01T00:00:00.000Z") }))!.statements.find((x) => x.currency === currency)!;
+// 2026-10-30: the Expenses Report IS the Expense Category Balances table (Opening + Period Activity = Ending, per category / branch / currency,
+// approved expenses only, an Expense Settlement subtracts) — no per-expense rows, no TOTAL (APPROVED). These assertions read that table.
 const reportRows = async (branchId: string, extra: Record<string, unknown> = {}) => {
   const t = await getReportTable("company-expense", { branchId, from: new Date("2026-01-01T00:00:00.000Z"), to: new Date("2027-01-01T00:00:00.000Z"), ...extra });
   return { t, col: (n: string) => t.columns.indexOf(n) };
 };
 
 describe("the full lifecycle of a branch expense — CDF and USD — through every canonical reader", () => {
-  test("draft: nothing moves anywhere (balance, cash, statement, pop-up, feed) but the Expenses Report lists it as Draft outside its approved total", async (t) => {
+  test("draft: nothing moves anywhere (balance, cash, statement, pop-up, feed) but the Expenses Report (category balances, approved only) has no row for it", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     await withFixture(async ({ branchId, record }) => {
       const cashBefore = await cash();
@@ -103,8 +105,7 @@ describe("the full lifecycle of a branch expense — CDF and USD — through eve
       const row = feed.find((r) => r.kind === "Expense")!;
       assert.equal(row.reference, companyExpenseNumber(e.seq)); assert.equal(row.status, "Draft"); assert.equal(row.amountCdf, 250_000);
       const { t: table, col } = await reportRows(branchId);
-      assert.equal(table.rows.length, 1); assert.equal(table.rows[0][col("Status")], "Draft");
-      assert.equal(table.totals![col("Total CDF")], 0, "an unapproved expense is outside the approved total");
+      assert.equal(table.rows.length, 0, "an unapproved expense is in no category balance"); assert.equal(table.totals![col("Ending Balance")], "—");
     });
   });
 
@@ -142,14 +143,15 @@ describe("the full lifecycle of a branch expense — CDF and USD — through eve
       // -- EXPENSES REPORT: full detail, stored rate, approved total
       const { t: table, col } = await reportRows(branchId);
       const r = table.rows[0];
-      assert.deepEqual([r[col("Reference")], r[col("Branch")], r[col("Payment Method")], r[col("Status")], r[col("Currency")], r[col("Exchange Rate")], r[col("Notes")]], [companyExpenseNumber(e.seq), (await prisma.branch.findUniqueOrThrow({ where: { id: branchId } })).name, "Bank", "Approved", "CDF", RATE, "shop rent"]);
-      assert.ok(near(Number(r[col("Total CDF")]), 250_000)); assert.equal(r[col("Total USD")], 0);
-      assert.ok(near(Number(table.totals![col("Total CDF")]), 250_000)); assert.equal(table.totals![col("Total USD")], 0, "CDF and USD are never added together");
+      assert.equal(table.rows.length, 1, "one category/branch/currency balance");
+      assert.deepEqual([r[col("Branch")], r[col("Currency")], r[col("Opening Balance")], r[col("Effective Date")]], [(await prisma.branch.findUniqueOrThrow({ where: { id: branchId } })).name, "CDF", 0, "—"]);
+      assert.ok(near(Number(r[col("Period Expenses")]), -250_000), "an Expense Settlement subtracts (the Reports' direction)"); assert.ok(near(Number(r[col("Ending Balance")]), -250_000));
+      assert.match(String(table.totals![col("Ending Balance")]), /^CDF -250,000$/, "one CDF total; USD is never added to it");
       // -- DASHBOARD FIGURES: the same approved expense, once, in the window
       const from = date, to = new Date(date.getTime() + 86_400_000);
       const breakdown = await getCompanyExpenseBreakdown(from, to, [branchId]);
       assert.ok(near(breakdown.totalCdf, 250_000)); assert.equal(breakdown.totalUsd, 0);
-      assert.ok(near(Number(table.totals![col("Total CDF")]), breakdown.totalCdf), "report total = dashboard breakdown");
+      assert.ok(near(Math.abs(Number(r[col("Period Expenses")])), breakdown.totalCdf), "report period activity = dashboard breakdown");
       const summary = await getExpenseManagementDashboardSummary();
       assert.ok(summary.todayCdf >= 250_000, "today's expense KPI (expense REPORTING, not cash) includes it");
       assert.ok((await getApprovedCompanyExpensesTotal()).cdf >= 250_000, "the Expenses total (Dashboard / General Report) includes it");
@@ -173,9 +175,9 @@ describe("the full lifecycle of a branch expense — CDF and USD — through eve
       assert.ok(usd.rows.some((r) => r.reference === companyExpenseNumber(e.seq) && near(r.debit, 100)));
       assert.ok(cdf.rows.some((r) => r.reference === companyExpenseNumber(e.seq) && near(r.debit, 250_000) && /CDF equivalent/.test(r.description)), "the other currency's row is labelled an equivalent");
       const { t: table, col } = await reportRows(branchId);
-      assert.ok(near(Number(table.totals![col("Total USD")]), 100)); assert.equal(table.totals![col("Total CDF")], 0);
+      assert.deepEqual(table.rows.map((x) => [x[col("Currency")], Number(x[col("Period Expenses")])]), [["USD", -100]], "USD stays USD — never converted");
       const usdOnly = await reportRows(branchId, { currency: "USD" });
-      assert.equal(usdOnly.col("Total CDF"), -1, "the shared currency filter still strips the other currency's column"); assert.equal(usdOnly.t.rows.length, 1);
+      assert.equal(usdOnly.t.rows.length, 1); assert.equal((await reportRows(branchId, { currency: "CDF" })).t.rows.length, 0, "the currency filter narrows the balances to that currency");
       const check = applyCurrencySettlementDirection(0, 100, "both", 2500);
       assert.ok(near(check.cdf, 250_000));
     });
@@ -211,10 +213,8 @@ describe("the full lifecycle of a branch expense — CDF and USD — through eve
       assert.equal((await stmt(branchId, "CDF")).rows.length, 0);
       assert.equal((await getCashLedger({ branchId })).filter((r) => r.type === "Company Expense").length, 0);
       const { t: table, col } = await reportRows(branchId);
-      assert.deepEqual(table.rows.map((r) => r[col("Status")]).sort(), ["Cancelled", "Rejected", "Submitted"], "each is listed with its own status");
-      assert.equal(table.totals![col("Total CDF")], 0, "none is in the approved total");
-      const pending = await reportRows(branchId, { status: "pending" }); assert.equal(pending.t.rows.length, 1);
-      const approvedOnly = await reportRows(branchId, { status: "approved" }); assert.equal(approvedOnly.t.rows.length, 0);
+      assert.equal(table.rows.length, 0, "submitted / rejected / cancelled expenses are in no category balance"); assert.equal(table.totals![col("Ending Balance")], "—");
+      assert.equal((await reportRows(branchId, { status: "pending" })).t.rows.length, 0); assert.equal((await reportRows(branchId, { status: "approved" })).t.rows.length, 0);
     });
   });
 
@@ -247,7 +247,7 @@ describe("historical expenses keep their original accounting behaviour", () => {
       assert.equal((await getBranchGoodsDetail(branchId))!.expenses.length, 0);
       assert.equal((await getBranchTransactionsFeed(branchId, 20)).filter((r) => r.kind === "Expense").length, 0);
       const { t: table, col } = await reportRows(branchId);
-      assert.equal(table.rows.length, 1); assert.equal(table.rows[0][col("Exchange Rate")], "—"); assert.ok(near(Number(table.totals![col("Total CDF")]), 250_000));
+      assert.equal(table.rows.length, 1); assert.ok(near(Number(table.rows[0][col("Period Expenses")]), 250_000), "a General Expense adds"); assert.match(String(table.totals![col("Ending Balance")]), /^CDF 250,000$/);
     });
   });
 });
@@ -294,8 +294,9 @@ describe("source: one source of truth per effect — no direct adjustment, no se
     assert.match(approveSrc, /\(no cash effect\)/);
     const reports = read("lib/reports.ts");
     const table = reports.slice(reports.indexOf("async function companyExpenseTable"), reports.indexOf("async function buildExpenseBalanceSection"));
-    assert.match(table, /const approved = expenses\.filter\(\(e\) => e\.status === "approved"\)/);
+    assert.match(table, /const section = await buildExpenseBalanceSection\(filters\);/, "the report IS the category-balance table");
     assert.doesNotMatch(table, /convertOneWay|applyCurrencySettlementDirection|exchangeRate \*|\/ e\.exchangeRate/, "the report never converts one currency into the other");
+    assert.doesNotMatch(table.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n"), /TOTAL \(APPROVED\)|Total \(approved\)|companyExpense\.findMany/, "no per-expense transaction table and no TOTAL (APPROVED) any more");
   });
   test("delete of an approved expense records the branch balance movement as well as cash (both fold live from the approved row)", () => {
     const actions = read("app/actions.ts");

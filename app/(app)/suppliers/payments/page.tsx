@@ -56,7 +56,7 @@ export default async function PaymentsPage() {
   const toPaymentRow = (p: (typeof payments)[number]): PaymentRow => ({
     id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date),
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
-    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", charges: p.charges, chargesCurrency: p.chargesCurrency,
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null, kind: p.kind,
   });
   const rows: PaymentRow[] = payments.map(toPaymentRow);
@@ -66,7 +66,7 @@ export default async function PaymentsPage() {
   const declarerRows: DeclarerPaymentRow[] = declarerPayments.map((p) => ({
     id: p.id, version: p.version, seq: p.seq, declarerId: p.declarerId, declarerName: p.declarer.name, date: fmtDateInput(p.date),
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
-    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
+    method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", charges: p.charges, chargesCurrency: p.chargesCurrency,
     status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
     purchaseId: p.purchaseId, supplierName: p.purchase?.supplier.name ?? null,
     products: p.purchase ? p.purchase.lines.map((l) => `${l.productName} (${fmt(l.quantity)})`).join(", ") || "—" : null,

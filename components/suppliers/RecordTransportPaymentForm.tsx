@@ -8,6 +8,7 @@ import { todayInZone, money } from "@/lib/format";
 import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -26,7 +27,7 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // through its dispatch (lib/transport.ts resolveTransporterName) — shown so the payment clearly
 // identifies WHO is being paid ("Pay Driver"); null/absent for a purchase's free-text transporter.
 // buttonLabel lets the Driver Profile's compact rows say "Pay" — same form, same action.
-export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string };
+export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string; charges?: number };
 
 export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport", payment }: {
   transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD";
@@ -43,13 +44,15 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   const [method, setMethod] = useState(payment?.method ?? "Cash");
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
+  const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
 
   function reset() {
     if (payment) return;
-    setAmount(outstanding > 0 ? String(outstanding) : ""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes("");
+    setAmount(outstanding > 0 ? String(outstanding) : ""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges("");
   }
 
   const amountNum = parseNum(amount);
+  const chargesNum = parseNum(charges);
   // Client-side only — shown as the user types, never the sole guard (createTransportPayment
   // recomputes the true outstanding, inside the same advisory lock, before ever writing a row).
   const liveError = amount !== "" ? transportPaymentAmountError(amountNum, outstanding) : null;
@@ -61,8 +64,8 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     setSaving(true);
     try {
       const res = payment
-        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined })
-        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined });
+        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum })
+        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum });
       if (!res.ok) { setError(res.error ?? "Could not save payment."); return; }
       setOpen(false);
       reset();
@@ -108,6 +111,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                   <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               <div className="fg" style={{ maxWidth: 140, marginBottom: 10 }}><label className="field-label">Currency</label><input className="field" value={currency} disabled /></div>
+              <PaymentChargesField charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

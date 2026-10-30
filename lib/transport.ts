@@ -30,6 +30,8 @@ export type TransportPaymentRow = {
   // snapshot, a pure-function test fixture) reads as what it always was — immediately effective,
   // i.e. approved + locked.
   status?: string; locked?: boolean; version?: number; seq?: number;
+  // Optional bank / transaction charges paid on top of this payment (2026-10-30) — booked as their own expense at approval, never part of `amount`.
+  charges?: number; chargesCurrency?: string;
 };
 
 // THE rule for which saved payments count toward balances, Available Cash and statements: approved
@@ -90,7 +92,7 @@ export async function getDriverOtherPayments(): Promise<DriverOtherPaymentRow[]>
   return rows.map((p) => ({
     id: p.id, seq: p.seq, driverId: p.driverId, driverName: p.driver.name, driverNo: p.driver.driverNo,
     amount: p.amount, currency: p.currency === "USD" ? "USD" : "CDF", date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
-    status: p.status, locked: p.locked, version: p.version, appliedToOutstanding: p.appliedToOutstanding, excessOwed: p.excessOwed, createdByName: p.createdBy?.name ?? "—",
+    status: p.status, locked: p.locked, version: p.version, charges: p.charges, chargesCurrency: p.chargesCurrency, appliedToOutstanding: p.appliedToOutstanding, excessOwed: p.excessOwed, createdByName: p.createdBy?.name ?? "—",
   }));
 }
 
@@ -240,7 +242,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
       payments: t.payments.map((p) => ({
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
         method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-        status: p.status, locked: p.locked, version: p.version, seq: p.seq,
+        status: p.status, locked: p.locked, version: p.version, seq: p.seq, charges: p.charges, chargesCurrency: p.chargesCurrency,
       })),
     };
   });
@@ -367,6 +369,7 @@ export type DriverOtherPaymentRow = {
   id: string; seq: number; driverId: string; driverName: string; driverNo: string;
   amount: number; currency: "CDF" | "USD"; date: string; method: string; referenceNumber: string; notes: string;
   status: string; locked: boolean; version: number;
+  charges: number; chargesCurrency: string; // optional bank / transaction charges (2026-10-30)
   // The allocation snapshot — both 0 until the payment is approved.
   appliedToOutstanding: number; excessOwed: number; createdByName: string;
 };

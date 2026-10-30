@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import { defaultChargeCurrency, paymentCurrencies, type ChargeCurrency } from "@/lib/paymentChargesMath";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
@@ -55,6 +57,8 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
   const [method, setMethod] = useState("Cash");
   const [referenceNumber, setReferenceNumber] = useState("");
   const [notes, setNotes] = useState("");
+  const [charges, setCharges] = useState("");
+  const [chargesCurrencyPick, setChargesCurrencyPick] = useState<ChargeCurrency>("CDF");
   const [balances, setBalances] = useState<Record<string, Balance>>({});
 
   // One live balance per selected branch, from the canonical fold — refetched whenever a selector
@@ -81,6 +85,8 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
   const cdfVal = parseNum(amountCdf), usdVal = parseNum(amountUsd), rateVal = parseNum(exchangeRate);
   const sameBranch = !!fromId && fromId === toId;
   const hasAmount = cdfVal > 0 || usdVal > 0;
+  const chargeCurrencies = paymentCurrencies(cdfVal, usdVal);
+  const chargesCurrency: ChargeCurrency = chargeCurrencies.includes(chargesCurrencyPick) ? chargesCurrencyPick : defaultChargeCurrency(cdfVal, usdVal);
   const effect = fromBal && toBal && hasAmount && rateVal > 0
     ? computeBranchToBranchEffect({ cdf: fromBal.balanceCdf, usd: fromBal.balanceUsd }, { cdf: toBal.balanceCdf, usd: toBal.balanceUsd }, cdfVal, usdVal, rateVal)
     : null;
@@ -90,7 +96,7 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
 
   function reset() {
     setFromId(branches[0]?.id ?? ""); setToId(branches[1]?.id ?? ""); setDate(todayInZone(tz)); setAmountCdf(""); setAmountUsd(""); setExchangeRate("");
-    setMethod("Cash"); setReferenceNumber(""); setNotes(""); setError(null);
+    setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges(""); setError(null);
   }
 
   async function save() {
@@ -101,7 +107,7 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const res = await createBranchToBranchPayment({ fromBranchId: fromId, toBranchId: toId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes });
+      const res = await createBranchToBranchPayment({ fromBranchId: fromId, toBranchId: toId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes, charges: parseNum(charges), chargesCurrency });
       if (res.ok) {
         setOpen(false); reset();
         toast("Branch to Branch Payment recorded", `${from?.name} → ${to?.name} · approve it to move both balances`);
@@ -145,6 +151,7 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
 
           <section className="txf-section">
             <div className="txf-section-head"><h4>Payment Information</h4></div>
+            <PaymentChargesField charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
             <div className="field-row txf-grid">
               <div className="fg"><label className="field-label">Payment date <span style={{ color: "var(--crit)" }}>*</span></label>
                 <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>

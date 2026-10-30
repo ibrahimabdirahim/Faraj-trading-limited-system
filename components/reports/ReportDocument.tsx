@@ -138,6 +138,9 @@ export default function ReportDocument({ table, settings, meta, userName, filter
               )}
             </th>
           </tr>
+          {!bs && table.tableCaption && (
+            <tr><th colSpan={colCount} style={{ textAlign: "left", padding: "2px 0 8px", fontSize: 12.5, fontWeight: 750, color: DOC_THEME.text }}>{table.tableCaption}</th></tr>
+          )}
           {!bs && (
             <tr>
               {table.columns.map((c, i) => (

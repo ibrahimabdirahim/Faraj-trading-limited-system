@@ -31,6 +31,7 @@ export type BranchPaymentRow = {
   amountCdf: number; amountUsd: number;
   settlementDirection: SettlementDirection; flowDirection: string; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
+  charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
   status: string; locked: boolean; createdByName: string;
   // "approved" | "pending" when this payment also counts toward that branch/day's Daily Report
   // reporting (and, once approved, the Dashboard) — null when it doesn't (see
@@ -108,7 +109,7 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row
           payment={{
             id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
             exchangeRate: row.exchangeRate,
-            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, charges: row.charges, chargesCurrency: row.chargesCurrency,
           }}
         />
       )}

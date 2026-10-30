@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import DateFieldError from "@/components/shared/DateFieldError";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
 import { toast } from "@/lib/toast";
 import { todayInZone } from "@/lib/format";
 import { updateDriverPayment } from "@/app/actions";
@@ -25,6 +26,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
   const [method, setMethod] = useState(payment.method);
   const [referenceNumber, setReferenceNumber] = useState(payment.referenceNumber);
   const [notes, setNotes] = useState(payment.notes);
+  const [charges, setCharges] = useState(payment.charges ? String(payment.charges) : "");
 
   async function save() {
     setError(null);
@@ -33,7 +35,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
     if (!notes.trim()) { setError("Enter the payment details (what this payment is for)."); return; }
     setSaving(true);
     try {
-      const res = await updateDriverPayment({ id: payment.id, version: payment.version, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes });
+      const res = await updateDriverPayment({ id: payment.id, version: payment.version, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges) });
       if (!res.ok) { setError(res.error ?? "Could not save changes."); return; }
       setOpen(false);
       toast("Driver payment updated", payment.driverName);
@@ -62,6 +64,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select></div>
               </div>
+              <PaymentChargesField charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? parseNum(amount) : 0, usd: currency === "USD" ? parseNum(amount) : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Payment Method *</label>

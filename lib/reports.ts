@@ -286,6 +286,9 @@ export type ReportTable = {
   // missing-rate warning). Appended after the totals by the CSV export; absent on every snapshot
   // persisted before this field existed.
   notes?: string[];
+  // A heading for the main table (2026-10-30: the Expenses Report is only the "Expense Category Balances" table, and says so above it). Absent on every other
+  // report and on every snapshot persisted before this field existed — renderers guard it.
+  tableCaption?: string;
   documentNo: string;
   reportingPeriod: string;
   summary: ReportSummary;
@@ -1632,36 +1635,19 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
 // (the one stored on the expense, never today's) — it is never used to add CDF and USD together.
 // "Total (approved)" is approved-only regardless of the status filter, so it agrees with the
 // Dashboard / Finance / Available Cash (all approved-only).
+// THE Expenses Report (Reports Center, slug "company-expense") is now ONLY the Expense Category Balances table — Opening + Period Activity = Ending, per
+// category / branch / currency (2026-10-30, owner request). The per-expense transaction table and its TOTAL (APPROVED) row were removed from the
+// report, its print/PDF/Excel/CSV and its history snapshot alike (every output reads this one table). Nothing underneath changed: the balances are
+// still getExpenseCategoryBalances' canonical fold (approved expenses only, the Reports' direction rule), the expense records themselves are
+// untouched and still listed on Expenses → Manage Expenses / the Expenses Report statement. CDF and USD stay separate rows and separate totals.
+// A currency filter narrows the rows to that currency; the date filter is the period the activity is summed over.
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
-  const statusWhere = filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {};
-  const expenses = await prisma.companyExpense.findMany({
-    where: {
-      date: { gte: from, lt: to },
-      ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
-      ...(filters.currency ? { currency: filters.currency } : {}),
-      ...statusWhere,
-    },
-    include: { category: { select: { name: true } }, branch: { select: { name: true } } },
-    orderBy: [{ date: "desc" }, { seq: "desc" }],
-  });
-  const STATUS: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
-  // "Type" (2026-09-27): Expense Settlement (branch balance) vs General Expense (company cash) — the
-  // two accounting surfaces an expense can belong to; both are listed, each labelled.
-  const columns = ["Reference", "Type", "Date", "Branch", "Category", "Description", "Payment Method", "Status", "Currency", "Exchange Rate", "Total USD", "Total CDF", "Notes"];
-  const rows = expenses.map((e) => [
-    companyExpenseNumber(e.seq), e.affectsBranchBalance ? "Expense Settlement" : "General Expense", fmtDate(e.date), e.branch?.name ?? "Head Office", e.category.name, e.description, e.paymentMethod, STATUS[e.status] ?? e.status,
-    e.currency, e.exchangeRate ?? "—", e.currency === "USD" ? e.amount : 0, e.currency === "CDF" ? e.amount : 0, e.notes,
-  ]);
-  const rowIds = expenses.map((e) => e.id);
-  const approved = expenses.filter((e) => e.status === "approved");
-  const totalUsd = approved.reduce((a, e) => a + (e.currency === "USD" ? e.amount : 0), 0);
-  const totalCdf = approved.reduce((a, e) => a + (e.currency === "CDF" ? e.amount : 0), 0);
-  const totals = ["Total (approved)", "", "", "", "", "", "", "", "", "", totalUsd, totalCdf, ""];
+  const section = await buildExpenseBalanceSection(filters);
   return {
     slug: "company-expense", title: "Expenses Report",
-    subtitle: unboundedSubtitle("Expenses", from, to, defaulted),
-    generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [9, 10, 11],
+    subtitle: unboundedSubtitle(section.title, from, to, defaulted),
+    tableCaption: section.title, generatedAt: new Date(), columns: section.columns, rows: section.rows, totals: section.totals, numericCols: section.numericCols,
     resolvedFrom: from, resolvedTo: to,
   };
 }
@@ -1680,7 +1666,8 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
 // informational only, read here for display, not fed back into any transaction total.
 async function buildExpenseBalanceSection(filters: ReportFilters): Promise<SupplierSection> {
   const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
-  const balances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds, settlementSubtracts: true }); // the same direction the Expenses page's statement uses
+  const allBalances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds, settlementSubtracts: true, rollForward: true });
+  const balances = filters.currency ? allBalances.filter((b) => b.currency === filters.currency) : allBalances; // the same direction the Expenses page's statement uses
   const columns = ["Category", "Branch", "Currency", "Opening Balance", "Period Expenses", "Ending Balance", "Effective Date"];
   const rows = balances.map((b) => [
     b.categoryName, b.branchName, b.currency, b.openingBalance, b.periodActivity, b.endingBalance, b.effectiveDate ?? "—",
@@ -2226,7 +2213,8 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
     ? buildBranchPerformanceSection(await getBranchComparison(summaryFilters.from, summaryFilters.to, filters.branchIds))
     : undefined;
   // Expenses Report only — same "resolves its own default range internally" convention.
-  const expenseBalanceSection = slug === "company-expense" ? await buildExpenseBalanceSection(filters) : undefined;
+  // (2026-10-30) the Expense Category Balances ARE the Expenses Report's main table now — no separate companion section on top of it.
+  const expenseBalanceSection = undefined;
 
   // 2026-09-18 "Fix Branches -> Settlement Report UI" — the Branch Settlement Report's own
   // "Goods Dispatched (detail)" companion section (buildBranchGoodsSection) is removed entirely

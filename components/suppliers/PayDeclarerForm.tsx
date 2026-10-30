@@ -8,6 +8,8 @@ import { fmt, todayInZone, money } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import { defaultChargeCurrency, paymentCurrencies, type ChargeCurrency } from "@/lib/paymentChargesMath";
 
 type DeclarerOption = { id: string; name: string; balanceCdf: number; balanceUsd: number; openingCdf?: number; openingUsd?: number };
 type BranchOption = { id: string; name: string };
@@ -17,6 +19,7 @@ type Payment = {
   id: string; version: number; declarerId: string; date: string; amountUsd: number; amountCdf: number;
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId: string | null; purchaseId: string | null;
+  charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -45,6 +48,8 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
   const [purchaseId, setPurchaseId] = useState(payment?.purchaseId ?? "");
+  const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
+  const [chargesCurrencyPick, setChargesCurrencyPick] = useState<ChargeCurrency>(payment?.chargesCurrency === "USD" ? "USD" : "CDF");
   const [purchaseOptions, setPurchaseOptions] = useState<PurchaseOption[]>([]);
 
   useEffect(() => {
@@ -75,6 +80,8 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
   const selectedDeclarer = useMemo(() => declarers.find((d) => d.id === declarerId), [declarers, declarerId]);
   const selectedPurchase = useMemo(() => purchaseOptions.find((p) => p.id === purchaseId) ?? null, [purchaseOptions, purchaseId]);
   const usdVal = parseNum(amountUsd), cdfVal = parseNum(amountCdf), rateVal = parseNum(exchangeRate);
+  const chargeCurrencies = paymentCurrencies(cdfVal, usdVal);
+  const chargesCurrency: ChargeCurrency = chargeCurrencies.includes(chargesCurrencyPick) ? chargesCurrencyPick : defaultChargeCurrency(cdfVal, usdVal);
   // Same shared "both" cross-currency EFFECT formula as PaySupplierForm/RecordBranchPaymentForm —
   // never a second one. foldDeclarerBalance (lib/declarers.ts) folds a Declarer as
   // `opening - fees + paid` (2026-09-14 accounting fix) — same shape as Supplier's own
@@ -85,7 +92,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
 
   function reset() {
     setDeclarerId(declarers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");
-    setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setPurchaseId("");
+    setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setPurchaseId(""); setCharges("");
   }
 
   async function save() {
@@ -97,7 +104,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const input = { declarerId, date, amountUsd: usd, amountCdf: cdf, exchangeRate: rateVal, method, referenceNumber, notes, branchId: branchId || undefined, purchaseId: purchaseId || undefined };
+      const input = { declarerId, date, amountUsd: usd, amountCdf: cdf, exchangeRate: rateVal, method, referenceNumber, notes, branchId: branchId || undefined, purchaseId: purchaseId || undefined, charges: parseNum(charges), chargesCurrency };
       const res = editing ? await updateDeclarerPayment({ id: payment.id, version: payment.version, ...input }) : await createDeclarerPayment(input);
       if (res.ok) {
         setOpen(false);
@@ -232,6 +239,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
                 </div>
               )}
 
+              <PaymentChargesField charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

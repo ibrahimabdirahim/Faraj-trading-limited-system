@@ -56,7 +56,7 @@ function RowActions({ p, canEdit, canApprove, canDelete, onView, tz }: { p: Save
         <RecordTransportPaymentForm
           transportId={p.transportId} transportSeq={p.transportSeq} transporterName={p.transporterName} driverName={p.driverName} transportCost={p.transportAmount}
           paidSoFar={0} currency={cur} outstanding={p.transportRoom + p.amount} tz={tz}
-          payment={{ id: p.id, version: p.version, amount: p.amount, date: p.date, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes }}
+          payment={{ id: p.id, version: p.version, amount: p.amount, date: p.date, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, charges: p.charges }}
         />
       )}
       {p.status === "pending" && canApprove && (

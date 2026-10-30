@@ -188,8 +188,9 @@ describe("one workflow, every subsystem", () => {
     const st = await getExpenseStatement({ from: "2026-09-01", to: "2026-09-30", categoryId: catId });
     assert.deepEqual(st.map((x) => [x.currency, x.currentBalance]), [["CDF", -5_000], ["USD", 40]], "Expenses Report Current bal = Manage Categories balance");
     const rep = await report("company-expense", { from: D("2026-09-16"), to: D("2026-09-17") });
-    const mine = rep.rows.filter((r) => String(r[5]).includes(tag) || String(r[4]).includes(tag));
-    assert.equal(mine.length, 2, "both appear once in the Expenses report");
+    // the Reports Center's Expenses Report IS the Expense Category Balances table (2026-10-30): the category's two balances, once each, same figures as above
+    const mine = rep.rows.filter((r) => String(r[0]).includes(tag)).map((r) => [r[2], Number(r[4])]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    assert.deepEqual(mine, [["CDF", -5_000], ["USD", 40]], "both appear once in the Expenses report");
     assert.equal((await A().approveCompanyExpense(gen.id)).ok, false, "approving twice changes nothing");
     assert.equal(((await snap()).cashUsd), s.cashUsd);
   });

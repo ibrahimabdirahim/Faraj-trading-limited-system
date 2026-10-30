@@ -2572,11 +2572,7 @@ export type CashLedgerRow = {
 // "double-counted" — so this ledger's closing Balance CDF/USD now telescopes to exactly the same
 // figure getAvailableCash computes (Opening Balance + every real inflow − every real outflow,
 // unrolled day by day instead of collapsed into one closed-form sum).
-export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?: string; supplierId?: string }): Promise<CashLedgerRow[]> {
-  // Either bound may be given on its own (the canonical window has no lower bound when there is no
-  // Opening Cash Balance).
-  const dateWhere = filters.from || filters.to ? { date: { ...(filters.from ? { gte: filters.from } : {}), ...(filters.to ? { lt: filters.to } : {}) } } : {};
-
+export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchId?: string; supplierId?: string }): Promise<CashLedgerRow[]> {
   // Fetched once, up front — feeds both the Opening Balance row below (unfiltered view only) and
   // the Branch Payment exclusion window (reportsNetFloor) a few lines down. `cache()`-wrapped, so
   // this is free even though getAvailableCash also calls it in the same request.
@@ -2584,6 +2580,16 @@ export async function getCashLedger(filters: { from?: Date; to?: Date; branchId?
   // Same startOfToday(tz) comparison as getAvailableCash's own identical reportsNetFloor — see
   // that function's comment for why a raw `new Date()` instant here is wrong.
   const reportsNetFloor = opening && opening.effectiveDate <= startOfToday(await getConfiguredTimezone()) ? opening.effectiveDate : null;
+  // THE COMPANY CASH BOOK STARTS AT THE OPENING CASH BALANCE (2026-10-30, Cash Flow opening-balance fix). The Opening Cash Balance is the company's
+  // starting cash position as of its effective date — it already stands for everything that happened before — so a period that begins EARLIER than
+  // that date must not also add the earlier transactions on top of it: they are not eligible (the canonical window / Available Cash never counts
+  // them). Such a period is clamped to start at the Opening Cash Balance's date, which also keeps its closing balance equal to Available Cash. A
+  // branch- or supplier-scoped book has no opening row, so it is never clamped. A from-less call is unchanged.
+  const bookFloor = filtersIn.branchId || filtersIn.supplierId ? null : reportsNetFloor;
+  const filters = filtersIn.from && bookFloor && filtersIn.from < bookFloor ? { ...filtersIn, from: bookFloor } : filtersIn;
+  // Either bound may be given on its own (the canonical window has no lower bound when there is no
+  // Opening Cash Balance).
+  const dateWhere = filters.from || filters.to ? { date: { ...(filters.from ? { gte: filters.from } : {}), ...(filters.to ? { lt: filters.to } : {}) } } : {};
 
   const reports = await prisma.dailyReport.findMany({
     where: { status: "approved", deletedAt: null, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },

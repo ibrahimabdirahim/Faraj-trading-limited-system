@@ -341,6 +341,7 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
             {isBranchComparison && <BranchRankedTable table={table} />}
             {!isBranchComparison && simplifiedViewHref && <SimplifiedEntityTable table={table} viewHref={simplifiedViewHref} />}
 
+            {!isBranchComparison && !simplifiedViewHref && table.tableCaption && <div className="report-section-title">{table.tableCaption}</div>}
             {!isBranchComparison && !simplifiedViewHref && <DataTable columns={table.columns} rows={table.rows} totals={table.totals} numericCols={table.numericCols} />}
             {table.supplierSection && <SectionBlock section={table.supplierSection} />}
             {table.branchPerformance && <SectionBlock section={table.branchPerformance} />}

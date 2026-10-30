@@ -264,6 +264,10 @@ model Branch {
 // exactly once. Display reference: branchToBranchNumber(seq) in lib/format.ts ("B2B-0001").
 model BranchToBranchPayment {
   id              String    @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30) — see SupplierPayment.charges. Booked as ONE linked "Bank & Transaction Charges" expense at approval (a Give Cash,
+  // which has no approval step, books it when it is saved); reversed with the payment. 0 = none; every earlier row is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   seq             Int       @default(autoincrement())
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
   version         Int       @default(1)
@@ -987,6 +991,13 @@ model CompanyExpense {
   cancelledAt        DateTime?
   cancellationReason String    @default("")
 
+  // SYSTEM-GENERATED EXPENSE (2026-10-30): set only on the "Bank & Transaction Charges" expense an approved payment creates for its own charges —
+  // sourceType ∈ supplierPayment | declarerPayment | transportPayment | driverPayment, sourceId = that payment's id. The pair is UNIQUE, so an
+  // approval retried any number of times can never create a second expense. Such a row is managed by its payment (approving/unapproving the
+  // payment creates/cancels it); the Expenses screens refuse to unapprove or delete it directly. Null on every ordinary expense.
+  sourceType         String?
+  sourceId           String?
+  @@unique([sourceType, sourceId])
   @@index([status])
   @@index([categoryId])
   @@index([branchId])
@@ -1512,6 +1523,10 @@ model BranchGoodsSettlementLine {
 // same two directions from the start.
 model BranchPayment {
   id                  String   @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30) — see SupplierPayment.charges. Booked as ONE linked "Bank & Transaction Charges" expense at approval (a Give Cash,
+  // which has no approval step, books it when it is saved); reversed with the payment. 0 = none; every earlier row is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
   version             Int      @default(1)
   seq                 Int      @default(autoincrement())
@@ -1608,6 +1623,10 @@ model BranchPayment {
 // genuine inflows. Effective immediately (no pending/approved lifecycle), like TransportPayment.
 model BranchCashGiven {
   id              String   @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30) — see SupplierPayment.charges. Booked as ONE linked "Bank & Transaction Charges" expense at approval (a Give Cash,
+  // which has no approval step, books it when it is saved); reversed with the payment. 0 = none; every earlier row is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   seq             Int      @default(autoincrement())
   branchId        String
   branch          Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
@@ -1760,6 +1779,12 @@ model Transport {
 // the createTransportPayment action) so summing a transport's payments never needs a join.
 model TransportPayment {
   id              String    @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30): the optional bank / transaction fee the user pays ON TOP of this payment, in `chargesCurrency`. It is NOT part of
+  // the principal and never touches the payee's balance: at APPROVAL it becomes ONE linked, already-approved CompanyExpense in the "Bank &
+  // Transaction Charges" category (CompanyExpense.sourceType/sourceId, unique) — that expense row IS its cash outflow, so cash falls by
+  // payment + charges, once; unapproving the payment cancels the expense. 0 (the default) = no charge, and every row saved before this column is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   seq             Int       @default(autoincrement())
   transportId     String
   transport       Transport @relation(fields: [transportId], references: [id], onDelete: Cascade)
@@ -1922,6 +1947,12 @@ model Driver {
 // onDelete: Restrict — a driver with payments is never deleted (deleteDriver refuses); mark it Inactive instead.
 model DriverPayment {
   id                   String    @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30): the optional bank / transaction fee the user pays ON TOP of this payment, in `chargesCurrency`. It is NOT part of
+  // the principal and never touches the payee's balance: at APPROVAL it becomes ONE linked, already-approved CompanyExpense in the "Bank &
+  // Transaction Charges" category (CompanyExpense.sourceType/sourceId, unique) — that expense row IS its cash outflow, so cash falls by
+  // payment + charges, once; unapproving the payment cancels the expense. 0 (the default) = no charge, and every row saved before this column is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   seq                  Int       @default(autoincrement())
   driverId             String
   driver               Driver    @relation(fields: [driverId], references: [id], onDelete: Restrict)
@@ -2095,6 +2126,12 @@ model StockPriceChange {
 // two features share identical validation, approval, and audit behavior.
 model DeclarerPayment {
   id              String            @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30): the optional bank / transaction fee the user pays ON TOP of this payment, in `chargesCurrency`. It is NOT part of
+  // the principal and never touches the payee's balance: at APPROVAL it becomes ONE linked, already-approved CompanyExpense in the "Bank &
+  // Transaction Charges" category (CompanyExpense.sourceType/sourceId, unique) — that expense row IS its cash outflow, so cash falls by
+  // payment + charges, once; unapproving the payment cancels the expense. 0 (the default) = no charge, and every row saved before this column is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   version         Int               @default(1)
   seq             Int               @default(autoincrement())
   declarerId      String
@@ -2243,6 +2280,12 @@ model DeclarerDispatchLine {
 
 model SupplierPayment {
   id              String    @id @default(cuid())
+  // PAYMENT CHARGES (2026-10-30): the optional bank / transaction fee the user pays ON TOP of this payment, in `chargesCurrency`. It is NOT part of
+  // the principal and never touches the payee's balance: at APPROVAL it becomes ONE linked, already-approved CompanyExpense in the "Bank &
+  // Transaction Charges" category (CompanyExpense.sourceType/sourceId, unique) — that expense row IS its cash outflow, so cash falls by
+  // payment + charges, once; unapproving the payment cancels the expense. 0 (the default) = no charge, and every row saved before this column is 0.
+  charges         Float    @default(0)
+  chargesCurrency String   @default("CDF")
   // Optimistic-concurrency token. Every save that touches this row's editable fields must
   // include the version it read the record at, updating only WHERE id=... AND version=...,
   // then incrementing it — never a bare update-by-id. Without this, two users editing the same

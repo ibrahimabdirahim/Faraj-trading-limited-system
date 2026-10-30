@@ -9,6 +9,7 @@ import { transportPaymentAmountError, transportRoom, transportNumber, foldTransp
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import type { DriverListEntry } from "./DriversListPanel";
 import DateFieldError from "@/components/shared/DateFieldError";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -41,6 +42,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
   const [method, setMethod] = useState("Cash");
   const [referenceNumber, setReferenceNumber] = useState("");
   const [notes, setNotes] = useState("");
+  const [charges, setCharges] = useState("");
 
   // Payability is decided by real Transport obligations (a payment always belongs to exactly one
   // Transport row — see this file's own header comment); an opening balance alone with no
@@ -82,7 +84,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
     setAmount(ob ? String(transportRoom(ob)) : "");
   }
   function reset() {
-    setDriverId(""); setTransportId(""); setAmount(""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setError(null);
+    setDriverId(""); setTransportId(""); setAmount(""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges(""); setError(null);
   }
 
   const amountNum = parseNum(amount);
@@ -103,8 +105,8 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
     setSaving(true);
     try {
       const res = isOther
-        ? await createDriverPayment({ driverId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes })
-        : await createTransportPayment({ transportId: obligation!.id, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined });
+        ? await createDriverPayment({ driverId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges) })
+        : await createTransportPayment({ transportId: obligation!.id, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: parseNum(charges) });
       if (!res.ok) { setError(res.error ?? "Could not record payment."); return; }
       setOpen(false);
       reset();
@@ -168,6 +170,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
                   ? <select className="field" value={otherCurrency} onChange={(e) => setOtherCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select>
                   : <input className="field" value={obligation ? currency : "—"} disabled title="Fixed to the obligation's own currency" />}</div>
               </div>
+              <PaymentChargesField charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Payment Method *</label>

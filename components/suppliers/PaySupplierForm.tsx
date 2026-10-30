@@ -10,6 +10,8 @@ import { SUPPLIER_RECEIVE_CASH, supplierPaymentAccountSign } from "@/lib/account
 import SupplierSelect from "./SupplierSelect";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
+import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import { defaultChargeCurrency, paymentCurrencies, type ChargeCurrency } from "@/lib/paymentChargesMath";
 
 type SupplierOption = { id: string; name: string; balanceCdf: number; balanceUsd: number };
 type BranchOption = { id: string; name: string };
@@ -18,6 +20,7 @@ type Payment = {
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; branchId: string | null;
   kind?: string; // "receive_cash" when the row being edited is a Receive Cash
+  charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
 };
 
 // Strips anything that isn't a digit or a decimal point — a "-" typed by the user is silently
@@ -53,6 +56,8 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
   const [method, setMethod] = useState(payment?.method ?? "Cash");
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
+  const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
+  const [chargesCurrencyPick, setChargesCurrencyPick] = useState<ChargeCurrency>(payment?.chargesCurrency === "USD" ? "USD" : "CDF");
 
   useEffect(() => {
     if (!open) return;
@@ -71,6 +76,9 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
 
   const selectedSupplier = useMemo(() => suppliers.find((s) => s.id === supplierId), [suppliers, supplierId]);
   const usdVal = parseNum(amountUsd), cdfVal = parseNum(amountCdf), rateVal = parseNum(exchangeRate);
+  // Charges ride on the payment's own currencies (never on a Receive Cash); the pick falls back to the default when its currency has no amount.
+  const chargeCurrencies = paymentCurrencies(cdfVal, usdVal);
+  const chargesCurrency: ChargeCurrency = chargeCurrencies.includes(chargesCurrencyPick) ? chargesCurrencyPick : defaultChargeCurrency(cdfVal, usdVal);
   // Both amounts are real portions of the SAME payment, each also converting into the other
   // currency via the shared rate — see applyCurrencySettlementDirection's "both" comment. Degrades
   // correctly to a single-currency dual effect when either amount is 0.
@@ -85,7 +93,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
 
   function reset() {
     setSupplierId(suppliers[0]?.id ?? ""); setDate(todayInZone(tz)); setAmountUsd(""); setAmountCdf("");
-    setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes("");
+    setExchangeRate(""); setBranchId(""); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges("");
   }
 
   async function save() {
@@ -97,7 +105,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, exchangeRate: rateVal, method, referenceNumber, notes, branchId: branchId || undefined, kind: receiveCash ? ("receive_cash" as const) : ("payment" as const) };
+      const input = { supplierId, date, amountUsd: usd, amountCdf: cdf, exchangeRate: rateVal, method, referenceNumber, notes, branchId: branchId || undefined, charges: receiveCash ? 0 : parseNum(charges), chargesCurrency, kind: receiveCash ? ("receive_cash" as const) : ("payment" as const) };
       const res = editing ? await updateSupplierPayment({ id: payment.id, version: payment.version, ...input }) : await createSupplierPayment(input);
       if (res.ok) {
         setOpen(false);
@@ -165,6 +173,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
                 </div>
               )}
 
+              {!receiveCash && <PaymentChargesField charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />}
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

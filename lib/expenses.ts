@@ -278,10 +278,13 @@ export async function getExpenseCategoryBalances(
   from: Date, to: Date,
   // settlementSubtracts (2026-10-29): the REPORTS' direction rule — an Expense Settlement subtracts, exactly as the Expenses page's
   // statement does (lib/expensesReport.ts statementEffect), so the Reports Center's balances equal that statement. Off by default.
-  filters: { categoryId?: string; branchId?: string; branchIds?: string[]; settlementSubtracts?: boolean } = {},
+  // rollForward (2026-10-30 expense consistency audit): the Opening Balance ALSO carries every APPROVED expense dated BEFORE `from` (signed by the same
+  // direction rule as the period), on top of the stored opening balance — so Ending is the category's true balance at the period's end however the period
+  // is chosen, and equals Manage Categories' balance for a period that reaches today. Without it (the default) Opening is the stored row only, as before.
+  filters: { categoryId?: string; branchId?: string; branchIds?: string[]; settlementSubtracts?: boolean; rollForward?: boolean } = {},
 ): Promise<ExpenseCategoryBalanceRow[]> {
   const branchFilter = filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {};
-  const [openings, expenses] = await Promise.all([
+  const [openings, expenses, earlier] = await Promise.all([
     prisma.expenseOpeningBalance.findMany({
       where: { ...(filters.categoryId ? { categoryId: filters.categoryId } : {}), ...branchFilter },
       include: { category: true, branch: true },
@@ -293,6 +296,9 @@ export async function getExpenseCategoryBalances(
       },
       include: { category: true, branch: true },
     }),
+    filters.rollForward
+      ? prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: from }, ...(filters.categoryId ? { categoryId: filters.categoryId } : {}), ...branchFilter }, include: { category: true, branch: true } })
+      : Promise.resolve([]),
   ]);
 
   type Row = ExpenseCategoryBalanceRow;
@@ -307,11 +313,24 @@ export async function getExpenseCategoryBalances(
       periodActivity: 0, endingBalance: o.amount,
     });
   }
+  // Eligible history before the period (rollForward only): folded into the OPENING, never into the period — each expense is in exactly one of the two.
+  const effectOf = (e: { amount: number; balanceEffect: string; affectsBranchBalance: boolean }) => (filters.settlementSubtracts && e.affectsBranchBalance ? -e.amount : expenseBalanceEffect(e));
+  for (const e of earlier) {
+    const key = keyOf(e.categoryId, e.branchId, e.currency);
+    const effect = effectOf(e);
+    const existing = byKey.get(key);
+    if (existing) { existing.openingBalance += effect; existing.endingBalance += effect; continue; }
+    byKey.set(key, {
+      categoryId: e.categoryId, categoryName: e.category.name, branchId: e.branchId, branchName: e.branch?.name ?? "Head Office",
+      currency: e.currency as "CDF" | "USD", openingBalance: effect, effectiveDate: null,
+      periodActivity: 0, endingBalance: effect,
+    });
+  }
   for (const e of expenses) {
     const key = keyOf(e.categoryId, e.branchId, e.currency);
     const existing = byKey.get(key);
     // Signed by the expense's own direction (expenseBalanceEffect) — an "increase" adds, a "decrease" takes away.
-    const effect = filters.settlementSubtracts && e.affectsBranchBalance ? -e.amount : expenseBalanceEffect(e);
+    const effect = effectOf(e);
     if (existing) { existing.periodActivity += effect; existing.endingBalance += effect; continue; }
     byKey.set(key, {
       categoryId: e.categoryId, categoryName: e.category.name, branchId: e.branchId, branchName: e.branch?.name ?? "Head Office",

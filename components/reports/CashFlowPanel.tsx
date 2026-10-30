@@ -57,9 +57,9 @@ function balCell(n: number, digits: number): string {
 // effective date, or empty when none is effective yet, through today's business date), resolved
 // server-side by app/(app)/reports/page.tsx — so on open, the sheet's "Cash at Hand" IS the
 // Dashboard's Available Cash (same ledger, same window). The user may still pick any custom
-// range; the sheet then says so plainly (CUSTOM PERIOD, closing balance for that period only —
-// a windowed ledger starts at 0 and only holds the Opening Balance row when the opening date is
-// inside the range) and offers "Current cash position" to return to the canonical window. The
+// range; the sheet then says so plainly (CUSTOM PERIOD — it OPENS with the balance brought forward from every eligible transaction before the start date
+// (getCashLedger's "Balance brought forward" row; a start before the Opening Cash Balance is clamped to it) and its closing balance is the balance at the end of the
+// period, not Available Cash) and offers "Current cash position" to return to the canonical window. The
 // distinction is decided by comparing the picker's own from/to with the canonical strings, never
 // by re-deriving a window here; Print/PDF/Excel/CSV receive the exact same from/to and cashTable
 // prints the same mode on the document.

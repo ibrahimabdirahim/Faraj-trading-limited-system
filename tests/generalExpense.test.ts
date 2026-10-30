@@ -118,10 +118,11 @@ describe("General Expense — company cash, never a branch", () => {
       assert.equal(detail.expenses.length, 0); assert.equal(buildLedger(detail, "CDF").filter((r) => r.type === "Expense").length, 0);
       assert.equal((await getBranchTransactionsFeed(branchId, 20)).filter((r) => r.kind === "Expense").length, 0);
       // reports / totals
+      // 2026-10-30: the Expenses Report is the Expense Category Balances table — this fixture's own category carries the 7,000 as a Head Office CDF balance.
       const table = await getReportTable("company-expense", { from: date, to: new Date(date.getTime() + 86_400_000) });
       const col = (n: string) => table.columns.indexOf(n);
-      const r = table.rows.find((x) => x[col("Reference")] === companyExpenseNumber(e.seq))!;
-      assert.ok(r); assert.equal(r[col("Type")], "General Expense"); assert.equal(r[col("Branch")], "Head Office"); assert.equal(r[col("Status")], "Approved"); assert.ok(near(Number(r[col("Total CDF")]), 7_000));
+      const r = table.rows.find((x) => String(x[col("Category")]).startsWith("[test] Office") && x[col("Currency")] === "CDF")!;
+      assert.ok(r); assert.equal(r[col("Branch")], "Head Office"); assert.ok(near(Number(r[col("Period Expenses")]), 7_000), "a General Expense adds"); assert.ok(near(Number(r[col("Ending Balance")]), 7_000));
       assert.ok((await getApprovedCompanyExpensesTotal()).cdf >= 7_000);
       const listed = (await getCompanyExpenses({})).find((x) => x.id === e.id)!;
       assert.equal(listed.affectsBranchBalance, false); assert.equal(listed.branchName, null);
@@ -171,8 +172,9 @@ describe("General Expense — company cash, never a branch", () => {
       // two records exist and assert the DELTA, the same before/after pattern used for cash above,
       // rather than an absolute total that only holds on an otherwise-empty database.
       const reportWindow = { from: date, to: new Date(date.getTime() + 86_400_000) };
+      const ours = (t: Awaited<ReturnType<typeof getReportTable>>) => t.rows.filter((x) => String(x[t.columns.indexOf("Category")]).startsWith("[test] Office") && x[t.columns.indexOf("Currency")] === "CDF").reduce((a, x) => a + Number(x[t.columns.indexOf("Ending Balance")]), 0);
       const before = await getReportTable("company-expense", reportWindow);
-      const totalBefore = Number(before.totals?.[before.columns.indexOf("Total CDF")] ?? 0);
+      const totalBefore = ours(before);
       const g = await record({ type: "general", amount: 7_000 }); await setStatus(g.id, "draft", "submitted"); await setStatus(g.id, "submitted", "approved");
       const s = await record({ type: "settlement", amount: 250_000 }); await setStatus(s.id, "draft", "submitted"); await setStatus(s.id, "submitted", "approved");
       const after = await cash();
@@ -183,9 +185,9 @@ describe("General Expense — company cash, never a branch", () => {
       assert.equal(stmt.rows.length, 1); assert.equal(stmt.rows[0].reference, companyExpenseNumber(s.seq)); assert.ok(near(stmt.closingBalance, 1_250_000));
       const table = await getReportTable("company-expense", reportWindow);
       const col = (n: string) => table.columns.indexOf(n);
-      const byRef = new Map(table.rows.map((r) => [r[col("Reference")], r]));
-      assert.equal(byRef.get(companyExpenseNumber(g.seq))![col("Type")], "General Expense"); assert.equal(byRef.get(companyExpenseNumber(s.seq))![col("Type")], "Expense Settlement");
-      assert.ok(near(Number(table.totals![col("Total CDF")]) - totalBefore, 257_000), "the Expenses Report total counts both approved expenses once each, on top of whatever else is already approved for today");
+      // General +7,000 (adds) and the 250,000 Settlement (subtracts, the Reports' direction) each counted once in this fixture's category: 7,000 − 250,000
+      assert.ok(near(ours(table) - totalBefore, 7_000 - 250_000), "the category balances count both approved expenses once each");
+      assert.equal(table.rows.some((x) => x[col("Branch")] === "Head Office" && String(x[col("Category")]).startsWith("[test] Office")), true, "the General Expense is a Head Office balance row");
     });
   });
 

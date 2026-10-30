@@ -194,7 +194,7 @@ describe("1. statement (pure) — BBF, running balance, current balance; one sta
     assert.match(lib, /return r\.affectsBranchBalance \? -r\.amount : expenseBalanceEffect\(r\);/, "a settlement subtracts; a general expense keeps its recorded direction");
     assert.match(lib, /running \+= statementEffect\(r\);/, "each line moves the balance by the report's own rule");
     const fold = code("lib/expenses.ts");
-    assert.match(fold, /const effect = filters\.settlementSubtracts && e\.affectsBranchBalance \? -e\.amount : expenseBalanceEffect\(e\);\s*if \(existing\) \{ existing\.periodActivity \+= effect; existing\.endingBalance \+= effect; continue; \}/, "the canonical fold: the stored direction, plus the report-only settlementSubtracts switch (off by default, 2026-10-29)");
+    assert.match(fold, /const effectOf = \(e: \{ amount: number; balanceEffect: string; affectsBranchBalance: boolean \}\) => \(filters\.settlementSubtracts && e\.affectsBranchBalance \? -e\.amount : expenseBalanceEffect\(e\)\);[\s\S]*?const effect = effectOf\(e\);\s*if \(existing\) \{ existing\.periodActivity \+= effect; existing\.endingBalance \+= effect; continue; \}/, "the canonical fold: the stored direction, plus the report-only settlementSubtracts switch (off by default, 2026-10-29)");
     assert.equal((fold.match(/\? -e\.amount/g) ?? []).length, 2, "the stored-direction rule plus the one report-only settlementSubtracts switch — no other sign rule in the canonical reader");
   });
 });
@@ -693,6 +693,6 @@ describe("3g. the Reports Center's expense balances use the SAME direction as th
     const range: [Date, Date] = [parseBusinessDate("2026-09-01"), parseBusinessDate("2026-10-01")];
     assert.equal(sum(await getExpenseCategoryBalances(...range, { categoryId: fx.cat, settlementSubtracts: true })), s.currentBalance, "reports = statement (227,000 − 100,000 + 20,000)");
     assert.equal(sum(await getExpenseCategoryBalances(...range, { categoryId: fx.cat })), 347_000, "the default fold still adds the settlement");
-    assert.match(code("lib/reports.ts"), /getExpenseCategoryBalances\(from, to, \{ branchId: filters\.branchId, branchIds: filters\.branchIds, settlementSubtracts: true \}\)/);
+    assert.match(code("lib/reports.ts"), /getExpenseCategoryBalances\(from, to, \{ branchId: filters\.branchId, branchIds: filters\.branchIds, settlementSubtracts: true, rollForward: true \}\)/);
   });
 });
