@@ -40,7 +40,7 @@ const DIALOGS = [
   "components/reports/DeleteReportButton.tsx", "components/finance/DeleteConversionButton.tsx", "components/branches/DeleteBranchButton.tsx",
   "components/settings/CashResetPanel.tsx", "components/settings/SystemResetPanel.tsx", "components/settings/AuditChangeViewer.tsx",
   "components/users/UserRowActions.tsx", "components/users/UserDetailModal.tsx", "components/tasksGoals/TaskDetailView.tsx",
-  "components/expenses/ExpenseRowActions.tsx", "components/expenses/NewCategoryForm.tsx", "components/expenses/CategoriesTable.tsx", "components/expenses/AddExpenseCategoryDialog.tsx", "components/expenses/ExpenseOpeningBalancesButton.tsx", "components/expenses/BranchExpenseMonthlySummary.tsx",
+  "components/expenses/ExpenseRowActions.tsx", "components/expenses/NewCategoryForm.tsx", "components/expenses/CategoriesTable.tsx", "components/inventory/DeclarerStockAdjustmentForm.tsx", "components/expenses/AddExpenseCategoryDialog.tsx", "components/expenses/ExpenseOpeningBalancesButton.tsx", "components/expenses/BranchExpenseMonthlySummary.tsx",
   "components/suppliers/GoodsSettlementRowActions.tsx", "components/suppliers/SupplierDetailModal.tsx", "components/suppliers/SupplierPaymentDetailModal.tsx", "components/suppliers/DeclarerDetailModal.tsx",
   "components/suppliers/DeclarerPaymentDetailModal.tsx", "components/suppliers/DeclarerDispatchDetailModal.tsx", "components/suppliers/GoodsSettlementDetailModal.tsx", "components/suppliers/TransporterStatementModal.tsx",
   "components/branches/accounts/BranchDispatchDetailModal.tsx", "components/branches/accounts/BranchDispatchRowActions.tsx", "components/branches/accounts/BranchGoodsDetailModal.tsx",
@@ -159,12 +159,12 @@ describe("design language — the Receive Payment reference applied system-wide 
   });
   test("Receive Payment / Give Cash: header subtitle + business-date chip, sections Branch & Date → Outstanding Balance band → Payment Details → Notes; same actions and maths", () => {
     const f = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
-    assert.match(f, /title=\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}\s*meta=/); assert.doesNotMatch(f, /subtitle=/, "2026-10-19 UI text cleanup: no restating subtitle"); // submitLabel defaults to "Receive Payment" (2026-10-02)
+    assert.match(f, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Payment" : submitLabel\}\s*meta=/); assert.doesNotMatch(f, /subtitle=/, "2026-10-19 UI text cleanup: no restating subtitle"); // submitLabel defaults to "Receive Payment" (2026-10-02)
     assert.match(f, /meta=\{<><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/>\}/);
     const heads = [...f.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ["Branch &amp; Date", "Outstanding Balance", "Payment Details", "Notes"]);
     assert.match(f, /<div className="txf-stats">[\s\S]*<b className="num">\{balanceLoading \? "…" : fmt\(balance\.balanceCdf\)\}<\/b>[\s\S]*<b className="num">\$\{balanceLoading \? "…" : fmt\(balance\.balanceUsd, 2\)\}<\/b>/);
-    assert.match(f, /giveCash \? await createBranchCashGiven\(input\)/); assert.match(f, /await createBranchPayment\(input\)/); assert.match(f, /computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\)/);
+    assert.match(f, /giveCash \? \(editing \? await updateBranchCashGiven\(\{ id: payment\.id, version: payment\.version, \.\.\.input \}\) : await createBranchCashGiven\(input\)\)/); assert.match(f, /await createBranchPayment\(input\)/); assert.match(f, /computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\)/);
     assert.doesNotMatch(code(f), /Math\.abs\(/);
   });
   test("Goods Dispatched (standalone AND wizard Step 2, one body): Branch & Date → CURRENT OUTSTANDING BALANCE band → Products → Totals & New Outstanding Balance → Notes; same maths", () => {

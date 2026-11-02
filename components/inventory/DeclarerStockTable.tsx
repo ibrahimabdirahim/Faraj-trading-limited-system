@@ -10,6 +10,8 @@ import type { CurrencyCode } from "@/lib/currencyOptions";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import DeclarerStockGroupModal from "./DeclarerStockGroupModal";
+import DeclarerStockAdjustmentForm from "./DeclarerStockAdjustmentForm";
+import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import type { DeclarerStockGroup } from "@/lib/declarers";
 
@@ -33,9 +35,11 @@ const SORTERS = {
 };
 
 export default function DeclarerStockTable({
-  groups, productCatalog, categories, canEdit, canSetPrice = false, tz, defaultCurrency = "CDF",
+  groups, productCatalog, categories, canEdit, canSetPrice = false, tz, defaultCurrency = "CDF", adjustment,
 }: {
   groups: DeclarerStockGroup[];
+  // Declarer Stock Adjustment (2026-11-02): present only for a user who may adjust stock (inventory:edit)
+  adjustment?: { declarers: { id: string; name: string }[]; products: ProductOption[] };
   tz: string;
   productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; canSetPrice?: boolean;
   // DISPLAY CURRENCY (2026-10-19 "currency selector"): the initial selection is the company's
@@ -64,6 +68,8 @@ export default function DeclarerStockTable({
         <div><h3>Declarer Stock</h3><div className="sub">Goods purchased but not yet dispatched to Central Stock</div></div>
         <div className="card-head-actions">
           <CurrencySelect value={currency} onChange={setCurrency} id="declarer-stock-currency" />
+          {adjustment && <DeclarerStockAdjustmentForm declarers={adjustment.declarers} products={adjustment.products} tz={tz} />}
+          <Link href="/inventory/declarer-adjustments" className="btn"><Icon name="history" className="ico" size={15} />Adjustment History</Link>
           <Link href="/inventory/declarer-dispatch" className="btn"><Icon name="transfer" className="ico" size={15} />Declarer Dispatch →</Link>
         </div>
       </div>

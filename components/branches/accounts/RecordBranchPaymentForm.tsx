@@ -5,7 +5,7 @@ import { defaultChargeCurrency, paymentCurrencies, type ChargeCurrency } from "@
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createBranchPayment, updateBranchPayment, createBranchCashGiven, getBranchGoodsBalanceForForm } from "@/app/actions";
+import { createBranchPayment, updateBranchPayment, createBranchCashGiven, updateBranchCashGiven, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt, fmtDate, todayInZone } from "@/lib/format";
 import { computeBranchPaymentEffect, computeBranchCashGivenEffect } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -51,7 +51,7 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 export default function RecordBranchPaymentForm({ branches, payment, tz, mode = "payment", autoOpen = false, submitLabel = "Receive Payment" }: { branches: Branch[]; payment?: Payment; tz: string; mode?: "payment" | "give-cash"; autoOpen?: boolean; submitLabel?: string }) {
   const router = useRouter();
   const giveCash = mode === "give-cash";
-  const editing = !!payment && !giveCash;
+  const editing = !!payment; // a pending Branch Payment OR a pending Give Cash record (2026-11-02: Give Cash now has an approval step)
   const [open, setOpen] = useState(autoOpen); // seeded from the page's own ?new=1 — opens at mount
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,7 +114,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
     setSaving(true);
     try {
       const input = { branchId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes, charges: parseNum(charges), chargesCurrency };
-      const res: { ok: boolean; error?: string; note?: string | null } = giveCash ? await createBranchCashGiven(input)
+      const res: { ok: boolean; error?: string; note?: string | null } = giveCash ? (editing ? await updateBranchCashGiven({ id: payment.id, version: payment.version, ...input }) : await createBranchCashGiven(input))
         : editing ? await updateBranchPayment({ id: payment.id, version: payment.version, ...input }) : await createBranchPayment(input);
       if (res.ok) {
         setOpen(false);
@@ -123,7 +123,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
         // did NOT roll into that day's Daily Report reporting — e.g. a manually-typed or already
         // -approved report already exists for this branch/date. Surfaced instead of the default
         // message so that's never a silent, confusing gap between Branch Payment and Daily Reports.
-        if (giveCash) toast("Cash given", "The branch's outstanding balance increased and Available Cash decreased");
+        if (giveCash) toast(editing ? "Give Cash updated" : "Give Cash recorded", "Approve it to increase the branch's outstanding balance and reduce Available Cash");
         else toast(editing ? "Payment updated" : "Payment recorded", res.note ?? "Approve it to reduce the outstanding balance");
         router.refresh();
       } else setError(res.error ?? "Could not save payment.");
@@ -139,18 +139,18 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
   return (
     <>
       {editing ? (
-        <button className="icon-btn" title="Edit payment" aria-label="Edit payment" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+        <button className="icon-btn" title={giveCash ? "Edit Give Cash" : "Edit payment"} aria-label={giveCash ? "Edit Give Cash" : "Edit payment"} onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       ) : (
         <button className={giveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={giveCash ? "upload" : "plus"} className="ico" size={16} />{giveCash ? "Give Cash" : "Branch Payment"}</button>
       )}
       {open && (
         <FormWorkspace
           icon={giveCash ? "upload" : "download"}
-          title={giveCash ? "Give Cash" : editing ? "Edit Payment" : submitLabel}
+          title={giveCash ? (editing ? "Edit Give Cash" : "Give Cash") : editing ? "Edit Payment" : submitLabel}
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"
-          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? "Give Cash" : editing ? "Save changes" : submitLabel}</button></>}
+          footer={<><button className="btn" onClick={() => setOpen(false)}>Cancel</button><div className="spacer" /><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? "Saving…" : giveCash ? (editing ? "Save changes" : "Give Cash") : editing ? "Save changes" : submitLabel}</button></>}
         >
           <section className="txf-section">
             <div className="txf-section-head"><h4>Branch &amp; Date</h4></div>

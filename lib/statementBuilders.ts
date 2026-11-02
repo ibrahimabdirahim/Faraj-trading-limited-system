@@ -325,19 +325,27 @@ function buildSupplierStatement(supplierLedger: SupplierWithLedger, from: Date, 
       exchangeRate: p.exchangeRate, dualCurrency,
     });
     (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
-    // Cross-currency equivalent — a single reference row (never split by product line; the
-    // native split above already makes the real per-product detail visible in the purchase's own
-    // currency), pushed as a REAL row into the OTHER currency's own entries array so that
-    // currency's running balance genuinely reflects this purchase too, exactly like a "both"
-    // payment's own second real row.
+    // Cross-currency equivalent, pushed as REAL rows into the OTHER currency's own entries array so that
+    // currency's running balance genuinely reflects this purchase too, exactly like a "both" payment's own
+    // second real row. 2026-11-02 "Detailed statements — goods in different currencies": the equivalent is
+    // split into the SAME per-product rows the native currency shows (product, quantity, converted unit
+    // value), exactly as Branch Goods Dispatch already does, so a CDF statement and a USD statement list the
+    // same goods for one purchase. Each line is converted at the purchase's OWN stored rate with the same
+    // expression applyCurrencySettlementDirection uses (CDF→USD ÷ rate, USD→CDF × rate); the last row absorbs
+    // any sub-cent remainder in its delta only, so the rows always sum to otherAmount and the balance cannot
+    // move. Split only when the native lines genuinely reconcile to the header total (never invented):
+    // otherwise it stays the single combined row it always was.
     if (otherAmount !== 0) {
-      const otherEntry: Entry = {
-        date: p.date, reference: ref,
-        description: `Goods Received (${p.currency === "USD" ? "CDF" : "USD"} equivalent)`,
-        debit: otherAmount, credit: 0, delta: purchaseSign * otherAmount, kind: "goods",
-        exchangeRate: p.exchangeRate, dualCurrency,
-      };
-      (p.currency === "USD" ? cdfEntries : usdEntries).push(otherEntry);
+      const rate = p.exchangeRate as number; // otherAmount !== 0 implies a usable stored rate
+      const nativeIsUsd = p.currency === "USD";
+      const convert = (v: number) => (nativeIsUsd ? v * rate : v / rate);
+      const nativeReconciles = p.lines.length > 0 && Math.abs(p.lines.reduce((a, l) => a + l.lineTotal, 0) - p.totalAmount) < 0.01;
+      const otherLines = nativeReconciles ? p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: convert(l.lineTotal), unitValue: convert(l.unitCost) })) : [];
+      const otherEntries = splitEntriesByLines(otherLines, otherAmount, {
+        date: p.date, reference: ref, description: `Goods Received (${nativeIsUsd ? "CDF" : "USD"} equivalent)`,
+        kind: "goods", column: "debit", deltaSign: purchaseSign, exchangeRate: p.exchangeRate, dualCurrency,
+      }, Math.max(0.01, 0.01 * (nativeIsUsd ? rate : 1)));
+      (nativeIsUsd ? cdfEntries : usdEntries).push(...otherEntries);
     }
   }
   for (const pay of supplier.payments) {
@@ -764,10 +772,17 @@ function buildCustomerStatement(customerLedger: CustomerWithLedger, from: Date, 
     });
     lineArr.push(...entries);
     if (lineEquivInOther !== 0) {
-      otherArr.push({
-        date: s.date, reference: ref, description: `Sale (equivalent)`,
-        debit: lineEquivInOther, credit: 0, delta: saleSign * lineEquivInOther, kind: "goods", exchangeRate: s.exchangeRate, dualCurrency,
-      });
+      // 2026-11-02: split into the SAME per-product rows the sale's own currency shows (product, quantity, converted
+      // unit price) at the sale's OWN stored rate — the last row absorbing any sub-cent remainder in its delta only, so
+      // the rows always sum to lineEquivInOther and the balance cannot move. Split only when the lines genuinely
+      // reconcile to the sale's line-currency amount (never invented); otherwise the single combined row, as before.
+      const rate = s.exchangeRate as number; // lineEquivInOther !== 0 implies a usable stored rate
+      const convert = (v: number) => (isLineCdf ? v / rate : v * rate);
+      const nativeReconciles = s.lines.length > 0 && Math.abs(s.lines.reduce((a, l) => a + l.lineTotal, 0) - lineAmount) < 0.01;
+      const otherLines = nativeReconciles ? s.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: convert(l.lineTotal), unitValue: convert(l.unitPrice) })) : [];
+      otherArr.push(...splitEntriesByLines(otherLines, lineEquivInOther, {
+        date: s.date, reference: ref, description: `Sale (equivalent)`, kind: "goods", column: "debit", deltaSign: saleSign, exchangeRate: s.exchangeRate, dualCurrency,
+      }, Math.max(0.01, 0.01 * (isLineCdf ? 1 : rate))));
     }
     // A genuinely independent amount in the OTHER currency (rare — most sales are single-currency)
     // — its own real row, plus its own cross-converted contribution folded into the line-currency
@@ -862,7 +877,7 @@ const BRANCH_INCLUDE = {
   // `unitValue`, but the same shape/role otherwise — see the settlement loop below.
   branchGoodsSettlements: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { lines: { select: { productName: true, quantity: true, unitCost: true } } } },
   // "Give Cash" (2026-09-21) — cash Faraj handed to the branch; its own statement rows below.
-  cashGiven: { orderBy: { date: "asc" as const } },
+  cashGiven: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
   // Expenses Faraj paid on the branch's behalf (2026-09-27) — only approved rows saved under the
   // branch-balance rule (affectsBranchBalance); the same filter foldBranchGoodsBalance's callers use.
   companyExpenses: { where: { status: "approved", affectsBranchBalance: true }, orderBy: { date: "asc" as const }, include: { category: { select: { name: true } } } },

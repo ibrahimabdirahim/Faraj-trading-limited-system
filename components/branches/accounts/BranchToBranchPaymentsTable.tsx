@@ -15,6 +15,7 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useLoadMore } from "@/lib/useLoadMore";
 import { approveBranchToBranchPayment, unapproveBranchToBranchPayment, deleteBranchToBranchPayment, getBranchToBranchPage, getBranchToBranchExportData } from "@/app/actions";
 import { toast } from "@/lib/toast";
+import RecordBranchToBranchPaymentForm from "./RecordBranchToBranchPaymentForm";
 import { fmt, fmtDate } from "@/lib/format";
 import type { BranchTransferRow } from "@/lib/branchTransfers";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -31,7 +32,7 @@ const SORTERS = {
 };
 type Filters = Parameters<typeof getBranchToBranchPage>[1];
 
-function RowActions({ row, canApprove, canEdit, canDelete }: { row: BranchTransferRow; canApprove: boolean; canEdit: boolean; canDelete: boolean }) {
+function RowActions({ row, branches, tz, canApprove, canEdit, canDelete }: { row: BranchTransferRow; branches: Branch[]; tz: string; canApprove: boolean; canEdit: boolean; canDelete: boolean }) {
   const router = useRouter();
   const [view, setView] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -51,6 +52,10 @@ function RowActions({ row, canApprove, canEdit, canDelete }: { row: BranchTransf
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View" aria-label="View" onClick={() => setView(true)}><Icon name="eye" size={15} /></button>
+      {/* Editable until approved (2026-11-02): pending + unlocked only, with branches:edit — the server re-checks permission, branch access, status and version. */}
+      {row.status === "pending" && !row.locked && canEdit && (
+        <RecordBranchToBranchPaymentForm branches={branches} tz={tz} transfer={{ id: row.id, version: row.version, fromBranchId: row.fromBranchId, toBranchId: row.toBranchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, charges: row.charges, chargesCurrency: row.chargesCurrency }} />
+      )}
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve — moves both balances" aria-label="Approve" disabled={busy} onClick={() => run(() => approveBranchToBranchPayment(row.id), "Transfer approved")}><Icon name="check" size={15} /></button>}
       {row.locked
         ? (canEdit && <button className="icon-btn" title="Unapprove" aria-label="Unapprove" disabled={busy} onClick={() => run(() => unapproveBranchToBranchPayment(row.id), "Transfer unapproved")}><Icon name="unlock" size={15} /></button>)
@@ -112,8 +117,8 @@ function DetailModal({ row, onClose }: { row: BranchTransferRow; onClose: () => 
 
 // "Branch to Branch Payment" tab (2026-09-23) — ONE row per BranchToBranchPayment, both derived
 // balance effects on the same row. Never merged with Branch Payment or Give Cash rows.
-export default function BranchToBranchPaymentsTable({ rows: initialRows, branches, canApprove, canEdit, canDelete, canExport }: {
-  rows: BranchTransferRow[]; branches: Branch[]; canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function BranchToBranchPaymentsTable({ rows: initialRows, branches, tz, canApprove, canEdit, canDelete, canExport }: {
+  rows: BranchTransferRow[]; branches: Branch[]; tz: string; canApprove: boolean; canEdit: boolean; canDelete: boolean; canExport?: boolean;
 }) {
   const [{ q, from, to, status, branchId }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const serverFilters: Filters | null = q || from || to || status !== "all" || branchId !== "all"
@@ -190,7 +195,7 @@ export default function BranchToBranchPaymentsTable({ rows: initialRows, branche
                   <td className="num" style={{ color: r.fromAfterCdf < 0 ? "var(--crit)" : undefined }}>{signed(r.fromAfterCdf)} FC</td>
                   <td className="num" style={{ color: r.toAfterCdf < 0 ? "var(--crit)" : undefined }}>{signed(r.toAfterCdf)} FC</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "approved" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
-                  <td><RowActions row={r} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
+                  <td><RowActions row={r} branches={branches} tz={tz} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} /></td>
                 </tr>
               ))}
             </tbody>

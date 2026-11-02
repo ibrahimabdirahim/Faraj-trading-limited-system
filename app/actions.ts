@@ -27,7 +27,8 @@ import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHead
 import { checkDeclarerStockReduction } from "@/lib/distribution";
 import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap } from "@/lib/declarers";
+import { declarerAdjustmentError, signedAdjustmentQuantity } from "@/lib/declarerStockAdjustment";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
 import { dailyReportsWhere, goodsSettlementsWhere, branchGoodsDispatchesWhere, branchCashGivenWhere, supplierPurchasesWhere, supplierPaymentsWhere, declarerPaymentsWhere, goodsReceivedWhere, customerSalesWhere, customerPaymentsWhere, branchGoodsSettlementsWhere, branchToBranchWhere, type BranchToBranchExportFilters, type BranchCashGivenExportFilters, type BranchGoodsDispatchExportFilters, type BranchGoodsSettlementExportFilters, type CustomerPaymentsExportFilters, type CustomerSalesExportFilters, type DailyReportsExportFilters, type DeclarerPaymentsExportFilters, type GoodsReceivedExportFilters, type GoodsSettlementsExportFilters, type SupplierPaymentsExportFilters, type SupplierPurchasesExportFilters } from "@/lib/listFilters";
@@ -41,7 +42,7 @@ import {
   notifyUsers, resolveAdminTierUserIds, getUnreadCount, getNotificationHistoryPage, markRead, markAllRead,
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
-import { fmt, fmtDate, fmtDateInput, fmtQty, money, unitMoney, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, warehouseDisplayName } from "@/lib/format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, money, unitMoney, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, declarerStockAdjustmentNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, warehouseDisplayName } from "@/lib/format";
 import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow, startOfDayInZone, endOfDayInZone, civilTimeInZone, businessDateOfInstant } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
@@ -702,7 +703,7 @@ export type ProductDeletionPreview = {
 const PRODUCT_REFERENCE_LABELS: { key: string; label: string }[] = [
   { key: "purchaseLines", label: "Supplier purchase lines" }, { key: "declarerOpeningStock", label: "Declarer opening goods" },
   { key: "declarerDispatchLines", label: "Declarer dispatch lines" }, { key: "receipts", label: "Stock receipts" },
-  { key: "movements", label: "Stock movements" }, { key: "priceChanges", label: "Set New Price records" },
+  { key: "movements", label: "Stock movements" }, { key: "declarerStockAdjustments", label: "Declarer stock adjustments" }, { key: "priceChanges", label: "Set New Price records" },
   { key: "branchDispatchLines", label: "Branch goods dispatch lines" }, { key: "branchSettlementLines", label: "Branch goods settlement lines" },
   { key: "goodsSettlementLines", label: "Supplier goods settlement lines" }, { key: "customerSaleLines", label: "Customer sale lines" },
   { key: "prices", label: "Branch selling prices" }, { key: "distributionLines", label: "Distribution lines" }, { key: "dailyReportReceiptLines", label: "Daily report receipt lines" },
@@ -732,7 +733,7 @@ export async function deleteProduct(id: string, password: string): Promise<{ ok:
   try {
     // The database's own foreign keys are the last word: a reference created between the preview
     // and this delete is refused here (P2003), never cascaded through.
-    const gone = await prisma.product.deleteMany({ where: { id, openingQuantity: 0, purchaseLines: { none: {} }, declarerOpeningStock: { none: {} }, declarerDispatchLines: { none: {} }, receipts: { none: {} }, movements: { none: {} }, priceChanges: { none: {} }, branchDispatchLines: { none: {} }, branchSettlementLines: { none: {} }, goodsSettlementLines: { none: {} }, customerSaleLines: { none: {} }, prices: { none: {} }, distributionLines: { none: {} }, dailyReportReceiptLines: { none: {} } } });
+    const gone = await prisma.product.deleteMany({ where: { id, openingQuantity: 0, purchaseLines: { none: {} }, declarerOpeningStock: { none: {} }, declarerDispatchLines: { none: {} }, receipts: { none: {} }, movements: { none: {} }, declarerStockAdjustments: { none: {} }, priceChanges: { none: {} }, branchDispatchLines: { none: {} }, branchSettlementLines: { none: {} }, goodsSettlementLines: { none: {} }, customerSaleLines: { none: {} }, prices: { none: {} }, distributionLines: { none: {} }, dailyReportReceiptLines: { none: {} } } });
     if (gone.count === 0) return { ok: false, error: `${preview.name} was changed by someone else (a transaction now references it) — refresh and try again.` };
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === "P2003" || err.code === "P2014")) return { ok: false, error: `${preview.name} is referenced by other records and can't be deleted. Mark it Inactive instead.` };
@@ -2918,7 +2919,7 @@ const DECLARER_HISTORY_HINT = "Transaction history is kept — mark the declarer
 async function getDeclarerDependents(id: string) {
   const d = await prisma.declarer.findUnique({
     where: { id },
-    include: { _count: { select: { purchases: true, payments: true, dispatches: true, openingStock: true, goodsReceipts: true, priceChanges: true } }, openingBalance: { select: { id: true } } },
+    include: { _count: { select: { purchases: true, payments: true, dispatches: true, openingStock: true, stockAdjustments: true, goodsReceipts: true, priceChanges: true } }, openingBalance: { select: { id: true } } },
   });
   if (!d) return null;
   const dependents = [
@@ -2927,6 +2928,7 @@ async function getDeclarerDependents(id: string) {
     { label: "Dispatches", count: d._count.dispatches, hint: DECLARER_HISTORY_HINT },
     { label: "Goods Received", count: d._count.goodsReceipts, hint: DECLARER_HISTORY_HINT },
     { label: "Price Changes", count: d._count.priceChanges, hint: DECLARER_HISTORY_HINT },
+    { label: "Stock Adjustments", count: d._count.stockAdjustments, hint: DECLARER_HISTORY_HINT },
     { label: "Opening Balance", count: d.openingBalance ? 1 : 0, hint: "Clear the opening balance amounts and effective date in Edit Declarer, then permanent deletion becomes available." },
     { label: "Opening Goods Balance", count: d._count.openingStock, hint: "Remove the Opening Goods lines in Edit Declarer (allowed while none of that stock has been dispatched), then permanent deletion becomes available." },
   ].filter((dep) => dep.count > 0);
@@ -4556,6 +4558,7 @@ export async function getBranchCashGivenPage(offset: number, filters: BranchCash
     id: g.id, seq: g.seq, branchId: g.branchId, branchName: g.branch.name, date: fmtDateInput(g.date),
     amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
     method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
+    version: g.version, status: g.status, locked: g.locked, charges: g.charges, chargesCurrency: g.chargesCurrency,
   }));
   return { items, hasMore };
 }
@@ -4565,7 +4568,7 @@ export async function getBranchCashGivenPage(offset: number, filters: BranchCash
 // other list's *ExportData action (never just the currently-loaded page(s)).
 export async function getBranchCashGivenExportData(filters: BranchCashGivenExportFilters = {}): Promise<{
   totalCdf: number; totalUsd: number;
-  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; method: string; referenceNumber: string; createdByName: string }[];
+  rows: { seq: number; date: string; branchName: string; amountCdf: number; amountUsd: number; exchangeRate: number | null; method: string; referenceNumber: string; createdByName: string; status: string }[];
 }> {
   const user = await requirePermission("branches", "view");
   const access = await getBranchAccess(user.id, user.roleRef?.key);
@@ -4573,8 +4576,8 @@ export async function getBranchCashGivenExportData(filters: BranchCashGivenExpor
   const given = await prisma.branchCashGiven.findMany({ where, orderBy: [{ date: "desc" }, { id: "desc" }], include: { branch: true, createdBy: true }, take: SUPPLIER_LIST_EXPORT_CAP });
   let totalCdf = 0, totalUsd = 0;
   const rows = given.map((g) => {
-    totalCdf += g.amountCdf; totalUsd += g.amountUsd;
-    return { seq: g.seq, date: fmtDateInput(g.date), branchName: g.branch.name, amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate, method: g.method, referenceNumber: g.referenceNumber, createdByName: g.createdBy?.name ?? "—" };
+    if (g.status === "approved") { totalCdf += g.amountCdf; totalUsd += g.amountUsd; } // only APPROVED records are 'given' — a pending one has moved nothing
+    return { seq: g.seq, date: fmtDateInput(g.date), branchName: g.branch.name, amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate, method: g.method, referenceNumber: g.referenceNumber, createdByName: g.createdBy?.name ?? "—", status: g.status };
   });
   return { totalCdf, totalUsd, rows };
 }
@@ -5320,6 +5323,7 @@ export async function resetSystemData(input: {
     // reference mid-transaction.
     await tx.stockReceipt.deleteMany({});
     await tx.stockMovement.deleteMany({});
+    await tx.declarerStockAdjustment.deleteMany({}); // Declarer Stock Adjustments — transactional stock history, same as StockMovement
     await tx.inventoryValuation.deleteMany({});
     await tx.distribution.deleteMany({}); // cascades DistributionLine
     // Before BranchPayment/DailyReport below — CurrencySettlement references both (SetNull).
@@ -5554,6 +5558,61 @@ export async function createStockAdjustment(input: StockAdjustmentInput) {
   revalidatePath("/dashboard");
   revalidatePath("/inventory");
   return { ok: true };
+}
+
+// ---- Declarer Stock Adjustment (2026-11-02) ----
+// Increase or decrease ONE declarer's stock of ONE product by a signed quantity, with a reason, notes and a business date. Immediate (no approval step — owner
+// decision), authorized by inventory:edit (the permission Central Stock adjustments and Set New Price use) and confirmed in the form's confirmation step. QUANTITY ONLY:
+// it never touches a unit cost, purchase, payment, expense, cash figure or Central Stock. The record is immutable (corrected by a new opposite adjustment), the
+// quantity before/after is snapshotted on it, and a decrease that would take the declarer's stock below zero is refused. The whole check-and-write runs under the
+// declarer's stock lock — the same LOCK.DECLARER_STOCK dispatch create/approve take — so it can't race a dispatch past the availability check.
+export type DeclarerStockAdjustmentInput = { declarerId: string; productId: string; direction: "increase" | "decrease"; quantity: number; reason: string; notes?: string; date: string };
+
+// Read-only: the declarer's current on-hand quantity of a product, for the form's live preview (the same getDeclarerStockMap figure everything else reads).
+export async function getDeclarerStockQuantityAction(declarerId: string, productId: string): Promise<{ available: number; unit: string; productName: string }> {
+  await requirePermission("inventory", "view");
+  const [maps, product] = await Promise.all([getDeclarerStockMap([declarerId]), prisma.product.findUnique({ where: { id: productId }, select: { name: true, unit: true } })]);
+  return { available: maps.get(declarerId)?.get(productId) ?? 0, unit: product?.unit ?? "units", productName: product?.name ?? "" };
+}
+
+export async function createDeclarerStockAdjustment(input: DeclarerStockAdjustmentInput) {
+  const user = await requirePermission("inventory", "edit");
+  const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
+  const quantity = Number(input.quantity);
+  const notes = (input.notes ?? "").trim();
+  const [declarer, product] = await Promise.all([
+    prisma.declarer.findUnique({ where: { id: input.declarerId }, select: { id: true, name: true } }),
+    prisma.product.findUnique({ where: { id: input.productId }, select: { id: true, name: true, unit: true } }),
+  ]);
+  if (!declarer) return { ok: false, error: "Declarer not found." };
+  if (!product) return { ok: false, error: "Product not found." };
+  const shape = declarerAdjustmentError({ declarerId: input.declarerId, productId: input.productId, direction: input.direction, quantity, reason: input.reason, notes, date: input.date }, Number.POSITIVE_INFINITY, product.name, product.unit);
+  if (shape) return { ok: false, error: shape };
+  const date = parseBusinessDate(input.date);
+  const signed = signedAdjustmentQuantity(input.direction, quantity);
+  let row;
+  try {
+    row = await withAdvisoryLock(LOCK.DECLARER_STOCK, input.declarerId, async (tx) => {
+      const available = (await getDeclarerStockMap([input.declarerId], tx)).get(input.declarerId)?.get(input.productId) ?? 0;
+      const problem = declarerAdjustmentError({ declarerId: input.declarerId, productId: input.productId, direction: input.direction, quantity, reason: input.reason, notes, date: input.date }, available, product.name, product.unit);
+      if (problem) throw new RejectedError(problem);
+      const dup = await tx.declarerStockAdjustment.findFirst({ where: { declarerId: input.declarerId, productId: input.productId, quantity: signed, reason: input.reason, date, createdAt: { gte: recentSubmitWindow() } } });
+      if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+      return tx.declarerStockAdjustment.create({
+        data: { declarerId: input.declarerId, productId: input.productId, quantity: signed, quantityBefore: available, quantityAfter: available + signed, reason: input.reason, notes, date, createdById: user.id },
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await audit(user.id, "create", "DeclarerStockAdjustment", `Declarer Stock Adjustment ${declarerStockAdjustmentNumber(row.seq)}: ${declarer.name} · ${product.name} ${signed > 0 ? "+" : ""}${signed} ${product.unit} (${row.quantityBefore} → ${row.quantityAfter}) · ${input.reason} · ${fmtDate(row.date)}${notes ? ` — ${notes}` : ""}`);
+  revalidateDeclarers();
+  revalidatePath("/inventory");
+  revalidatePath("/dashboard");
+  revalidatePath("/products");
+  return { ok: true, id: row.id, quantityBefore: row.quantityBefore, quantityAfter: row.quantityAfter };
 }
 
 // ============================================================================
@@ -6850,7 +6909,7 @@ export async function getCompanyExpenseBalanceContext(expenseId: string): Promis
       goodsDispatches: { where: { status: "approved", date: { lte: e.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: e.date } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       branchGoodsSettlements: { where: { status: "approved", date: { lte: e.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
-      cashGiven: { where: { date: { lte: e.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      cashGiven: { where: { status: "approved", date: { lte: e.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       transfersOut: { where: { status: "approved", date: { lte: e.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       transfersIn: { where: { status: "approved", date: { lte: e.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       companyExpenses: { where: { ...BRANCH_EXPENSE_FOLD_WHERE, date: { lte: e.date }, id: { not: expenseId } }, select: { amount: true, currency: true, date: true, exchangeRate: true } },
@@ -7547,7 +7606,7 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
       goodsDispatches: { where: { status: "approved", date: { lte: payment.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       branchGoodsSettlements: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
-      cashGiven: { where: { date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      cashGiven: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       transfersOut: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       transfersIn: { where: { status: "approved", date: { lte: payment.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       companyExpenses: { where: { ...BRANCH_EXPENSE_FOLD_WHERE, date: { lte: payment.date } }, select: { amount: true, currency: true, date: true, exchangeRate: true } },
@@ -8570,7 +8629,7 @@ export async function getBranchGoodsSettlementBalanceContext(settlementId: strin
       goodsDispatches: { where: { status: "approved", date: { lte: settlement.date } }, select: { totalValue: true, currency: true, date: true, exchangeRate: true } },
       payments: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, settlementDirection: true, flowDirection: true, exchangeRate: true } },
       branchGoodsSettlements: { where: { status: "approved", date: { lte: settlement.date }, id: { not: settlementId } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true, totalValue: true, currency: true } },
-      cashGiven: { where: { date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
+      cashGiven: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       transfersOut: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       transfersIn: { where: { status: "approved", date: { lte: settlement.date } }, select: { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } },
       companyExpenses: { where: { ...BRANCH_EXPENSE_FOLD_WHERE, date: { lte: settlement.date } }, select: { amount: true, currency: true, date: true, exchangeRate: true } },
@@ -8694,8 +8753,16 @@ export async function createBranchPayment(input: BranchPaymentInput) {
 // BranchPayment row). Same input shape, the same amount/rate validation, the same branch-access
 // check, the same advisory-lock duplicate guard and the same "branches" permission tier as a Branch
 // Payment — but it never touches Daily Reports, and its audit entry never says "Branch Payment".
-// Effective immediately (no approval step), so removing one is password-protected like every
-// other delete of a live financial record.
+// APPROVAL LIFECYCLE (2026-11-02): a new Give Cash record is saved PENDING (no branch-balance, Available Cash or Cash Flow effect; editable and deletable) and
+// counts only once APPROVED + locked by approveBranchCashGiven — the same lifecycle as a Branch Payment. Every record saved before this lifecycle was already
+// effective and migrated as approved + locked, so no existing balance or cash figure moves. Its charges expense is booked at approval and reversed with it.
+function branchCashGivenSnapshot(row: { branchId: string; date: Date; amountCdf: number; amountUsd: number; exchangeRate: number | null; method: string; referenceNumber: string; notes: string; charges: number; chargesCurrency: string }) {
+  return {
+    branchId: row.branchId, date: fmtDateInput(row.date), amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate,
+    method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, charges: row.charges, chargesCurrency: row.chargesCurrency,
+  };
+}
+
 export async function createBranchCashGiven(input: BranchPaymentInput) {
   const user = await requirePermission("branches", "create");
   const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
@@ -8714,50 +8781,160 @@ export async function createBranchCashGiven(input: BranchPaymentInput) {
   if (branchError) return branchError;
   const date = parseBusinessDate(input.date);
   let g;
-  let chargeSync: ChargeSync = { action: "none", expenseId: null, seq: null };
   try {
     g = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       const dup = await tx.branchCashGiven.findFirst({ where: { branchId: input.branchId, date, amountCdf, amountUsd, createdAt: { gte: recentSubmitWindow() } } });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
-      const row = await tx.branchCashGiven.create({
+      return tx.branchCashGiven.create({
         data: {
           branchId: input.branchId, date, amountCdf, amountUsd, exchangeRate,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
           charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
+          status: "pending", locked: false, // the column defaults are the HISTORICAL state (approved); a new record always starts pending
         },
       });
-      // Give Cash is effective immediately (no approval step), so its charges are booked now — ONE linked expense, same transaction (lib/paymentCharges.ts).
-      chargeSync = await syncPaymentChargeExpense(tx, {
-        sourceType: "branchCashGiven", sourceId: row.id, charges: row.charges, currency: row.chargesCurrency as ChargeCurrency,
-        date: row.date, branchId: row.branchId, method: row.method, reference: row.referenceNumber || branchCashGivenNumber(row.seq),
-        label: `Give Cash ${branchCashGivenNumber(row.seq)} · ${branch.name}`, userId: user.id,
-      });
-      return row;
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await auditChargeSync(user.id, chargeSync, `${branch.name} · ${branchCashGivenNumber(g.seq)} · ${money(g.charges, g.chargesCurrency as "CDF" | "USD")}`);
-  await audit(user.id, "create", "BranchCashGiven", `Give Cash ${branchCashGivenNumber(g.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)} · ${fmtDate(g.date)}${g.referenceNumber ? ` · ref ${g.referenceNumber}` : ""}`);
+  await audit(user.id, "create", "BranchCashGiven", `Give Cash ${branchCashGivenNumber(g.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)} · ${fmtDate(g.date)}${g.referenceNumber ? ` · ref ${g.referenceNumber}` : ""} · pending approval`);
   revalidateBranchAccounts();
-  revalidatePath("/dashboard");
-  revalidatePath("/finance");
   return { ok: true, id: g.id };
 }
 
+export type BranchCashGivenUpdateInput = BranchPaymentInput & { id: string; version: number };
+
+// Edit a Give Cash record WHILE IT IS STILL PENDING. branches:edit, access to the current and the new branch, the same validation as a new record, and a
+// compare-and-set on version + pending + unlocked inside the create/dedup lock — an approval that landed first makes this fail with the stale-version message.
+export async function updateBranchCashGiven(input: BranchCashGivenUpdateInput) {
+  const user = await requirePermission("branches", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "branchCashGiven", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  if (!input.branchId) return { ok: false, error: "Branch is required." };
+  const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const chargesCheck = normalizePaymentCharges(input, paymentCurrencies(amountCdf, amountUsd), defaultChargeCurrency(amountCdf, amountUsd));
+  if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
+  const existing = await prisma.branchCashGiven.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Give Cash record not found." };
+  if (existing.locked || existing.status !== "pending") return { ok: false, error: "This Give Cash record is approved and locked. Unapprove it first to make changes." };
+  const branch = await prisma.branch.findUnique({ where: { id: input.branchId } });
+  if (!branch) return { ok: false, error: "Branch not found." };
+  for (const id of new Set([existing.branchId, input.branchId])) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, id);
+    if (branchError) return branchError;
+  }
+  const date = parseBusinessDate(input.date);
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
+      const claim = await tx.branchCashGiven.updateMany({
+        where: { id: input.id, version: input.version, status: "pending", locked: false },
+        data: {
+          branchId: input.branchId, date, amountCdf, amountUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
+          charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  const g = await prisma.branchCashGiven.findUniqueOrThrow({ where: { id: input.id } });
+  await auditChange(user.id, "update", "BranchCashGiven", `Give Cash ${branchCashGivenNumber(g.seq)}: ${branch.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)} · ${fmtDate(g.date)}`, branchCashGivenSnapshot(existing), branchCashGivenSnapshot(g));
+  revalidateBranchAccounts();
+  return { ok: true, id: g.id };
+}
+
+// Approval is the ONLY moment a Give Cash record moves the branch balance, Available Cash and Cash Flow — once: the pending → approved claim is a
+// compare-and-set inside the branch's goods-balance lock. The linked charges expense (if any) is booked in the same transaction.
+export async function approveBranchCashGiven(id: string) {
+  const user = await requirePermission("branches", "approve");
+  const existing = await prisma.branchCashGiven.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Give Cash record not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  let before = { balanceCdf: 0, balanceUsd: 0 };
+  let chargeSync: ChargeSync = { action: "none", expenseId: null, seq: null };
+  try {
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+      const current = await tx.branchCashGiven.findUnique({ where: { id } });
+      if (!current) throw new RejectedError("Give Cash record not found.");
+      if (current.status === "approved") throw new RejectedError("This Give Cash record was already approved.");
+      before = await getBranchGoodsBalanceOnly(current.branchId, tx);
+      // version in the claim: an edit that committed between the read above and this claim (different lock) makes the approval fail instead of approving figures the approver never saw.
+      const claim = await tx.branchCashGiven.updateMany({ where: { id, status: "pending", version: current.version }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date(), version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("This Give Cash record was changed or approved by someone else — refresh and try again.");
+      chargeSync = await syncPaymentChargeExpense(tx, {
+        sourceType: "branchCashGiven", sourceId: id, charges: current.charges, currency: current.chargesCurrency as ChargeCurrency,
+        date: current.date, branchId: current.branchId, method: current.method, reference: current.referenceNumber || branchCashGivenNumber(current.seq),
+        label: `Give Cash ${branchCashGivenNumber(current.seq)} · ${existing.branch.name}`, userId: user.id,
+      });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  const after = await getBranchGoodsBalanceOnly(existing.branchId);
+  await auditChargeSync(user.id, chargeSync, `${existing.branch.name} · ${branchCashGivenNumber(existing.seq)} · ${money(existing.charges, existing.chargesCurrency as "CDF" | "USD")}`);
+  await audit(user.id, "approve", "BranchCashGiven", `Give Cash ${branchCashGivenNumber(existing.seq)}: ${existing.branch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)} · balance ${money(before.balanceCdf, "CDF")} / ${money(before.balanceUsd, "USD")} → ${money(after.balanceCdf, "CDF")} / ${money(after.balanceUsd, "USD")}`);
+  revalidateBranchAccounts();
+  revalidatePath("/dashboard");
+  revalidatePath("/finance");
+  return { ok: true };
+}
+
+// Back to pending + editable; the effect (balance, cash, charges expense) is reversed in the same transaction. branches:edit, like unapproving a Branch Payment.
+export async function unapproveBranchCashGiven(id: string) {
+  const user = await requirePermission("branches", "edit");
+  const existing = await prisma.branchCashGiven.findUnique({ where: { id }, include: { branch: true } });
+  if (!existing) return { ok: false, error: "Give Cash record not found." };
+  const branchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (branchError) return branchError;
+  let chargeSync: ChargeSync = { action: "none", expenseId: null, seq: null };
+  try {
+    await withAdvisoryLock(LOCK.BRANCH_GOODS_BALANCE, existing.branchId, async (tx) => {
+      const claim = await tx.branchCashGiven.updateMany({ where: { id, status: "approved" }, data: { status: "pending", locked: false, approvedById: null, approvedAt: null, version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("Only an approved Give Cash record can be unapproved.");
+      chargeSync = await cancelPaymentChargeExpense(tx, "branchCashGiven", id, user.id); // the charges stop counting with the record
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  await auditChargeSync(user.id, chargeSync, `${existing.branch.name} · ${branchCashGivenNumber(existing.seq)}`);
+  await audit(user.id, "unapprove", "BranchCashGiven", `Give Cash ${branchCashGivenNumber(existing.seq)}: ${existing.branch.name} · ${describeBranchPaymentAmounts(existing.amountCdf, existing.amountUsd)}`);
+  revalidateBranchAccounts();
+  revalidatePath("/dashboard");
+  revalidatePath("/finance");
+  return { ok: true };
+}
+
+// Pending only — an approved record must be unapproved first (same asymmetry as Branch Payment). Password-protected like every delete of a financial record.
 export async function deleteBranchCashGiven(id: string, password: string) {
   const user = await requirePermission("branches", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
   const g = await prisma.branchCashGiven.findUnique({ where: { id }, include: { branch: true } });
   if (!g) return { ok: false, error: "Give Cash record not found." };
+  if (g.locked || g.status === "approved") return { ok: false, error: "This Give Cash record is approved and locked. Unapprove it first to delete." };
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, g.branchId);
   if (branchError) return branchError;
-  // Deleting the Give Cash record reverses its charges with it (the linked expense is cancelled in the same transaction).
-  const chargeSync = await prisma.$transaction(async (tx) => {
-    await tx.branchCashGiven.delete({ where: { id } });
-    return cancelPaymentChargeExpense(tx, "branchCashGiven", id, user.id);
-  });
+  // Deleting the record also cancels any charges expense linked to it (none exist while pending; kept for safety) in the same transaction.
+  let chargeSync: ChargeSync = { action: "none", expenseId: null, seq: null };
+  try {
+    chargeSync = await prisma.$transaction(async (tx) => {
+      const gone = await tx.branchCashGiven.deleteMany({ where: { id, locked: false, status: { not: "approved" } } });
+      if (gone.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      return cancelPaymentChargeExpense(tx, "branchCashGiven", id, user.id);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   await auditChargeSync(user.id, chargeSync, `${g.branch.name} · ${branchCashGivenNumber(g.seq)}`);
   await audit(user.id, "delete", "BranchCashGiven", `Give Cash ${branchCashGivenNumber(g.seq)}: ${g.branch.name} · ${describeBranchPaymentAmounts(g.amountCdf, g.amountUsd)} · ${fmtDate(g.date)}`);
   revalidateBranchAccounts();
@@ -10296,6 +10473,65 @@ export async function createBranchToBranchPayment(input: BranchToBranchInput) {
   return { ok: true, id: t.id };
 }
 
+function branchTransferSnapshot(row: { fromBranchId: string; toBranchId: string; date: Date; amountCdf: number; amountUsd: number; exchangeRate: number; method: string; referenceNumber: string; notes: string; charges: number; chargesCurrency: string }) {
+  return {
+    fromBranchId: row.fromBranchId, toBranchId: row.toBranchId, date: fmtDateInput(row.date), amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate,
+    method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, charges: row.charges, chargesCurrency: row.chargesCurrency,
+  };
+}
+
+export type BranchToBranchUpdateInput = BranchToBranchInput & { id: string; version: number };
+
+// Edit a Branch-to-Branch transfer WHILE IT IS STILL PENDING (2026-11-02). Same rules as updateBranchPayment: branches:edit permission, access to BOTH the
+// current and the new branches, the same field validation as a new transfer, and a compare-and-set on `version` + pending + unlocked inside the same advisory
+// lock the create/approve paths use — so an approval (or another edit) that landed first makes this save fail with the stale-version message instead of
+// overwriting it. An approved/locked transfer is refused (unapprove it first). Nothing moves until approval, so no balance or cash is touched here; approval
+// re-applies the (edited) transfer exactly once. Audited with before/after snapshots.
+export async function updateBranchToBranchPayment(input: BranchToBranchUpdateInput) {
+  const user = await requirePermission("branches", "edit");
+  const futureDateError = await futureTransactionDateError(input.date, { model: "branchToBranchPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
+  if (futureDateError) return { ok: false, error: futureDateError };
+  const amountCdf = Number(input.amountCdf) || 0;
+  const amountUsd = Number(input.amountUsd) || 0;
+  const exchangeRate = Number(input.exchangeRate) || 0;
+  if (!input.fromBranchId || !input.toBranchId) return { ok: false, error: "Select both branches." };
+  if (input.fromBranchId === input.toBranchId) return { ok: false, error: "The two branches must be different." };
+  const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
+  if (amountError) return { ok: false, error: amountError };
+  const chargesCheck = normalizePaymentCharges(input, paymentCurrencies(amountCdf, amountUsd), defaultChargeCurrency(amountCdf, amountUsd));
+  if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
+  const existing = await prisma.branchToBranchPayment.findUnique({ where: { id: input.id } });
+  if (!existing) return { ok: false, error: "Transfer not found." };
+  if (existing.locked || existing.status !== "pending") return { ok: false, error: "This transfer is approved and locked. Unapprove it first to make changes." };
+  const [from, to] = await Promise.all([prisma.branch.findUnique({ where: { id: input.fromBranchId } }), prisma.branch.findUnique({ where: { id: input.toBranchId } })]);
+  if (!from || !to) return { ok: false, error: "Branch not found." };
+  for (const id of new Set([existing.fromBranchId, existing.toBranchId, input.fromBranchId, input.toBranchId])) {
+    const branchError = await checkBranchAccess(user.id, user.roleRef?.key, id);
+    if (branchError) return branchError;
+  }
+  const date = parseBusinessDate(input.date);
+  try {
+    await withAdvisoryLock(LOCK.CREATE_DEDUP, input.fromBranchId, async (tx) => {
+      const claim = await tx.branchToBranchPayment.updateMany({
+        where: { id: input.id, version: input.version, status: "pending", locked: false },
+        data: {
+          fromBranchId: input.fromBranchId, toBranchId: input.toBranchId, date, amountCdf, amountUsd, exchangeRate,
+          method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
+          charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, version: { increment: 1 },
+        },
+      });
+      if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  const t = await prisma.branchToBranchPayment.findUniqueOrThrow({ where: { id: input.id } });
+  await auditChange(user.id, "update", "BranchToBranchPayment", `${branchToBranchNumber(t.seq)}: ${from.name} → ${to.name} · ${describeBranchPaymentAmounts(amountCdf, amountUsd)} @ ${exchangeRate} · ${fmtDate(t.date)}`, branchTransferSnapshot(existing), branchTransferSnapshot(t));
+  revalidateBranchAccounts();
+  return { ok: true, id: t.id };
+}
+
 export async function approveBranchToBranchPayment(id: string) {
   const user = await requirePermission("branches", "approve");
   const existing = await prisma.branchToBranchPayment.findUnique({ where: { id }, include: { fromBranch: true, toBranch: true } });
@@ -10314,8 +10550,9 @@ export async function approveBranchToBranchPayment(id: string) {
       if (!current) throw new RejectedError("Transfer not found.");
       if (current.status === "approved") throw new RejectedError("This transfer was already approved.");
       before = { from: await getBranchGoodsBalanceOnly(current.fromBranchId, tx), to: await getBranchGoodsBalanceOnly(current.toBranchId, tx) };
-      const claim = await tx.branchToBranchPayment.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date(), version: { increment: 1 } } });
-      if (claim.count === 0) throw new RejectedError("This transfer was already approved by someone else.");
+      // version in the claim: an edit (updateBranchToBranchPayment, 2026-11-02) that committed between the read above and this claim makes the approval fail instead of approving figures the approver never saw.
+      const claim = await tx.branchToBranchPayment.updateMany({ where: { id, status: "pending", version: current.version }, data: { status: "approved", locked: true, approvedById: user.id, approvedAt: new Date(), version: { increment: 1 } } });
+      if (claim.count === 0) throw new RejectedError("This transfer was changed or approved by someone else — refresh and try again.");
       // Payment CHARGES (2026-10-30): ONE linked expense, this same transaction — the transfer itself still has no cash effect; only the fee does.
       chargeSync = await syncPaymentChargeExpense(tx, {
         sourceType: "branchToBranchPayment", sourceId: id, charges: current.charges, currency: current.chargesCurrency as ChargeCurrency,

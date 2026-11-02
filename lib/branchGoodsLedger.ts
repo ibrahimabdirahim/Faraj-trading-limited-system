@@ -40,7 +40,7 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     txns.push({ date: d.date, type: "Goods Dispatched", reference: branchDispatchNumber(d.seq), description, amount: branchGoodsDispatchAccountSign() * amt, status: d.status });
   }
   for (const g of detail.cashGiven) {
-    if (!counted(g.date)) continue;
+    if (g.status !== "approved" || !counted(g.date)) continue;
     // Give Cash — Faraj handed cash TO the branch, so the branch owes MORE, the same direction as
     // Goods Dispatched and the same "both" conversion foldBranchGoodsBalance applies.
     const applied = applyCurrencySettlementDirection(g.amountCdf, g.amountUsd, "both", g.exchangeRate);

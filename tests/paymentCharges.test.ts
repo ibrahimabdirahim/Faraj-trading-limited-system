@@ -51,8 +51,8 @@ describe("the forms (source)", () => {
   });
   test("one implementation: only lib/paymentCharges.ts writes the linked expense; every approve/unapprove goes through it", () => {
     const a = read("app/actions.ts");
-    assert.equal((a.match(/syncPaymentChargeExpense\(tx,/g) ?? []).length, 7, "supplier, declarer, transport, driver, branch payment, branch transfer approvals + Give Cash creation");
-    assert.equal((a.match(/cancelPaymentChargeExpense\(tx,/g) ?? []).length, 7, "…and their unapprovals + the Give Cash delete");
+    assert.equal((a.match(/syncPaymentChargeExpense\(tx,/g) ?? []).length, 7, "supplier, declarer, transport, driver, branch payment, branch transfer and Give Cash approvals (Give Cash booked its charges at creation until 2026-11-02, when it gained an approval step)");
+    assert.equal((a.match(/cancelPaymentChargeExpense\(tx,/g) ?? []).length, 8, "…and their unapprovals + the Give Cash delete");
     assert.doesNotMatch(a, /companyExpense\.create\(\{ data: \{[^}]*sourceType/, "no second creation path");
     assert.match(a, /if \(existing\.sourceType\) return \{ ok: false, error: PAYMENT_CHARGE_MANAGED_ERROR \};/);
   });
@@ -261,20 +261,29 @@ describe("through the real actions (real database)", () => {
     await A().unapproveDeclarerPayment(c.id);
   });
 
-  test("Give Cash (effective immediately): charges are booked with the record — payment + charges leave cash once — and deleting it reverses both; zero charges book nothing", async (t) => {
+  test("Give Cash (approval step, 2026-11-02): pending books nothing; approval books the charges and moves cash once — payment + charges leave cash once; unapproving reverses both; zero charges book nothing", async (t) => {
     if (!ok) return t.skip(why); as("admin");
     const c0 = await cash(), e0 = await expTotal();
     const z = await A().createBranchCashGiven({ branchId, date: "2026-09-13", amountCdf: 9_000, amountUsd: 0, exchangeRate: 2_500, method: "Cash", referenceNumber: "", notes: "", charges: 0 }) as { ok: boolean; id: string };
     assert.equal(z.ok, true); assert.equal((await chargeRows("branchCashGiven", z.id)).length, 0);
-    assert.deepEqual({ cdf: (await cash()).cdf - c0.cdf + 0 }, { cdf: -9_000 }); assert.equal((await A().deleteBranchCashGiven(z.id, PASSWORD)).ok, true);
+    assert.deepEqual(await cash(), c0, "pending: no cash has moved");
+    assert.equal((await A().approveBranchCashGiven(z.id)).ok, true);
+    assert.deepEqual({ cdf: (await cash()).cdf - c0.cdf + 0 }, { cdf: -9_000 }); assert.equal((await chargeRows("branchCashGiven", z.id)).length, 0, "zero charges book nothing");
+    assert.equal((await A().deleteBranchCashGiven(z.id, PASSWORD)).ok, false, "an approved record must be unapproved before it can be deleted");
+    assert.equal((await A().unapproveBranchCashGiven(z.id)).ok, true); assert.deepEqual(await cash(), c0);
+    assert.equal((await A().deleteBranchCashGiven(z.id, PASSWORD)).ok, true);
     const g = await A().createBranchCashGiven({ branchId, date: "2026-09-14", amountCdf: 0, amountUsd: 20, exchangeRate: 2_500, method: "Bank", referenceNumber: "REF-G", notes: "", charges: 1.5, chargesCurrency: "USD" }) as { ok: boolean; id: string };
     assert.equal(g.ok, true);
+    assert.equal((await chargeRows("branchCashGiven", g.id)).length, 0, "pending: no charge expense yet"); assert.deepEqual(await cash(), c0); assert.deepEqual(await expTotal(), e0);
+    assert.equal((await A().approveBranchCashGiven(g.id)).ok, true);
     const rows = await chargeRows("branchCashGiven", g.id); assert.equal(rows.length, 1);
     assert.deepEqual([rows[0].status, rows[0].currency, rows[0].amount, rows[0].category.name, rows[0].branchId], ["approved", "USD", 1.5, PAYMENT_CHARGES_CATEGORY, branchId]);
     const c1 = await cash(); assert.ok(Math.abs(c1.usd - c0.usd + 21.5) < 1e-9, "cash USD −(20 + 1.5)"); assert.equal(c1.cdf - c0.cdf + 0, 0);
     const e1 = await expTotal(); assert.ok(Math.abs(e1.usd - e0.usd - 1.5) < 1e-9);
-    assert.equal((await A().deleteBranchCashGiven(g.id, PASSWORD)).ok, true);
+    assert.equal((await A().approveBranchCashGiven(g.id)).ok, false, "approval counts once");
+    assert.equal((await A().unapproveBranchCashGiven(g.id)).ok, true);
     assert.equal((await chargeRows("branchCashGiven", g.id))[0].status, "cancelled"); assert.deepEqual(await cash(), c0); assert.deepEqual(await expTotal(), e0);
+    assert.equal((await A().deleteBranchCashGiven(g.id, PASSWORD)).ok, true);
     assert.equal(await prisma.branchCashGiven.count({ where: { id: g.id } }), 0);
     const bad = await A().createBranchCashGiven({ branchId, date: "2026-09-15", amountCdf: 100, amountUsd: 0, exchangeRate: 2_500, method: "Cash", referenceNumber: "", notes: "", charges: -2 }); assert.equal(bad.ok, false);
   });

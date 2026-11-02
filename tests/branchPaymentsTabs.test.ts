@@ -78,7 +78,7 @@ describe("the Branch Payments page", () => {
 
   test("5–9: each tab's table is fed its own model's rows and keeps its own filters/totals/exports", () => {
     assert.match(page, /panel: <BranchPaymentsTable rows=\{rows\} branches=\{branches\}/);
-    assert.match(page, /panel: <BranchCashGivenTable rows=\{cashGivenRows\} branches=\{branches\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/);
+    assert.match(page, /panel: <BranchCashGivenTable rows=\{cashGivenRows\} branches=\{branches\} tz=\{tz\} canEdit=\{canEdit\} canApprove=\{canApprove\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/);
     // 2026-09-23 "Fix duplicate Branch Payment display": rows come from THE shared loader
     // (lib/branchPaymentsList.ts — prisma.branchPayment plus payment-less reference reports),
     // never from a page-local copy of that query.

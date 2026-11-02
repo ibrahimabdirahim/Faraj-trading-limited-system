@@ -115,18 +115,19 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
             <col style={{ width: 110 }} />
             <col style={{ width: 130 }} />
             <col style={{ width: 130 }} />
+            <col style={{ width: 140 }} />
             <col style={{ width: 80 }} />
             <col style={{ width: 150 }} />
             <col style={{ width: 140 }} />
           </colgroup>
           <thead>
-            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Unit Value</th><th>Debit</th><th>Credit</th><th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
+            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Unit Value</th><th>Debit</th><th>Credit</th><th>Original Amount</th><th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
           </thead>
           <tbody>
             {rows.map((r, i) => {
               if (r.kind === "separator") return (
                 <tr key={i} className="statement-ledger-separator">
-                  <td colSpan={10}>
+                  <td colSpan={11}>
                     <span>{entityLabel.toUpperCase()}: {r.entityName.toUpperCase()}</span>
                     <span className="statement-ledger-separator-opening" style={{ whiteSpace: "pre-line" }}>{r.openingLabel}</span>
                   </td>
@@ -156,11 +157,12 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
                   <td></td>
                   <td></td>
                   <td></td>
+                  <td></td>
                 </tr>
               );
               if (r.kind === "closing") return (
                 <tr key={i} className="statement-ledger-closing">
-                  <td colSpan={9}>CLOSING BALANCE</td>
+                  <td colSpan={10}>CLOSING BALANCE</td>
                   <td className="num">
                     {r.byCurrency.map((c, ci) => (
                       <div key={ci} className="statement-currency-line" style={{ color: c.closingNegative ? "var(--crit)" : undefined }}>
@@ -184,6 +186,8 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
                   <td className="num">{r.unitValue}{r.unitValueValue != null && <UnitValueEquivalent amount={r.unitValueValue} currency={r.currency} rate={r.rateValue} />}</td>
                   <td className="num">{r.debit}</td>
                   <td className="num">{r.credit}</td>
+                  {/* The transaction exactly as recorded — its own currency and amount (a USD purchase read in the CDF statement still says $500). */}
+                  <td className="num">{r.original}</td>
                   <td className="num">{r.rate}</td>
                   <td className="num">{r.equivalent}</td>
                   <td className="num" style={{ fontWeight: 700, color: r.balanceNegative ? "var(--crit)" : undefined }}>

@@ -164,7 +164,7 @@ describe("company cash: Give Cash is an outflow, Branch Payment an inflow", () =
     assert.match(metrics, /type: "Give Cash", description: `Cash Given to Branch — \$\{g\.branch\.name\}`,\n\s+inCdf: 0, outCdf: g\.amountCdf, inUsd: 0, outUsd: g\.amountUsd,/);
     assert.match(metrics, /type: "Branch Payment", description: `Cash from Branch — \$\{bp\.branch\.name\}`,\n\s+inCdf: bp\.amountCdf, outCdf: 0, inUsd: bp\.amountUsd, outUsd: 0,/, "Branch Payments are still an inflow");
     const total = metrics.slice(metrics.indexOf("export const getBranchCashGivenTotal"));
-    assert.match(total.slice(0, total.indexOf("\n});")), /prisma\.branchCashGiven\.aggregate\(\{ _sum: \{ amountCdf: true, amountUsd: true \} \}\)/);
+    assert.match(total.slice(0, total.indexOf("\n});")), /prisma\.branchCashGiven\.aggregate\(\{ where: \{ status: "approved" \}, _sum: \{ amountCdf: true, amountUsd: true \} \}\)/);
   });
 });
 
@@ -255,7 +255,7 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
     // 2026-09-22 "Branch Payment vs Give Cash — completely separate lists": BranchCashGivenTable
     // now gets the same branches/canExport it needs for its own Branch filter and export toolbar
     // (previously it had neither) — still its own card, still never merged into BranchPaymentsTable.
-    assert.match(page, /<BranchCashGivenTable rows=\{cashGivenRows\} branches=\{branches\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/);
+    assert.match(page, /<BranchCashGivenTable rows=\{cashGivenRows\} branches=\{branches\} tz=\{tz\} canEdit=\{canEdit\} canApprove=\{canApprove\} canDelete=\{canDelete\} canExport=\{canExport\} \/>/);
     assert.match(page, /prisma\.branchCashGiven\.findMany\(\{ where: branchWhere\(access\),/, "branch-scoped like the payments");
   });
 
@@ -263,13 +263,13 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
     assert.match(form, /mode = "payment"/);
     // 2026-10-02: the non-Give-Cash label is the context's `submitLabel` (default "Receive Payment" — Admin unchanged; Branch Manager passes "Make Payment").
     assert.match(form, /submitLabel = "Receive Payment"/);
-    assert.match(form, /title=\{giveCash \? "Give Cash" : editing \? "Edit Payment" : submitLabel\}/); // the workspace header (FormWorkspace) carries the title, 2026-10-07
-    assert.match(form, /\{saving \? "Saving…" : giveCash \? "Give Cash" : editing \? "Save changes" : submitLabel\}/);
+    assert.match(form, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Payment" : submitLabel\}/); // the workspace header (FormWorkspace) carries the title, 2026-10-07
+    assert.match(form, /\{saving \? "Saving…" : giveCash \? \(editing \? "Save changes" : "Give Cash"\) : editing \? "Save changes" : submitLabel\}/);
     assert.match(form, /giveCash \? "Balance After Give Cash \(CDF\)" : "Balance After Payment \(CDF\)"/);
     assert.match(form, /giveCash \? "Amount Given \(CDF\)" : "Amount Received \(CDF\)"/);
     assert.match(form, /giveCash \? computeBranchCashGivenEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\)/);
     assert.match(form, /: computeBranchPaymentEffect\(balance\.balanceCdf, balance\.balanceUsd, cdfVal, usdVal, rateVal \|\| null\);/);
-    assert.match(form, /giveCash \? await createBranchCashGiven\(input\)/);
+    assert.match(form, /giveCash \? \(editing \? await updateBranchCashGiven\(\{ id: payment\.id, version: payment\.version, \.\.\.input \}\) : await createBranchCashGiven\(input\)\)/);
     assert.match(form, /await createBranchPayment\(input\)/);
   });
 });
@@ -378,7 +378,7 @@ describe("2026-09-22: Branch Payment and Give Cash — completely separate lists
     assert.doesNotMatch(givenExport.slice(0, givenExport.indexOf("\n}\n")), /branchPayment\.|dailyReport\./, "getBranchCashGivenExportData never touches Branch Payment or Daily Report tables");
   });
 
-  test("§6/§9: both lists filter by Search, Start/End date and Branch — the Branch Payment list also keeps its existing Status filter (Give Cash has no status field: it is never pending, it takes effect immediately)", () => {
+  test("§6/§9: both lists filter by Search, Start/End date and Branch — the Branch Payment list also keeps its existing Status filter (Give Cash gained an approval step on 2026-11-02: it has a Status COLUMN but still no Status filter)", () => {
     const paymentsTable = read("components/branches/accounts/BranchPaymentsTable.tsx");
     const cashGivenTable = read("components/branches/accounts/BranchCashGivenTable.tsx");
     for (const table of [paymentsTable, cashGivenTable]) {
@@ -389,7 +389,7 @@ describe("2026-09-22: Branch Payment and Give Cash — completely separate lists
       assert.match(table, /<EntityFilter value=\{branchId\} onChange=\{\(v\) => setFilter\("branchId", v\)\} allLabel="All branches" options=\{branches\.map/);
     }
     assert.match(paymentsTable, /<label className="field-label">Status<\/label>/);
-    assert.doesNotMatch(cashGivenTable, /"Status"/, "no Status filter invented for a model that has no status column");
+    assert.doesNotMatch(cashGivenTable, /<label className="field-label">Status<\/label>/, "no Status FILTER invented for Give Cash (it has a Status column since 2026-11-02)");
   });
 
   test("M: the Branch Statement still includes both a Branch Payment and a Give Cash, each with its correct existing sign — this task is presentation/filter separation only", async (t) => {

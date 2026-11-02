@@ -34,7 +34,7 @@ const GUARDED: Record<string, string | null> = {
   createCurrencyConversion: null, updateCurrencyConversion: "currencyConversion", createCustomerSale: null, updateCustomerSale: "customerSale",
   createCustomerPayment: null, updateCustomerPayment: "customerPayment", createCompanyExpense: null, updateCompanyExpense: "companyExpense",
   createBranchGoodsDispatch: null, updateBranchGoodsDispatch: "branchGoodsDispatch", createBranchGoodsSettlement: null, updateBranchGoodsSettlement: "branchGoodsSettlement",
-  createBranchPayment: null, createBranchCashGiven: null, updateBranchPayment: "branchPayment", createBranchToBranchPayment: null,
+  createBranchPayment: null, createBranchCashGiven: null, updateBranchPayment: "branchPayment", createBranchToBranchPayment: null, updateBranchToBranchPayment: "branchToBranchPayment", updateBranchCashGiven: "branchCashGiven", createDeclarerStockAdjustment: null,
 };
 // Date-bearing actions that deliberately keep accepting a future date, and why.
 const ALLOWED: Record<string, string> = {
@@ -101,8 +101,8 @@ describe("2. the server's 'today' is the Africa/Lubumbashi day — at CAT midnig
 describe("3. where it is enforced, and where it deliberately is not (source)", () => {
   const actions = code("app/actions.ts");
   const body = (fn: string) => { const i = actions.indexOf(`export async function ${fn}(`); assert.ok(i >= 0, fn); const n = actions.indexOf("\nexport async function ", i + 10); return actions.slice(i, n === -1 ? undefined : n); };
-  test("all 34 transaction actions check the date on the server, straight after the permission check and before anything is read or written", () => {
-    assert.equal(Object.keys(GUARDED).length, 34);
+  test("all 37 transaction actions check the date on the server, straight after the permission check and before anything is read or written", () => {
+    assert.equal(Object.keys(GUARDED).length, 37);
     for (const [fn, model] of Object.entries(GUARDED)) {
       const b = body(fn);
       const call = model ? `futureTransactionDateError(input.date, { model: "${model}", id: input.id })` : "futureTransactionDateError(input.date)";
@@ -112,7 +112,7 @@ describe("3. where it is enforced, and where it deliberately is not (source)", (
       assert.ok(perm >= 0 && perm < guard, `${fn}: permission first`);
       assert.ok(firstDb === -1 || guard < firstDb, `${fn}: checked before any database work`);
     }
-    assert.equal((actions.match(/futureTransactionDateError\(/g) ?? []).length, 34, "no action is guarded that is not listed here");
+    assert.equal((actions.match(/futureTransactionDateError\(/g) ?? []).length, 37, "no action is guarded that is not listed here");
   });
   test("every other action that takes a date is a listed exception — a new date-bearing action must be classified one way or the other", () => {
     const withDate = [...actions.matchAll(/\nexport async function (\w+)\(/g)].map((m) => m[1]).filter((fn) => /\b(create|update|save|set)[A-Z]/.test(fn) && /parseBusinessDate\(|parse\w*OpeningBalanceInput\(|parseZonedDateTime\(/.test(body(fn)));

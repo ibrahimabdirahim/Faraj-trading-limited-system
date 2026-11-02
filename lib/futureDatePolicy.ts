@@ -37,7 +37,7 @@ export function futureBusinessDateError(date: string, today: string): string | n
 export type TransactionDateModel =
   | "goodsReceipt" | "supplierPurchase" | "transportPayment" | "driverPayment" | "declarerPayment" | "declarerDispatch" | "supplierPayment"
   | "supplierGoodsSettlement" | "currencyConversion" | "customerSale" | "customerPayment" | "companyExpense"
-  | "branchGoodsDispatch" | "branchGoodsSettlement" | "branchPayment";
+  | "branchGoodsDispatch" | "branchGoodsSettlement" | "branchPayment" | "branchToBranchPayment" | "branchCashGiven" | "declarerStockAdjustment";
 
 // For a server action. `existing` is given by an UPDATE: a record that already carries a future
 // date (entered before this rule existed) can still be edited while that date is left as it is —

@@ -196,7 +196,7 @@ describe("7–9. edit/view still work; the table refreshes; the dialog shows the
     const schema = read("database/prisma/schema.prisma");
     const model = schema.slice(schema.indexOf("model Declarer {"), schema.indexOf("}", schema.indexOf("model Declarer {")));
     const relations = [...model.matchAll(/^\s+(\w+)\s+\w+(\[\]|\?)\s*$/gm)].map((x) => x[1]);
-    assert.deepEqual(relations.sort(), ["dispatches", "goodsReceipts", "openingBalance", "openingStock", "payments", "priceChanges", "purchases"]);
-    assert.match(code("app/actions.ts"), /_count: \{ select: \{ purchases: true, payments: true, dispatches: true, openingStock: true, goodsReceipts: true, priceChanges: true \} \}, openingBalance: \{ select: \{ id: true \} \}/);
+    assert.deepEqual(relations.sort(), ["dispatches", "goodsReceipts", "openingBalance", "openingStock", "payments", "priceChanges", "purchases", "stockAdjustments"]);
+    assert.match(code("app/actions.ts"), /_count: \{ select: \{ purchases: true, payments: true, dispatches: true, openingStock: true, stockAdjustments: true, goodsReceipts: true, priceChanges: true \} \}, openingBalance: \{ select: \{ id: true \} \}/);
   });
 });

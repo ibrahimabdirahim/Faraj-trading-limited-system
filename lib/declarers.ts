@@ -207,10 +207,10 @@ export async function getDeclarerBalanceOnly(declarerId: string, client: PrismaO
 
 // ---- Declarer Stock (the physical goods stage between Purchase and Central Stock) ----
 //
-// Available Declarer Stock, per declarer, per product = every non-voided SupplierPurchaseLine
+// Available Declarer Stock, per declarer, per product = Opening Goods + every non-voided SupplierPurchaseLine
 // under a purchase attached to this declarer (registered productId only — a free-text-only line
 // has no real Product to attribute stock to) MINUS every APPROVED DeclarerDispatchLine quantity
-// for that same declarer/product (a pending dispatch has zero stock effect — see
+// for that same declarer/product, plus every manual Declarer Stock Adjustment (signed, 2026-11-02) (a pending dispatch has zero stock effect — see
 // getWarehouseStockMaps in lib/distribution.ts for the exact mirror-image rule on the Central
 // Stock side of this same transfer). Batched form — one set of queries covering every requested
 // declarer, instead of one set per declarer (same reasoning as getWarehouseStockMaps).
@@ -234,7 +234,7 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
   // Goods is an unconditional starting quantity, never date-filtered against anything (unlike
   // DeclarerOpeningBalance, which only matters for fees/payments dated on/after its own
   // effectiveDate) — it simply IS part of the running total, the same way a purchase is.
-  const [openingIn, purchaseIn, dispatchOut] = await Promise.all([
+  const [openingIn, purchaseIn, dispatchOut, adjustments] = await Promise.all([
     client.declarerOpeningStock.findMany({
       where: { declarerId: { in: declarerIds } },
       select: { declarerId: true, productId: true, quantity: true },
@@ -247,6 +247,8 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
       where: { dispatch: { status: "approved", declarerId: { in: declarerIds }, ...(excludeDispatchId ? { id: { not: excludeDispatchId } } : {}) } },
       select: { productId: true, quantity: true, dispatch: { select: { declarerId: true } } },
     }),
+    // Manual Declarer Stock Adjustments (2026-11-02): signed quantity corrections, immutable once written — quantity only, never a cost or a financial record.
+    client.declarerStockAdjustment.findMany({ where: { declarerId: { in: declarerIds } }, select: { declarerId: true, productId: true, quantity: true } }),
   ]);
 
   const add = (declarerId: string | null, productId: string | null, qty: number) => {
@@ -258,6 +260,7 @@ export async function getDeclarerStockMap(declarerIds: string[], client: PrismaO
   for (const o of openingIn) add(o.declarerId, o.productId, o.quantity);
   for (const l of purchaseIn) add(l.purchase.declarerId, l.productId, l.quantity);
   for (const l of dispatchOut) add(l.dispatch.declarerId, l.productId, -l.quantity);
+  for (const a of adjustments) add(a.declarerId, a.productId, a.quantity);
   return maps;
 }
 
@@ -620,7 +623,9 @@ export type DeclarerProductStockDetail = {
   // unitCost + declarationFee + transportCost always reconciles to the summary landedCost below).
   purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; transportCost: number; currency: string; exchangeRate: number | null }[];
   dispatches: { id: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
-  purchasedQuantity: number; approvedDispatchedQuantity: number;
+  // Manual Declarer Stock Adjustments for this declarer + product (2026-11-02), newest first — signed quantity, with the on-hand quantity before / after.
+  adjustments: { id: string; seq: number; date: Date; quantity: number; quantityBefore: number; quantityAfter: number; reason: string; notes: string }[];
+  purchasedQuantity: number; approvedDispatchedQuantity: number; adjustedQuantity: number;
   // unitCost/stockValue/currency = the Declarer Unit Cost (the Average Landed Purchase Cost);
   // landedCost/landedCurrency are that same figure's components' sum, kept for the audit trail.
   quantity: number; unitCost: number; unitCostSource: DeclarerUnitCostSource; landedCost: number; landedCurrency: string; stockValue: number; currency: string;
@@ -638,7 +643,7 @@ export type DeclarerProductStockDetail = {
 // straight from getDeclarerStockRows — the SAME canonical calculation every other consumer uses —
 // never recomputed a second way here; this function only adds the line-item detail behind it.
 export async function getDeclarerProductStockDetail(declarerId: string, productId: string): Promise<DeclarerProductStockDetail | null> {
-  const [declarer, product, opening, purchaseLines, dispatchLines, stockRows] = await Promise.all([
+  const [declarer, product, opening, purchaseLines, dispatchLines, stockRows, adjustmentRows] = await Promise.all([
     prisma.declarer.findUnique({ where: { id: declarerId }, select: { id: true, name: true } }),
     prisma.product.findUnique({ where: { id: productId }, select: { id: true, name: true, unit: true, status: true, currency: true, category: { select: { name: true } } } }),
     prisma.declarerOpeningStock.findUnique({ where: { declarerId_productId: { declarerId, productId } } }),
@@ -656,6 +661,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
       orderBy: { dispatch: { date: "asc" } },
     }),
     getDeclarerStockRows(declarerId),
+    prisma.declarerStockAdjustment.findMany({ where: { declarerId, productId }, orderBy: [{ date: "desc" }, { seq: "desc" }], select: { id: true, seq: true, date: true, quantity: true, quantityBefore: true, quantityAfter: true, reason: true, notes: true } }),
   ]);
   if (!declarer || !product) return null;
   const row = stockRows.find((r) => r.productId === productId);
@@ -681,7 +687,8 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
       id: l.dispatchId, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,
       quantity: l.quantity, unitCost: l.unitCost, currency: l.currency,
     })),
-    purchasedQuantity: purchaseLines.reduce((a, l) => a + l.quantity, 0), approvedDispatchedQuantity,
+    adjustments: adjustmentRows,
+    purchasedQuantity: purchaseLines.reduce((a, l) => a + l.quantity, 0), approvedDispatchedQuantity, adjustedQuantity: adjustmentRows.reduce((a, x) => a + x.quantity, 0),
     quantity: row?.quantity ?? 0, unitCost: row?.unitCost ?? 0, unitCostSource: row?.unitCostSource ?? "no-purchase-history", landedCost: row?.landedCost ?? 0, landedCurrency: row?.landedCurrency ?? product.currency,
     priceSet: row?.priceSet ?? null,
     stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,

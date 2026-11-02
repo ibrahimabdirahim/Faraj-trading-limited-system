@@ -5,7 +5,7 @@ import { defaultChargeCurrency, paymentCurrencies, type ChargeCurrency } from "@
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createBranchToBranchPayment, getBranchGoodsBalanceForForm } from "@/app/actions";
+import { createBranchToBranchPayment, updateBranchToBranchPayment, getBranchGoodsBalanceForForm } from "@/app/actions";
 import { fmt, todayInZone, fmtDate } from "@/lib/format";
 import { computeBranchToBranchEffect, convertOneWay } from "@/lib/currencySettlementMath";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -13,6 +13,11 @@ import DateFieldError from "@/components/shared/DateFieldError";
 import FormWorkspace from "@/components/shared/FormWorkspace";
 
 type Branch = { id: string; name: string };
+// A pending transfer being edited (2026-11-02) — the same shape the list row carries.
+export type EditableTransfer = {
+  id: string; version: number; fromBranchId: string; toBranchId: string; date: string; amountCdf: number; amountUsd: number; exchangeRate: number;
+  method: string; referenceNumber: string; notes: string; charges?: number; chargesCurrency?: string;
+};
 type Balance = { branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -43,22 +48,23 @@ function BalanceCard({ label, bal, tone, eq }: { label: string; bal: Balance | u
 // preview is computeBranchToBranchEffect — THE same function foldBranchGoodsBalance's transfer
 // terms and the server's before/after context use, so the preview can never disagree with what
 // approval will do. FROM: Current − Transfer = After. TO: Current + Transfer = After.
-export default function RecordBranchToBranchPaymentForm({ branches, tz }: { branches: Branch[]; tz: string }) {
+export default function RecordBranchToBranchPaymentForm({ branches, tz, transfer }: { branches: Branch[]; tz: string; transfer?: EditableTransfer }) {
   const router = useRouter();
+  const editing = !!transfer;
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fromId, setFromId] = useState(branches[0]?.id ?? "");
-  const [toId, setToId] = useState(branches[1]?.id ?? "");
-  const [date, setDate] = useState(todayInZone(tz));
-  const [amountCdf, setAmountCdf] = useState("");
-  const [amountUsd, setAmountUsd] = useState("");
-  const [exchangeRate, setExchangeRate] = useState("");
-  const [method, setMethod] = useState("Cash");
-  const [referenceNumber, setReferenceNumber] = useState("");
-  const [notes, setNotes] = useState("");
-  const [charges, setCharges] = useState("");
-  const [chargesCurrencyPick, setChargesCurrencyPick] = useState<ChargeCurrency>("CDF");
+  const [fromId, setFromId] = useState(transfer?.fromBranchId ?? branches[0]?.id ?? "");
+  const [toId, setToId] = useState(transfer?.toBranchId ?? branches[1]?.id ?? "");
+  const [date, setDate] = useState(transfer?.date ?? todayInZone(tz));
+  const [amountCdf, setAmountCdf] = useState(transfer && transfer.amountCdf ? String(transfer.amountCdf) : "");
+  const [amountUsd, setAmountUsd] = useState(transfer && transfer.amountUsd ? String(transfer.amountUsd) : "");
+  const [exchangeRate, setExchangeRate] = useState(transfer ? String(transfer.exchangeRate) : "");
+  const [method, setMethod] = useState(transfer?.method ?? "Cash");
+  const [referenceNumber, setReferenceNumber] = useState(transfer?.referenceNumber ?? "");
+  const [notes, setNotes] = useState(transfer?.notes ?? "");
+  const [charges, setCharges] = useState(transfer && transfer.charges ? String(transfer.charges) : "");
+  const [chargesCurrencyPick, setChargesCurrencyPick] = useState<ChargeCurrency>(transfer?.chargesCurrency === "USD" ? "USD" : "CDF");
   const [balances, setBalances] = useState<Record<string, Balance>>({});
 
   // One live balance per selected branch, from the canonical fold — refetched whenever a selector
@@ -107,10 +113,11 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
     if (rateVal <= 0) { setError("Enter the exchange rate."); return; }
     setSaving(true);
     try {
-      const res = await createBranchToBranchPayment({ fromBranchId: fromId, toBranchId: toId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes, charges: parseNum(charges), chargesCurrency });
+      const payload = { fromBranchId: fromId, toBranchId: toId, date, amountCdf: cdfVal, amountUsd: usdVal, exchangeRate: rateVal, method, referenceNumber, notes, charges: parseNum(charges), chargesCurrency };
+      const res = transfer ? await updateBranchToBranchPayment({ ...payload, id: transfer.id, version: transfer.version }) : await createBranchToBranchPayment(payload);
       if (res.ok) {
-        setOpen(false); reset();
-        toast("Branch to Branch Payment recorded", `${from?.name} → ${to?.name} · approve it to move both balances`);
+        setOpen(false); if (!editing) reset();
+        toast(editing ? "Branch to Branch Payment updated" : "Branch to Branch Payment recorded", `${from?.name} → ${to?.name} · approve it to move both balances`);
         router.refresh();
       } else setError(res.error ?? "Could not save the transfer.");
     } catch (err) {
@@ -124,11 +131,13 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz }: { bran
 
   return (
     <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Branch to Branch Payment</button>
+      {editing
+        ? <button className="icon-btn" title="Edit transfer" aria-label="Edit transfer" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+        : <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Branch to Branch Payment</button>}
       {open && (
         <FormWorkspace
           icon="transfer"
-          title="Branch to Branch Payment"
+          title={editing ? "Edit Branch to Branch Payment" : "Branch to Branch Payment"}
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"

@@ -18,6 +18,7 @@ export type BranchTransferRow = {
   fromBranchId: string; fromBranchName: string; toBranchId: string; toBranchName: string;
   date: string; amountCdf: number; amountUsd: number; exchangeRate: number;
   method: string; referenceNumber: string; notes: string;
+  charges: number; chargesCurrency: string; // optional bank / transaction charges (needed to re-open a pending transfer for editing)
   status: string; locked: boolean; createdByName: string; approvedByName: string | null;
   // The balance each branch is left with once THIS transfer is applied on top of everything else
   // approved on-or-before its date (this row's own effect excluded from the "before"), so a
@@ -39,7 +40,7 @@ function toRow(t: TransferWithRelations, ledgers: Snapshotter): BranchTransferRo
     id: t.id, version: t.version, seq: t.seq, number: branchToBranchNumber(t.seq),
     fromBranchId: t.fromBranchId, fromBranchName: t.fromBranch.name, toBranchId: t.toBranchId, toBranchName: t.toBranch.name,
     date: fmtDateInput(t.date), amountCdf: t.amountCdf, amountUsd: t.amountUsd, exchangeRate: t.exchangeRate,
-    method: t.method, referenceNumber: t.referenceNumber, notes: t.notes,
+    method: t.method, referenceNumber: t.referenceNumber, notes: t.notes, charges: t.charges, chargesCurrency: t.chargesCurrency,
     status: t.status, locked: t.locked, createdByName: t.createdBy?.name ?? "—", approvedByName: t.approvedBy?.name ?? null,
     fromBeforeCdf: fromBefore.balanceCdf, fromBeforeUsd: fromBefore.balanceUsd, fromAfterCdf: effect.fromAfterCdf, fromAfterUsd: effect.fromAfterUsd,
     toBeforeCdf: toBefore.balanceCdf, toBeforeUsd: toBefore.balanceUsd, toAfterCdf: effect.toAfterCdf, toAfterUsd: effect.toAfterUsd,

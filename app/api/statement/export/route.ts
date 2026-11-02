@@ -43,7 +43,8 @@ type Body = {
   view?: string;
 };
 
-const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
+const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Original Amount", "Rate", "Equivalent", "Balance"];
+const LEDGER_COLS = 11; // column count of LEDGER_HEAD — separator / closing rows span it
 
 // Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing/Qty
 // columns stay summable and pivot-table-friendly in the downloaded file. Line-item Debit/Credit
@@ -80,7 +81,7 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
     if (r.kind === "separator") {
       return [{
         content: `${entityLabel.toUpperCase()}: ${r.entityName.toUpperCase()}   ·   ${r.openingLabel}`,
-        colSpan: 10, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.bandFill, textColor: DOC_THEME.brandDark, halign: "left" as const },
+        colSpan: LEDGER_COLS, styles: { fontStyle: "bold" as const, fillColor: DOC_THEME.bandFill, textColor: DOC_THEME.brandDark, halign: "left" as const },
       }];
     }
     if (r.kind === "totals") {
@@ -96,6 +97,7 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
         { content: "", styles: { fillColor: DOC_THEME.bandFill } },
+        { content: "", styles: { fillColor: DOC_THEME.bandFill } },
       ];
     }
     if (r.kind === "closing") {
@@ -103,10 +105,10 @@ function ledgerBodyRows(rows: LedgerRow[], entityLabel: string): AutoTableCell[]
       // closing can't honestly be summarized as one color, so it stays the neutral brand color
       // (the per-currency sign is still visible in the text itself, e.g. "-$53,275.93").
       const allNegative = r.byCurrency.every((c) => c.closingNegative);
-      return [{ content: "CLOSING BALANCE", colSpan: 9, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
+      return [{ content: "CLOSING BALANCE", colSpan: LEDGER_COLS - 1, styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, halign: "left" } },
         { content: byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.closing)), styles: { fontStyle: "bold", fillColor: DOC_THEME.bandFill, textColor: allNegative ? docColor("var(--crit)") : DOC_THEME.brandDark } }];
     }
-    return [r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance];
+    return [r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.original, r.rate, r.equivalent, r.balance];
   });
 }
 
@@ -137,12 +139,12 @@ async function buildLedgerPdf(opts: {
       margin,
       styles: { fontSize: 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
       headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
-      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" } },
+      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" }, 10: { halign: "right" } },
       showHead: "everyPage",
       didDrawPage: () => drawHeaderOncePerPage(),
       didParseCell: (data) => {
         if (data.section !== "body") return;
-        if (data.column.index === 9 && looksNegative(String(data.cell.raw))) data.cell.styles.textColor = critColor;
+        if (data.column.index === LEDGER_COLS - 1 && looksNegative(String(data.cell.raw))) data.cell.styles.textColor = critColor;
       },
     });
   } else {
@@ -166,7 +168,7 @@ async function buildLedgerExcel(opts: {
   wb.created = new Date();
   const ws = wb.addWorksheet(safeSheetName(reportType), { views: [{ showGridLines: false }] });
 
-  const columns = ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Rate", "Equivalent", "Balance"];
+  const columns = LEDGER_HEAD();
   let r = 1;
   ws.getCell(r, 1).value = settings.companyName;
   ws.getCell(r, 1).font = { bold: true, size: 14, color: { argb: "FF131C1A" } };
@@ -205,7 +207,7 @@ async function buildLedgerExcel(opts: {
 
     for (const row of rows) {
       if (row.kind === "separator") {
-        ws.mergeCells(r, 1, r, 10);
+        ws.mergeCells(r, 1, r, LEDGER_COLS);
         const cell = ws.getCell(r, 1);
         cell.value = `${entityLabel.toUpperCase()}: ${row.entityName.toUpperCase()}   ·   ${row.openingLabel}`;
         cell.font = { bold: true, color: { argb: "FF0A5D50" } };
@@ -240,7 +242,7 @@ async function buildLedgerExcel(opts: {
         debitCell.font = { bold: true }; creditCell.font = { bold: true };
         debitCell.alignment = { ...debitCell.alignment, horizontal: "right" };
         creditCell.alignment = { ...creditCell.alignment, horizontal: "right" };
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
+        Array.from({ length: LEDGER_COLS }, (_, i) => i + 1).forEach((ci) => {
           const cell = ws.getCell(r, ci);
           cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F8F6" } };
           cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
@@ -249,10 +251,10 @@ async function buildLedgerExcel(opts: {
         continue;
       }
       if (row.kind === "closing") {
-        ws.mergeCells(r, 1, r, 9);
+        ws.mergeCells(r, 1, r, LEDGER_COLS - 1);
         const labelCell = ws.getCell(r, 1);
         labelCell.value = "CLOSING BALANCE"; labelCell.font = { bold: true, color: { argb: "FF0A5D50" } };
-        const valueCell = ws.getCell(r, 10);
+        const valueCell = ws.getCell(r, LEDGER_COLS);
         if (row.byCurrency.length === 1) {
           valueCell.value = row.byCurrency[0].closingValue;
           valueCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
@@ -265,7 +267,7 @@ async function buildLedgerExcel(opts: {
           ws.getRow(r).height = 14 * row.byCurrency.length;
         }
         valueCell.alignment = { ...valueCell.alignment, horizontal: "right" };
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach((ci) => {
+        Array.from({ length: LEDGER_COLS }, (_, i) => i + 1).forEach((ci) => {
           const cell = ws.getCell(r, ci);
           cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F8F6" } };
           cell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
@@ -277,7 +279,7 @@ async function buildLedgerExcel(opts: {
       // cross-currency reference row never had a real balance to report, real or fabricated).
       const values: (string | number)[] = [
         row.date, row.reference, row.description, row.qtyValue ?? 0, row.unitValueValue ?? 0, row.debitValue, row.creditValue,
-        row.rateValue ?? 0, row.equivalentValue ?? 0,
+        row.originalValue ?? 0, row.rateValue ?? 0, row.equivalentValue ?? 0,
       ];
       values.forEach((v, ci) => {
         const cell = ws.getCell(r, ci + 1);
@@ -290,11 +292,14 @@ async function buildLedgerExcel(opts: {
         // Unit Value/Debit/Credit — a row with no exchangeRate recorded shows "—", never a
         // misleading 0 — and stays currency-neutral here since its OWN string form (r.equivalent,
         // rendered on screen/PDF) already names the other currency explicitly.
-        if (ci === 4 || ci === 5 || ci === 6) cell.numFmt = xlCurrencyFmt(row.currency, true);
-        if (ci === 7 || ci === 8) cell.numFmt = XL_LINE_NUM_FMT;
+        // Unit Value of a cross-currency reference row is in the ORIGINAL currency, and Original Amount (ci 7) is always the transaction's own currency.
+        if (ci === 4) cell.numFmt = xlCurrencyFmt(row.unitValue.includes("$") ? "USD" : row.unitValue.includes("FC") ? "CDF" : row.currency, true);
+        if (ci === 5 || ci === 6) cell.numFmt = xlCurrencyFmt(row.currency, true);
+        if (ci === 7) cell.numFmt = xlCurrencyFmt(row.originalCurrency ?? row.currency, true);
+        if (ci === 8 || ci === 9) cell.numFmt = XL_LINE_NUM_FMT;
         if (ci >= 3) cell.alignment = { horizontal: "right" };
       });
-      const balanceCell = ws.getCell(r, 10);
+      const balanceCell = ws.getCell(r, LEDGER_COLS);
       balanceCell.border = { top: THIN_BORDER, left: THIN_BORDER, bottom: THIN_BORDER, right: THIN_BORDER };
       balanceCell.alignment = { horizontal: "right" };
       if (row.balanceValue === null) {
@@ -309,18 +314,18 @@ async function buildLedgerExcel(opts: {
   }
 
   // Column widths sized to content, capped.
-  const widths = [12, 12, 30, 10, 14, 14, 14, 12, 16, 16];
+  const widths = [12, 12, 30, 10, 14, 14, 14, 16, 12, 16, 16];
   widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
   if (headerRowIndex) {
     ws.views = [{ state: "frozen", ySplit: headerRowIndex, showGridLines: false }];
-    ws.autoFilter = { from: { row: headerRowIndex, column: 1 }, to: { row: headerRowIndex, column: 10 } };
+    ws.autoFilter = { from: { row: headerRowIndex, column: 1 }, to: { row: headerRowIndex, column: LEDGER_COLS } };
   }
 
   return wb.xlsx.writeBuffer() as Promise<ArrayBuffer>;
 }
 
-// Same 10 columns, same `rows` array the PDF/Excel builders above render from — a plain, importable
+// Same columns (LEDGER_HEAD), same `rows` array the PDF/Excel builders above render from — a plain, importable
 // text format, so a spreadsheet tool opening this CSV sees exactly the same figures as the PDF/
 // Excel/on-screen table, never a fourth calculation. Separator/totals/closing rows (which span
 // multiple columns in the PDF/Excel) collapse to one label column each — CSV has no cell-merging
@@ -337,14 +342,14 @@ function buildLedgerCsv(rows: LedgerRow[], entityLabel: string): string {
       continue;
     }
     if (r.kind === "totals") {
-      lines.push(["TOTAL", "", "", r.totalQty, "", byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalDebit)), byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalCredit)), "", "", ""].map(csvCell).join(","));
+      lines.push(["TOTAL", "", "", r.totalQty, "", byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalDebit)), byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.totalCredit)), "", "", "", ""].map(csvCell).join(","));
       continue;
     }
     if (r.kind === "closing") {
-      lines.push(["CLOSING BALANCE", "", "", "", "", "", "", "", "", byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.closing))].map(csvCell).join(","));
+      lines.push(["CLOSING BALANCE", "", "", "", "", "", "", "", "", "", byCurrencyLines(r.byCurrency, r.byCurrency.map((c) => c.closing))].map(csvCell).join(","));
       continue;
     }
-    lines.push([r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance].map(csvCell).join(","));
+    lines.push([r.date, r.reference, r.description, r.qty, r.unitValue, r.debit, r.credit, r.original, r.rate, r.equivalent, r.balance].map(csvCell).join(","));
   }
   return lines.join("\r\n");
 }

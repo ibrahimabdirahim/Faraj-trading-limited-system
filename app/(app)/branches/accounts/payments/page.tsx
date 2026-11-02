@@ -56,6 +56,7 @@ export default async function BranchPaymentsPage() {
     id: g.id, seq: g.seq, branchId: g.branchId, branchName: g.branch.name, date: fmtDateInput(g.date),
     amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
     method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
+    version: g.version, status: g.status, locked: g.locked, charges: g.charges, chargesCurrency: g.chargesCurrency,
   }));
 
   return (
@@ -80,14 +81,14 @@ export default async function BranchPaymentsPage() {
           {
             key: "give-cash", label: "Give Cash",
             action: canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} mode="give-cash" /> : null,
-            panel: <BranchCashGivenTable rows={cashGivenRows} branches={branches} canDelete={canDelete} canExport={canExport} />,
+            panel: <BranchCashGivenTable rows={cashGivenRows} branches={branches} tz={tz} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} />,
           },
           // Branch to Branch Payment (2026-09-23) — its own model (BranchToBranchPayment), its own
           // table, its own form; ONE transaction per transfer, both balance effects derived from it.
           {
             key: "branch-to-branch", label: "Branch to Branch Payment",
             action: canCreate ? <RecordBranchToBranchPaymentForm branches={branches} tz={tz} /> : null,
-            panel: <BranchToBranchPaymentsTable rows={transfers} branches={branches} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />,
+            panel: <BranchToBranchPaymentsTable rows={transfers} branches={branches} tz={tz} canApprove={canApprove} canEdit={canEdit} canDelete={canDelete} canExport={canExport} />,
           },
         ]}
       />

@@ -44,6 +44,7 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                 <div className="review-line"><span className="rl">Opening Stock</span><span className="rv num">{fmt(detail.openingQuantity)} {detail.unit}{detail.openingQuantity ? ` @ ${unitMoney(detail.openingUnitCost, cur(detail.openingCurrency))}` : ""}{detail.openingQuantity && detail.openingExchangeRate != null ? ` · rate ${fmt(detail.openingExchangeRate)} FC/$` : ""}</span></div>
                 <div className="review-line"><span className="rl">+ Purchases (this Declarer)</span><span className="rv num">{fmt(detail.purchasedQuantity)} {detail.unit}</span></div>
                 <div className="review-line"><span className="rl">− Approved Dispatches</span><span className="rv num">{fmt(detail.approvedDispatchedQuantity)} {detail.unit}</span></div>
+                {detail.adjustments.length > 0 && <div className="review-line"><span className="rl">± Stock Adjustments</span><span className="rv num">{detail.adjustedQuantity > 0 ? "+" : ""}{fmt(detail.adjustedQuantity)} {detail.unit}</span></div>}
                 <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
                   <span className="rl" style={{ fontWeight: 700 }}>= Current Stock</span>
                   <span className="rv num" style={{ fontWeight: 700, color: detail.quantity < 0 ? "var(--crit)" : undefined }}>{fmt(detail.quantity)} {detail.unit}</span>
@@ -80,6 +81,28 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                     </tbody>
                   </table>
                 </div>
+              )}
+
+              {detail.adjustments.length > 0 && (
+                <>
+                  <label className="field-label">Stock adjustment history</label>
+                  <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10, marginBottom: 12 }}>
+                    <table>
+                      <thead><tr><th>Date</th><th>Reason</th><th className="num">Change</th><th className="num">Before → After</th><th>Notes</th></tr></thead>
+                      <tbody>
+                        {detail.adjustments.map((a) => (
+                          <tr key={a.id}>
+                            <td className="t-sub">{fmtDate(a.date)}</td>
+                            <td className="dot-unit">{a.reason}</td>
+                            <td className="num" style={{ color: a.quantity < 0 ? "var(--crit)" : "var(--good)", fontWeight: 600 }}>{a.quantity > 0 ? "+" : ""}{fmt(a.quantity)}</td>
+                            <td className="num">{fmt(a.quantityBefore)} → {fmt(a.quantityAfter)}</td>
+                            <td className="t-sub" style={{ whiteSpace: "pre-wrap" }}>{a.notes || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
 
               <label className="field-label">Dispatch history — from {detail.declarerName} only</label>

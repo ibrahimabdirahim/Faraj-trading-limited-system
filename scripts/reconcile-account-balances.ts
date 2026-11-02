@@ -118,7 +118,7 @@ function reportPair(table: { columns: string[]; rows: (string | number)[][] }, r
 
 export async function reconcileBranches(): Promise<AccountCheck[]> {
   const [branches, list, report] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: true, companyExpenses: { where: { status: "approved", affectsBranchBalance: true } } } }),
+    prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: { where: { status: "approved" } }, companyExpenses: { where: { status: "approved", affectsBranchBalance: true } } } }),
     getBranchesWithGoodsBalances(undefined, undefined, true), branchSettlementTable({ includeInactive: true }),
   ]);
   const out: AccountCheck[] = [];

@@ -95,6 +95,7 @@ model User {
   declarerOpeningStockCreated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockCreatedBy")
   declarerOpeningStockUpdated       DeclarerOpeningStock[]      @relation("DeclarerOpeningStockUpdatedBy")
   stockPriceChangesCreated          StockPriceChange[]          @relation("StockPriceChangeCreatedBy")
+  declarerStockAdjustmentsCreated   DeclarerStockAdjustment[]    @relation("DeclarerStockAdjustmentCreatedBy")
   customerSalesCreated              CustomerSale[]              @relation("CustomerSaleCreatedBy")
   customerSalesVoided               CustomerSale[]              @relation("CustomerSaleVoidedBy")
   customerPaymentsCreated           CustomerPayment[]
@@ -345,6 +346,7 @@ model Product {
   declarerDispatchLines   DeclarerDispatchLine[]
   customerSaleLines       CustomerSaleLine[]
   declarerOpeningStock    DeclarerOpeningStock[]
+  declarerStockAdjustments DeclarerStockAdjustment[]
   priceChanges            StockPriceChange[]
 }
 
@@ -1640,12 +1642,22 @@ model BranchCashGiven {
   method          String   @default("Cash")
   referenceNumber String   @default("")
   notes           String   @default("")
+  // APPROVAL LIFECYCLE (2026-11-02): a Give Cash record is saved PENDING (no branch-balance, Available Cash or Cash Flow effect; editable, deletable) and
+  // counts only once APPROVED + locked — the same lifecycle as a Branch Payment. The column DEFAULTS are the historical state on purpose: every row that
+  // existed before this lifecycle was already immediately effective, so the migration leaves them approved + locked (balances and cash unchanged); new
+  // records are always created "pending" explicitly by createBranchCashGiven. Its charges expense is booked at approval, not at save.
+  version         Int      @default(1)
+  status          String   @default("approved") // pending | approved
+  locked          Boolean  @default(true)
+  approvedById    String?
+  approvedAt      DateTime?
   createdById     String?
   createdBy       User?    @relation("BranchCashGivenCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime @default(now())
 
   @@index([branchId])
   @@index([date])
+  @@index([status])
 }
 
 // The financial/invoice side of buying from a supplier — increases outstanding balance.
@@ -1905,6 +1917,7 @@ model Declarer {
   goodsReceipts  GoodsReceipt[]
   openingBalance DeclarerOpeningBalance?
   openingStock   DeclarerOpeningStock[]
+  stockAdjustments DeclarerStockAdjustment[]
   priceChanges   StockPriceChange[]
 }
 
@@ -3092,4 +3105,33 @@ model GoalActivityLog {
 
   @@index([goalId])
   @@index([createdAt])
+}
+
+// A manual correction of ONE declarer's stock of ONE product (2026-11-02 "Declarer Stock Adjustment") — the Declarer Stock counterpart of a Central Stock
+// Adjustment (StockMovement type "adjustment"), kept in its own table because Declarer Stock is a separate pool (never a Central Stock / branch movement).
+// Declarer Stock Quantity = Opening Goods + Purchases + SUM(adjustment.quantity) − approved Dispatches (getDeclarerStockMap). `quantity` is SIGNED and never 0:
+// positive adds stock, negative removes it. QUANTITY ONLY: an adjustment never touches a unit cost, purchase, payment, expense, cash figure or Central Stock —
+// the stock's value simply follows its quantity at the unchanged Declarer Unit Cost. Written once under the declarer's stock lock and IMMUTABLE afterwards
+// (no edit, no delete: a mistake is corrected by a new opposite adjustment, so the history is never rewritten). `quantityBefore` / `quantityAfter` snapshot the
+// declarer's on-hand figure at that moment for the audit trail. A decrease larger than the quantity on hand is refused (no negative Declarer Stock).
+// Restrict on declarer / product: a declarer or product with adjustment history cannot be hard-deleted (mark it Inactive instead).
+model DeclarerStockAdjustment {
+  id             String   @id @default(cuid())
+  seq            Int      @default(autoincrement())
+  declarerId     String
+  declarer       Declarer @relation(fields: [declarerId], references: [id], onDelete: Restrict)
+  productId      String
+  product        Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity       Float
+  quantityBefore Float
+  quantityAfter  Float
+  reason         String
+  notes          String   @default("")
+  date           DateTime
+  createdById    String?
+  createdBy      User?    @relation("DeclarerStockAdjustmentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime @default(now())
+
+  @@index([declarerId, productId])
+  @@index([date])
 }

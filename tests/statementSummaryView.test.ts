@@ -239,9 +239,9 @@ describe("C/D. Summary statement — Supplier and Customer", () => {
         assert.equal(summary.rows.filter((r) => r.kind === "payment").length, cur === "CDF" ? 1 : 0, "a plain CDF payment is one row in CDF only");
         const row = summary.rows.find((r) => r.txn === `purchase:${p1.id}`)!;
         assert.ok(near(row.debit, cur === "CDF" ? 8_500 : 8_500 / 2_800, 1e-9));
-        // The USD side of a purchase stays its existing single equivalent row (no per-product detail
-        // there — purchases are outside the dispatch ticket), so quantity exists on the CDF side only.
-        assert.equal(row.quantity, cur === "CDF" ? 6 : undefined);
+        // 2026-11-02: the cross-currency equivalent of a purchase now carries the same per-product rows as the native side
+        // (product, quantity, converted unit value), so the quantity exists on BOTH currencies' rows — the transaction total is unchanged.
+        assert.equal(row.quantity, 6);
       }
       assert.ok(pick((await getSupplierStatement({ supplierId: supplier.id, from: FROM, to: TO }))!.statements, "CDF").rows.length >= 4, "detailed view keeps every product line");
     } finally {

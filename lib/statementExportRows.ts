@@ -42,6 +42,10 @@ export type LedgerRow =
       // when none was recorded. Never included in debit/credit/balance above.
       rate: string; rateValue: number | null;
       equivalent: string; equivalentValue: number | null;
+      // ORIGINAL TRANSACTION CURRENCY + AMOUNT (2026-11-02): the transaction exactly as it was recorded — a USD purchase read in the CDF statement still says
+      // "$500", never only its converted 1,400,000 FC. null amount (rendered "—") only for the Opening Balance row. Debit/Credit stay the statement
+      // currency's own figure (what the running balance uses).
+      originalCurrency: "CDF" | "USD" | null; original: string; originalValue: number | null;
     }
   | {
       kind: "totals"; entityName: string;
@@ -99,8 +103,16 @@ function buildDataRow(entityName: string, statement: CurrencyStatement, r: State
   // resulting string always names the OTHER currency explicitly ("CDF 55,100,000,000"), never
   // a bare number, so it can never be mistaken for a same-currency figure.
   const originalAmount = r.debit || r.credit;
-  const equivalentValue = r.exchangeRate ? convertOneWay(originalAmount, statement.currency, r.exchangeRate) : null;
   const otherCurrency = statement.currency === "USD" ? "CDF" : "USD";
+  // An EQUIVALENT row ("… (CDF equivalent)", "Sale (equivalent)") is the cross-converted half of a transaction that was recorded in the OTHER currency: its
+  // original is that other-currency amount, recovered with the row's own stored rate (the exact inverse of the conversion that built it — never today's rate).
+  const isEquivalent = isEquivalentRow(r.description);
+  const originalCurrency: "CDF" | "USD" = isEquivalent ? otherCurrency : statement.currency;
+  const originalValue = isEquivalent ? (r.exchangeRate ? convertOneWay(originalAmount, statement.currency, r.exchangeRate) : null) : originalAmount;
+  // Equivalent = this transaction expressed in the currency it was NOT recorded in, at its own rate: for a native row that is the other currency; for an
+  // equivalent row it is the statement-currency figure itself (what Debit/Credit show).
+  const equivalentValue = r.exchangeRate ? (isEquivalent ? originalAmount : convertOneWay(originalAmount, statement.currency, r.exchangeRate)) : null;
+  const equivalentCurrency = isEquivalent ? statement.currency : otherCurrency;
   return {
     kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: r.description,
     currency: statement.currency,
@@ -112,33 +124,40 @@ function buildDataRow(entityName: string, statement: CurrencyStatement, r: State
     credit: r.credit ? money(r.credit, statement.currency) : "—", creditValue: r.credit,
     balance: money(r.balance, statement.currency), balanceValue: r.balance, balanceNegative: r.balance < 0,
     rate: r.exchangeRate ? fmt(r.exchangeRate) : "—", rateValue: r.exchangeRate ?? null,
-    equivalent: equivalentValue !== null ? `${otherCurrency} ${fmt(equivalentValue)}` : "—", equivalentValue,
+    equivalent: equivalentValue !== null ? `${equivalentCurrency} ${fmt(equivalentValue)}` : "—", equivalentValue,
+    originalCurrency, original: originalValue != null && (r.debit || r.credit) ? money(originalValue, originalCurrency) : "—", originalValue: originalValue != null && (r.debit || r.credit) ? originalValue : null,
   };
 }
 
-// One CROSS-CURRENCY reference row — an otherStatement transaction (e.g. a USD purchase) shown
-// inside the PRIMARY currency's statement (e.g. CDF), converted via its own stored exchange rate.
-// Debit/Credit show the converted amount in the primary currency (never the original — the
-// original stays exactly as recorded, this is purely a presentation-layer view of it). Balance
-// is always "—": this row never participated in, and never changes, the primary statement's own
-// running total (that stays exactly foldOpeningBalance's/foldBranchGoodsBalance's untouched
-// native-currency fold) — see this file's own header comment for why. Equivalent shows the
-// ORIGINAL native amount instead of a second conversion, so the row is fully traceable back to
-// the real transaction it represents. Never called for a row with no stored exchangeRate — there
-// is nothing valid to convert, and this file never fabricates one from today's rate.
+// True for the cross-converted half of a two-currency transaction (the builders word it "… (CDF equivalent)", "… (USD equivalent)" or "Sale (equivalent)").
+function isEquivalentRow(description: string): boolean {
+  return /equivalent\)/i.test(description);
+}
+
+// One CROSS-CURRENCY reference row — an otherStatement transaction (e.g. a USD purchase) shown inside the PRIMARY currency's statement (e.g. CDF).
+// 2026-11-02: the row now carries the transaction EXACTLY AS RECORDED — its original currency and amount (Original Amount), its product, quantity and unit
+// value in that original currency — and, only where the transaction stored its own historical rate, the converted figure in Debit/Credit with that rate
+// shown. A transaction that stored NO rate is still listed (it used to vanish from the other currency's statement altogether): Debit/Credit read "—"
+// and the description says "no recorded rate" — a rate is never invented or taken from today. Balance is always "—": this row never participated in,
+// and never changes, the primary statement's own running total (that stays exactly foldOpeningBalance's/foldBranchGoodsBalance's untouched
+// native-currency fold) — see this file's own header comment for why.
 function buildReferenceRow(entityName: string, primaryCurrency: "CDF" | "USD", otherStatement: CurrencyStatement, r: StatementRow): LedgerRow {
   const originalAmount = r.debit || r.credit;
-  const convertedAmount = convertOneWay(originalAmount, otherStatement.currency, r.exchangeRate as number)!;
+  const convertedAmount = r.exchangeRate ? convertOneWay(originalAmount, otherStatement.currency, r.exchangeRate) : null;
   return {
-    kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: `${r.description} (converted)`,
+    kind: "data", entityName, date: fmtDate(r.date), reference: r.reference,
+    description: convertedAmount !== null ? `${r.description} (converted)` : `${r.description} (${otherStatement.currency} — no recorded rate)`,
     currency: primaryCurrency,
     qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
-    unitValue: "—", unitValueValue: null,
-    debit: r.debit ? money(convertedAmount, primaryCurrency) : "—", debitValue: r.debit ? convertedAmount : 0,
-    credit: r.credit ? money(convertedAmount, primaryCurrency) : "—", creditValue: r.credit ? convertedAmount : 0,
+    // The unit value stays in the transaction's OWN currency (money() names it) — never converted, never blanked.
+    unitValue: r.unitValue != null ? money(r.unitValue, otherStatement.currency) : "—", unitValueValue: r.unitValue ?? null,
+    debit: r.debit && convertedAmount !== null ? money(convertedAmount, primaryCurrency) : "—", debitValue: r.debit && convertedAmount !== null ? convertedAmount : 0,
+    credit: r.credit && convertedAmount !== null ? money(convertedAmount, primaryCurrency) : "—", creditValue: r.credit && convertedAmount !== null ? convertedAmount : 0,
     balance: "—", balanceValue: null, balanceNegative: false,
-    rate: fmt(r.exchangeRate as number), rateValue: r.exchangeRate ?? null,
-    equivalent: `${otherStatement.currency} ${fmt(originalAmount)}`, equivalentValue: originalAmount,
+    rate: r.exchangeRate ? fmt(r.exchangeRate) : "—", rateValue: r.exchangeRate ?? null,
+    // Equivalent = the amount in the currency it was NOT recorded in (here the statement currency) at its own rate.
+    equivalent: convertedAmount !== null ? `${primaryCurrency} ${fmt(convertedAmount)}` : "—", equivalentValue: convertedAmount,
+    originalCurrency: otherStatement.currency, original: originalAmount ? money(originalAmount, otherStatement.currency) : "—", originalValue: originalAmount || null,
   };
 }
 
@@ -163,6 +182,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
     credit: "—", creditValue: 0,
     balance: summary.opening, balanceValue: statement.openingBalance, balanceNegative: summary.openingNegative,
     rate: "—", rateValue: null, equivalent: "—", equivalentValue: null,
+    originalCurrency: null, original: "—", originalValue: null,
   });
   for (const r of statement.rows) rows.push(buildDataRow(entityName, statement, r));
   rows.push({
@@ -181,7 +201,7 @@ export function buildEntityLedgerRows(entityName: string, statement: CurrencySta
 // shown as extra, chronologically-interleaved reference rows (see buildReferenceRow). Opening,
 // every native row's running balance, totals, and closing are exactly buildEntityLedgerRows'
 // own untouched output for the primary currency — nothing here recalculates them. A transaction
-// with no stored exchange rate is simply omitted from the reference view (never fabricated).
+// with no stored exchange rate is still listed (original currency and amount, converted figure "—"); a rate is never fabricated.
 export function buildCrossCurrencyEntityLedgerRows(entityName: string, statements: CurrencyStatement[], primaryCurrency: "CDF" | "USD"): LedgerRow[] {
   const primary = statements.find((s) => s.currency === primaryCurrency)
     ?? { currency: primaryCurrency, openingBalance: 0, rows: [], totalGoods: 0, totalPayments: 0, totalSettlements: 0, totalCashReceived: 0, totalGoodsQuantity: 0, closingBalance: 0 };
@@ -199,6 +219,7 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
     credit: "—", creditValue: 0,
     balance: summary.opening, balanceValue: primary.openingBalance, balanceNegative: summary.openingNegative,
     rate: "—", rateValue: null, equivalent: "—", equivalentValue: null,
+    originalCurrency: null, original: "—", originalValue: null,
   });
 
   // A "both"-direction payment (2026-09-06 — see applyCurrencySettlementDirection's own "both"
@@ -232,7 +253,6 @@ export function buildCrossCurrencyEntityLedgerRows(entityName: string, statement
   const merged: Merged[] = [
     ...primary.rows.map((r): Merged => ({ date: r.date, row: buildDataRow(entityName, primary, r) })),
     ...other.rows
-      .filter((r) => r.exchangeRate != null)
       .filter((r) => !(r.kind === "payment" && primaryPaymentRefs.has(r.reference)))
       .filter((r) => !(r.dualCurrency && primaryDualCurrencyRefs.has(r.reference)))
       .map((r): Merged => ({ date: r.date, row: buildReferenceRow(entityName, primaryCurrency, other, r) })),

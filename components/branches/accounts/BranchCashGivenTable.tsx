@@ -12,7 +12,10 @@ import Pagination from "@/components/shared/Pagination";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useLoadMore } from "@/lib/useLoadMore";
-import { deleteBranchCashGiven, getBranchCashGivenPage, getBranchCashGivenExportData } from "@/app/actions";
+import { deleteBranchCashGiven, approveBranchCashGiven, unapproveBranchCashGiven, getBranchCashGivenPage, getBranchCashGivenExportData } from "@/app/actions";
+import StatusBadge from "@/components/shared/StatusBadge";
+import RecordBranchPaymentForm from "./RecordBranchPaymentForm";
+import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, branchCashGivenNumber } from "@/lib/format";
 
@@ -25,12 +28,14 @@ export type BranchCashGivenRow = {
   id: string; seq: number; branchId: string; branchName: string; date: string;
   amountCdf: number; amountUsd: number; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string;
+  // Approval lifecycle (2026-11-02) — pending until approved; only an approved record has moved the branch balance / Available Cash.
+  version: number; status: string; locked: boolean; charges: number; chargesCurrency: string;
 };
 
 const SORTERS = {
   seq: (r: BranchCashGivenRow) => r.seq, date: (r: BranchCashGivenRow) => r.date, branch: (r: BranchCashGivenRow) => r.branchName,
   cdf: (r: BranchCashGivenRow) => r.amountCdf, usd: (r: BranchCashGivenRow) => r.amountUsd, rate: (r: BranchCashGivenRow) => r.exchangeRate,
-  method: (r: BranchCashGivenRow) => r.method, reference: (r: BranchCashGivenRow) => r.referenceNumber, user: (r: BranchCashGivenRow) => r.createdByName,
+  status: (r: BranchCashGivenRow) => r.status, method: (r: BranchCashGivenRow) => r.method, reference: (r: BranchCashGivenRow) => r.referenceNumber, user: (r: BranchCashGivenRow) => r.createdByName,
 };
 
 // getBranchCashGivenPage's items are structurally identical to BranchCashGivenRow (same mapping
@@ -51,9 +56,22 @@ async function fetchBranchCashGivenPage(offset: number, filters?: Parameters<typ
 // same standard as every other list in the app (Search/date/branch filters querying the server via
 // the canonical branchCashGivenWhere, "Load more" past the initial capped 300, a server-verified
 // total, and CSV/Excel/PDF/Print export) — this table previously had none of that at all.
-export default function BranchCashGivenTable({ rows: initialRows, branches, canDelete, canExport }: { rows: BranchCashGivenRow[]; branches: Branch[]; canDelete: boolean; canExport?: boolean }) {
+export default function BranchCashGivenTable({ rows: initialRows, branches, tz, canEdit, canApprove, canDelete, canExport }: { rows: BranchCashGivenRow[]; branches: Branch[]; tz: string; canEdit: boolean; canApprove: boolean; canDelete: boolean; canExport?: boolean }) {
   const router = useRouter();
   const [deleting, setDeleting] = useState<BranchCashGivenRow | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  async function run(row: BranchCashGivenRow, fn: () => Promise<{ ok: boolean; error?: string }>, okTitle: string) {
+    setBusyId(row.id);
+    try {
+      const res = await fn();
+      if (!res.ok) { toast("Could not update", res.error ?? "Please try again.", "err"); return; }
+      toast(okTitle, row.branchName); router.refresh();
+    } catch (err) {
+      if (isNextRedirectError(err)) throw err;
+      if (isStaleActionError(err)) return reloadForStaleAction();
+      toast("Could not update", "Something went wrong. Please try again.", "err");
+    } finally { setBusyId(null); }
+  }
   const [{ q, from, to, branchId }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const { items: rows, hasMore, loading, loadMore } = useLoadMore<BranchCashGivenRow>({
     initialItems: initialRows, pageSize: PAGE_SIZE, fetchPage: fetchBranchCashGivenPage,
@@ -76,8 +94,8 @@ export default function BranchCashGivenTable({ rows: initialRows, branches, canD
   // Totals over the currently visible (filtered/sorted) rows — an instant fallback while the
   // accurate server-verified total (below) is in flight, same convention as every other
   // "Load more" table's own totals row.
-  const clientTotalCdf = useMemo(() => sorted.reduce((a, r) => a + r.amountCdf, 0), [sorted]);
-  const clientTotalUsd = useMemo(() => sorted.reduce((a, r) => a + r.amountUsd, 0), [sorted]);
+  const clientTotalCdf = useMemo(() => sorted.filter((r) => r.status === "approved").reduce((a, r) => a + r.amountCdf, 0), [sorted]);
+  const clientTotalUsd = useMemo(() => sorted.filter((r) => r.status === "approved").reduce((a, r) => a + r.amountUsd, 0), [sorted]);
 
   const [serverTotals, setServerTotals] = useState<{ totalCdf: number; totalUsd: number } | null>(null);
   useEffect(() => {
@@ -91,23 +109,23 @@ export default function BranchCashGivenTable({ rows: initialRows, branches, canD
   const totalCdf = serverTotals?.totalCdf ?? clientTotalCdf;
   const totalUsd = serverTotals?.totalUsd ?? clientTotalUsd;
 
-  const exportColumns = ["Give Cash #", "Date", "Branch", "CDF Given", "USD Given", "Rate", "Method", "Reference", "User"];
-  const exportRows = sorted.map((r) => [branchCashGivenNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", r.method, r.referenceNumber || "—", r.createdByName]);
+  const exportColumns = ["Give Cash #", "Date", "Branch", "CDF Given", "USD Given", "Rate", "Method", "Reference", "User", "Status"];
+  const exportRows = sorted.map((r) => [branchCashGivenNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", r.method, r.referenceNumber || "—", r.createdByName, r.status === "approved" ? "Approved" : "Pending"]);
   // Never exports just the currently-loaded page(s) — re-queries the complete filtered dataset
   // fresh on every export click, matching every other table's own established pattern.
   const fetchAllExportRows = () => getBranchCashGivenExportData({ q: q || undefined, from: from || undefined, to: to || undefined, branchId: branchId !== "all" ? branchId : undefined }).then((data) =>
-    data.rows.map((r) => [branchCashGivenNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", r.method, r.referenceNumber || "—", r.createdByName])
+    data.rows.map((r) => [branchCashGivenNumber(r.seq), fmtDate(r.date), r.branchName, r.amountCdf, r.amountUsd, r.exchangeRate ?? "—", r.method, r.referenceNumber || "—", r.createdByName, r.status === "approved" ? "Approved" : "Pending"])
   );
 
   // Its own tab now (2026-09-22) — an empty tab must say so, never render nothing.
   if (rows.length === 0) {
-    return <EmptyState icon="upload" title="No cash given yet" description="Record cash handed to a branch to increase its outstanding balance and reduce Available Cash." />;
+    return <EmptyState icon="upload" title="No cash given yet" description="Record cash handed to a branch; once approved it increases the branch's outstanding balance and reduces Available Cash." />;
   }
   const active = !!(q || from || to || branchId !== "all");
 
   return (
     <div className="card">
-      <div className="card-head"><div><h3>Cash Given to Branches</h3><div className="sub">Cash Faraj handed to a branch — increases that branch&apos;s outstanding balance and reduces Available Cash. Not a payment.</div></div></div>
+      <div className="card-head"><div><h3>Cash Given to Branches</h3><div className="sub">Cash Faraj handed to a branch — once approved it increases that branch&apos;s outstanding balance and reduces Available Cash. Not a payment.</div></div></div>
       <div style={{ padding: "0 16px 16px" }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
           <div className="fg" style={{ minWidth: 220 }}>
@@ -137,7 +155,7 @@ export default function BranchCashGivenTable({ rows: initialRows, branches, canD
         <table>
           <thead><tr>
             {h("Give Cash #", "seq")}{h("Date", "date")}{h("Branch", "branch")}{h("CDF Given", "cdf", "num")}{h("USD Given", "usd", "num")}{h("Rate", "rate", "num")}
-            {h("Method", "method")}{h("Reference", "reference")}{h("User", "user")}<th></th>
+            {h("Method", "method")}{h("Reference", "reference")}{h("User", "user")}{h("Status", "status")}<th></th>
           </tr></thead>
           <tbody>
             {sorted.map((r) => (
@@ -151,15 +169,27 @@ export default function BranchCashGivenTable({ rows: initialRows, branches, canD
                 <td className="t-sub">{r.method}</td>
                 <td className="t-sub">{r.referenceNumber || "—"}</td>
                 <td className="t-sub">{r.createdByName}</td>
-                <td>{canDelete && <button className="icon-btn" title="Delete" aria-label="Delete Give Cash" onClick={() => setDeleting(r)}><Icon name="trash" size={15} /></button>}</td>
+                <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
+                <td>
+                  <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
+                    {/* Editable until approved (2026-11-02): pending + unlocked, branches:edit. The server re-checks permission, branch access, status and version. */}
+                    {r.status === "pending" && !r.locked && canEdit && (
+                      <RecordBranchPaymentForm mode="give-cash" branches={branches} tz={tz} payment={{ id: r.id, version: r.version, branchId: r.branchId, date: r.date, amountCdf: r.amountCdf, amountUsd: r.amountUsd, exchangeRate: r.exchangeRate, method: r.method, referenceNumber: r.referenceNumber, notes: r.notes, charges: r.charges, chargesCurrency: r.chargesCurrency }} />
+                    )}
+                    {r.status === "pending" && canApprove && <button className="icon-btn" title="Approve — increases the branch's balance and reduces Available Cash" aria-label="Approve Give Cash" disabled={busyId === r.id} onClick={() => run(r, () => approveBranchCashGiven(r.id), "Give Cash approved")}><Icon name="check" size={15} /></button>}
+                    {r.locked
+                      ? (canEdit && <button className="icon-btn" title="Unapprove" aria-label="Unapprove Give Cash" disabled={busyId === r.id} onClick={() => run(r, () => unapproveBranchCashGiven(r.id), "Give Cash unapproved")}><Icon name="unlock" size={15} /></button>)
+                      : (canDelete && <button className="icon-btn" title="Delete" aria-label="Delete Give Cash" onClick={() => setDeleting(r)}><Icon name="trash" size={15} /></button>)}
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
           <tfoot><tr className="report-totals-row">
-            <td colSpan={3}>TOTAL GIVEN</td>
+            <td colSpan={3}>TOTAL GIVEN (approved)</td>
             <td className="num">{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : "—"}</td>
             <td className="num">{totalUsd > 0 ? `$${fmt(totalUsd, 2)}` : "—"}</td>
-            <td colSpan={5}></td>
+            <td colSpan={6}></td>
           </tr></tfoot>
         </table>
       </div>
@@ -168,7 +198,7 @@ export default function BranchCashGivenTable({ rows: initialRows, branches, canD
       {deleting && (
         <ConfirmDeleteModal
           title="Delete this Give Cash record?"
-          description={`This reverses it: ${deleting.branchName}'s outstanding balance goes back down by this amount and Available Cash goes back up. This can't be undone.`}
+          description={`${deleting.branchName}'s Give Cash record is still pending, so no balance or cash has moved. This can't be undone.`}
           onClose={() => setDeleting(null)}
           onConfirm={(password) => deleteBranchCashGiven(deleting.id, password)}
           onSuccess={() => { const name = deleting.branchName; setDeleting(null); toast("Give Cash deleted", name); router.refresh(); }}

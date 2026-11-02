@@ -33,7 +33,7 @@ export async function loadAllCashRows(): Promise<CashRow[]> {
     prisma.customerPayment.findMany({ where: { status: "approved" }, include: { customer: { select: { name: true } } } }),
     prisma.transportPayment.findMany({ where: { status: "approved" }, include: { transport: { select: { transporterName: true } } } }),
     prisma.driverPayment.findMany({ where: { status: "approved" }, include: { driver: { select: { name: true } } } }),
-    prisma.branchCashGiven.findMany({ include: { branch: { select: { name: true } } } }),
+    prisma.branchCashGiven.findMany({ where: { status: "approved" }, include: { branch: { select: { name: true } } } }),
   ]);
   const rows: CashRow[] = [];
   for (const r of reports) {

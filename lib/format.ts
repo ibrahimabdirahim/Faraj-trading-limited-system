@@ -211,6 +211,11 @@ export function branchCashGivenNumber(seq: number): string {
   return `GC-${1000 + seq}`;
 }
 
+// Declarer Stock Adjustment (2026-11-02) — its own series.
+export function declarerStockAdjustmentNumber(seq: number): string {
+  return `DSA-${1000 + seq}`;
+}
+
 // Branch-to-Branch Payment reference ("B2B-0001") — ONE transaction seen from both branches.
 export function branchToBranchNumber(seq: number): string {
   return `B2B-${String(seq).padStart(4, "0")}`;

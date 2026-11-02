@@ -175,6 +175,7 @@ export default async function InventoryPage() {
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
           tz={tz}
           defaultCurrency={settings.primaryCurrency}
+          adjustment={canAdjustStock ? { declarers: activeDeclarers.map((d) => ({ id: d.id, name: d.name })), products: allProducts } : undefined}
         />
       </div>
       <div style={{ marginTop: 16 }}>

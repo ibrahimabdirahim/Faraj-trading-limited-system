@@ -1750,7 +1750,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
       goodsDispatches: { where: { status: "approved" }, select: BRANCH_GOODS_DISPATCH_FOLD_SELECT },
       payments: { where: { status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT },
       branchGoodsSettlements: { where: { status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT },
-      cashGiven: { select: BRANCH_CASH_GIVEN_FOLD_SELECT },
+      cashGiven: { where: { status: "approved" }, select: BRANCH_CASH_GIVEN_FOLD_SELECT },
       ...BRANCH_TRANSFER_FOLD_INCLUDE,
       ...BRANCH_EXPENSE_FOLD_INCLUDE,
       goodsOpeningBalance: true,
@@ -1825,7 +1825,7 @@ export async function getBranchBalanceSnapshotter(branchIds: string[]): Promise<
     prisma.branchGoodsDispatch.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_DISPATCH_FOLD_SELECT } }),
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_PAYMENT_FOLD_SELECT } }),
     prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_SETTLEMENT_FOLD_SELECT } }),
-    prisma.branchCashGiven.findMany({ where: { branchId: { in: ids } }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
+    prisma.branchCashGiven.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
     prisma.branchToBranchPayment.findMany({ where: { status: "approved", OR: [{ fromBranchId: { in: ids } }, { toBranchId: { in: ids } }] }, select: { id: true, fromBranchId: true, toBranchId: true, ...BRANCH_TRANSFER_FOLD_SELECT } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
     prisma.companyExpense.findMany({ where: { branchId: { in: ids }, ...BRANCH_EXPENSE_FOLD_WHERE }, select: { branchId: true, ...BRANCH_EXPENSE_FOLD_SELECT } }),
@@ -1857,7 +1857,7 @@ export async function getBranchGoodsBalanceOnly(branchId: string, client: Prisma
     client.branchPayment.findMany({ where: { branchId, status: "approved" }, select: BRANCH_PAYMENT_FOLD_SELECT }),
     client.branchGoodsOpeningBalance.findUnique({ where: { branchId } }),
     client.branchGoodsSettlement.findMany({ where: { branchId, status: "approved" }, select: BRANCH_GOODS_SETTLEMENT_FOLD_SELECT }),
-    client.branchCashGiven.findMany({ where: { branchId }, select: BRANCH_CASH_GIVEN_FOLD_SELECT }),
+    client.branchCashGiven.findMany({ where: { branchId, status: "approved" }, select: BRANCH_CASH_GIVEN_FOLD_SELECT }),
     client.branchToBranchPayment.findMany({ where: { fromBranchId: branchId, status: "approved" }, select: BRANCH_TRANSFER_FOLD_SELECT }),
     client.branchToBranchPayment.findMany({ where: { toBranchId: branchId, status: "approved" }, select: BRANCH_TRANSFER_FOLD_SELECT }),
     client.companyExpense.findMany({ where: { branchId, ...BRANCH_EXPENSE_FOLD_WHERE }, select: BRANCH_EXPENSE_FOLD_SELECT }),
@@ -1903,7 +1903,7 @@ export type BranchGoodsDetail = {
   // "Give Cash" records — cash Faraj handed to this branch (increases what it owes).
   cashGiven: {
     id: string; seq: number; date: string; amountCdf: number; amountUsd: number; exchangeRate: number | null;
-    method: string; referenceNumber: string; notes: string; createdByName: string;
+    method: string; referenceNumber: string; notes: string; createdByName: string; status: string;
   }[];
   // Expenses Faraj paid on this branch's behalf (2026-09-27) — only rows saved under the
   // branch-balance rule (affectsBranchBalance), every status, so the pop-up's history can show a
@@ -1930,7 +1930,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
   if (!b) return null;
   const { balanceCdf, balanceUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(
     b.goodsDispatches.filter((d) => d.status === "approved"), b.payments.filter((p) => p.status === "approved"), openingAmountsAsOf(b.goodsOpeningBalance, await businessDayEndNow()),
-    b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven, b.transfersOut, b.transfersIn,
+    b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven.filter((g) => g.status === "approved"), b.transfersOut, b.transfersIn,
     b.companyExpenses.filter((e) => e.status === "approved"),
   );
   return {
@@ -1957,7 +1957,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     })),
     cashGiven: b.cashGiven.map((g) => ({
       id: g.id, seq: g.seq, date: fmtDateInput(g.date), amountCdf: g.amountCdf, amountUsd: g.amountUsd, exchangeRate: g.exchangeRate,
-      method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—",
+      method: g.method, referenceNumber: g.referenceNumber, notes: g.notes, createdByName: g.createdBy?.name ?? "—", status: g.status,
     })),
     expenses: b.companyExpenses.map((e) => ({
       id: e.id, seq: e.seq, date: fmtDateInput(e.date), amount: e.amount, currency: e.currency, exchangeRate: e.exchangeRate,
@@ -1983,7 +1983,7 @@ export async function getBranchGoodsOutstandingTrend(branchIds?: string[]): Prom
     prisma.branchPayment.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_PAYMENT_FOLD_SELECT } }),
     prisma.branchGoodsSettlement.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_GOODS_SETTLEMENT_FOLD_SELECT } }),
     prisma.branchGoodsOpeningBalance.findMany({ where: { branchId: { in: ids } } }),
-    prisma.branchCashGiven.findMany({ where: { branchId: { in: ids } }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
+    prisma.branchCashGiven.findMany({ where: { branchId: { in: ids }, status: "approved" }, select: { branchId: true, ...BRANCH_CASH_GIVEN_FOLD_SELECT } }),
     prisma.branchToBranchPayment.findMany({ where: { status: "approved", OR: [{ fromBranchId: { in: ids } }, { toBranchId: { in: ids } }] }, select: { fromBranchId: true, toBranchId: true, ...BRANCH_TRANSFER_FOLD_SELECT } }),
     prisma.companyExpense.findMany({ where: { branchId: { in: ids }, ...BRANCH_EXPENSE_FOLD_WHERE }, select: { branchId: true, ...BRANCH_EXPENSE_FOLD_SELECT } }),
   ]);
@@ -2175,9 +2175,9 @@ export const getTransportPaymentsTotal = cache(async (): Promise<{ cdf: number; 
 // Available Cash below: Faraj handing cash to a branch is a real outflow, the opposite direction
 // of a Branch Payment. The CASH effect is always the real amounts paid out (amountCdf/amountUsd) —
 // never the cross-converted "both" figure, which exists only for the branch's OUTSTANDING balance.
-// No pending/approved lifecycle (effective on creation, like TransportPayment), so every row counts.
+// Pending/approved lifecycle (2026-11-02): only APPROVED records count (a pending one moves nothing); every row saved before the lifecycle is approved + locked.
 export const getBranchCashGivenTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
-  const sum = await prisma.branchCashGiven.aggregate({ _sum: { amountCdf: true, amountUsd: true } });
+  const sum = await prisma.branchCashGiven.aggregate({ where: { status: "approved" }, _sum: { amountCdf: true, amountUsd: true } });
   return { cdf: sum._sum.amountCdf ?? 0, usd: sum._sum.amountUsd ?? 0 };
 });
 
@@ -2677,7 +2677,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // keeps telescoping to Available Cash. Belongs to one branch, so it appears in the unfiltered
   // view and in that branch's own view; never in a supplier-filtered view.
   const branchCashGiven = filters.supplierId ? [] : await prisma.branchCashGiven.findMany({
-    where: { ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
+    where: { status: "approved", ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
     include: { branch: { select: { name: true } } },
   });
 
