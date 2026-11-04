@@ -5,10 +5,10 @@ import Module from "module";
 import { prisma } from "../lib/db";
 import { fmtDateInput, fmtUsdCell } from "../lib/format";
 import { classifyDeployedCommit } from "../lib/deployVersion";
+import { businessDateOfInstant, DEFAULT_TIMEZONE } from "../lib/timezone";
 // Loaded AFTER the preflight below, so a deployment that is missing newer code produces a clear message instead of an import crash.
 let getReportTable: typeof import("../lib/reports").getReportTable | null = null; let reportLayerError = "";
 let parseReportMoney!: typeof import("../lib/reportCellSort").parseReportMoney;
-let analyzeDriverOpeningBalances!: typeof import("../lib/driverOpeningAnalysis").analyzeDriverOpeningBalances;
 const f = (n: number, d = 2) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const rateOf = (own: number | null | undefined, src: number | null | undefined, fin: number | null) => { const ok = (x: number | null | undefined): x is number => !!x && x > 0 && Number.isFinite(x); return ok(own) ? { r: own, s: "transaction" } : ok(src) ? { r: src, s: "source" } : ok(fin) ? { r: fin, s: "FINANCE FALLBACK" } : { r: null, s: "NO RATE" }; };
 const usdOfSub = (subtitle: string): number | null => { const m = /as on the Faraj General Report: (\(?\$[\d,.]+\)?)/.exec(subtitle); return m ? parseReportMoney(m[1]) : null; };
@@ -56,9 +56,9 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
     ({ getReportTable } = await import("../lib/reports"));
     console.log("  ✔ the report layer loaded (the Next.js-only `server-only` marker was answered in-process; no file was written)\n");
   } catch (e) { reportLayerError = e instanceof Error ? e.message.split("\n")[0] : "import failed"; console.log(`  ⚠ COULD NOT LOAD THE REPORT LAYER outside Next.js (${reportLayerError}). This is a loading limitation of this shell, NOT proof the deployment is old — the valuation code above IS present. The General-Report-vs-Detailed table will be skipped; every independent recomputation below still runs.\n`); }
-  ({ parseReportMoney } = await import("../lib/reportCellSort")); ({ analyzeDriverOpeningBalances } = await import("../lib/driverOpeningAnalysis"));
+  ({ parseReportMoney } = await import("../lib/reportCellSort"));
   const finRow = await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" } }); const fin = finRow && finRow.rate > 0 ? finRow.rate : null;
-  console.log(`Active Finance rate (CDF per USD): ${fin ?? "NONE RECORDED — CDF with no saved rate cannot be converted"}${finRow ? `  (set ${fmtDateInput(finRow.effectiveAt)})` : ""}\n`);
+  console.log(`Active Finance rate (CDF per USD): ${fin ?? "NONE RECORDED — CDF with no saved rate cannot be converted"}${finRow ? `  (set ${businessDateOfInstant(finRow.effectiveAt, DEFAULT_TIMEZONE)})` : ""}\n`);
 
   // ================= EXPENSES
   console.log("=== EXPENSES (all-time, approved only; opening balances + signed approved activity; settlement and Decrease subtract)");
@@ -84,51 +84,36 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
   console.log(`  FINAL OUTSTANDING (independent) USD equivalent: ${f(eEq)}   unconverted CDF: ${f(eUnconv, 0)}\n`);
 
   // ================= TRANSPORT
-  console.log("=== TRANSPORT (all-time; approved sources; outstanding = obligations − APPROVED payments − APPROVED Other payments, + company opening)");
-  const tr = await prisma.transport.findMany({ where: { OR: [{ dispatchId: null }, { dispatch: { status: "approved" } }] }, include: { payments: true, dispatch: { select: { exchangeRate: true } }, purchase: { select: { exchangeRate: true } } }, orderBy: { seq: "asc" } });
+  console.log("=== TRANSPORT — General Report rule (2026-11-05): the SUM of every driver's final balance = approved obligations − approved payments − approved Other payments + the driver's own opening balance");
+  const tr = await prisma.transport.findMany({ where: { OR: [{ dispatchId: null }, { dispatch: { status: "approved" } }] }, include: { payments: true, dispatch: { select: { exchangeRate: true, driverId: true } }, purchase: { select: { exchangeRate: true } } }, orderBy: { seq: "asc" } });
   const hiddenDispatch = await prisma.transport.count({ where: { dispatch: { status: { not: "approved" } } } });
   const copen = await prisma.transportOpeningBalance.findMany();
+  const dopen = await prisma.driverOpeningBalance.findMany({ include: { driver: { select: { name: true } } } });
   const others = await prisma.driverPayment.findMany({ where: { status: "approved" } }); const pendingOthers = await prisma.driverPayment.count({ where: { status: { not: "approved" } } });
   let tUsd = 0, tCdf = 0, tEq = 0, tUnconv = 0; const tFallback: string[] = [], tNone: string[] = [], bySrc: Record<string, { n: number; usd: number; cdf: number }> = {};
   const addCdf = (amt: number, own: number | null | undefined, src: number | null | undefined, ref: string) => { if (amt === 0) return; tCdf += amt; const r = rateOf(own, src, fin); if (r.r) { tEq += amt / r.r; if (r.s === "FINANCE FALLBACK") tFallback.push(`${ref} ${f(amt, 0)} FC`); } else { tUnconv += amt; tNone.push(`${ref} ${f(amt, 0)} FC`); } };
-  for (const o of copen) { if (o.currency === "USD") { tUsd += o.amount; tEq += o.amount; } else addCdf(o.amount, null, null, "company opening"); }
-  let paidUsdTotal = 0, paidCdfTotal = 0, pendingPayments = 0;
+  let drvOpenUsd = 0, drvOpenCdf = 0;
+  for (const o of dopen) { if (o.amountUsd !== 0) { drvOpenUsd += o.amountUsd; tUsd += o.amountUsd; tEq += o.amountUsd; } if (o.amountCdf !== 0) { drvOpenCdf += o.amountCdf; addCdf(o.amountCdf, null, null, `opening ${o.driver.name}`); } }
+  let paidUsdTotal = 0, paidCdfTotal = 0, pendingPayments = 0; const un = { usd: 0, cdf: 0, refs: [] as string[] };
   for (const t of tr) {
     const paid = t.payments.filter((p) => p.status === "approved").reduce((a, p) => a + p.amount, 0); pendingPayments += t.payments.filter((p) => p.status !== "approved").length;
-    const out = t.amount - paid; const key = `${t.dispatchId ? "dispatch" : t.purchaseId ? "purchase" : "unlinked"} ${t.currency}`; const b = (bySrc[key] ??= { n: 0, usd: 0, cdf: 0 }); b.n++;
-    if (t.currency === "USD") { paidUsdTotal += paid; b.usd += out; tUsd += out; tEq += out; } else { paidCdfTotal += paid; b.cdf += out; addCdf(out, null, t.dispatch ? t.dispatch.exchangeRate : t.purchase ? t.purchase.exchangeRate : null, `TR-${1000 + t.seq}`); }
+    const out = t.amount - paid; const hasDriver = !!t.dispatch?.driverId;
+    const key = `${hasDriver ? "driver · " : "NO DRIVER · "}${t.dispatchId ? "dispatch" : t.purchaseId ? "purchase" : "unlinked"} ${t.currency}`; const b = (bySrc[key] ??= { n: 0, usd: 0, cdf: 0 }); b.n++;
+    if (t.currency === "USD") b.usd += out; else b.cdf += out;
+    if (!hasDriver) { if (out !== 0) { if (t.currency === "USD") un.usd += out; else un.cdf += out; un.refs.push(`TR-${1000 + t.seq}`); } continue; }   // reported separately — NOT in the drivers' total
+    if (t.currency === "USD") { paidUsdTotal += paid; tUsd += out; tEq += out; } else { paidCdfTotal += paid; addCdf(out, null, t.dispatch ? t.dispatch.exchangeRate : null, `TR-${1000 + t.seq}`); }
   }
   let otherUsd = 0, otherCdf = 0;
   for (const p of others) { const amt = p.appliedToOutstanding + p.excessOwed; if (p.currency === "USD") { otherUsd += amt; tUsd -= amt; tEq -= amt; } else { otherCdf += amt; addCdf(-amt, null, null, "Other payment"); } }
-  for (const [k, v] of Object.entries(bySrc)) console.log(`  obligations (outstanding) ${k.padEnd(16)} ${String(v.n).padStart(3)} rows   USD ${f(v.usd)}   CDF ${f(v.cdf, 0)}`);
-  console.log(`  company opening       ${copen.map((o) => `${o.currency} ${f(o.amount, 0)}`).join(" · ") || "none"}`);
-  console.log(`  approved payments     USD ${f(paidUsdTotal)}   CDF ${f(paidCdfTotal, 0)}   (a payment is always in its obligation's currency — no cross-currency allocation exists)`);
+  for (const [k, v] of Object.entries(bySrc)) console.log(`  obligations (outstanding) ${k.padEnd(28)} ${String(v.n).padStart(3)} rows   USD ${f(v.usd)}   CDF ${f(v.cdf, 0)}`);
+  console.log(`  drivers' own opening balances  USD ${f(drvOpenUsd)}   CDF ${f(drvOpenCdf, 0)}   (INCLUDED)`);
+  console.log(`  approved payments (driver obligations)  USD ${f(paidUsdTotal)}   CDF ${f(paidCdfTotal, 0)}   (a payment is always in its obligation's currency)`);
   console.log(`  approved Other        USD ${f(otherUsd)}   CDF ${f(otherCdf, 0)}   (deducted in full)`);
-  console.log(`  OUTSTANDING           USD ${f(tUsd)}   CDF ${f(tCdf, 0)}`);
+  console.log(`  SUM OF DRIVER BALANCES  USD ${f(tUsd)}   CDF ${f(tCdf, 0)}`);
+  console.log(`  SEPARATE, NOT IN THE GENERAL REPORT — approved obligations with NO driver: USD ${f(un.usd)} · CDF ${f(un.cdf, 0)}${un.refs.length ? ` (${un.refs.join(", ")})` : ""}   |   company Transport Opening Balance: ${copen.map((o) => `${o.currency} ${f(o.amount, 0)}`).join(" · ") || "none"}`);
   console.log(`  valued at the Finance FALLBACK: ${tFallback.join("; ") || "none"}   |   NO RATE AT ALL (unconverted): ${tNone.join("; ") || "none"}`);
   console.log(`  excluded: ${pendingPayments} pending/unapproved payment(s), ${pendingOthers} unapproved Other payment(s), ${hiddenDispatch} obligation(s) of unapproved dispatches`);
   console.log(`  FINAL OUTSTANDING (independent) USD equivalent: ${f(tEq)}   unconverted CDF: ${f(tUnconv, 0)}\n`);
-
-  // ================= DRIVER OPENING BALANCES (analysis only — NOT included in any figure above)
-  const an = await analyzeDriverOpeningBalances();
-  console.log("=== DRIVER OPENING BALANCES (DriverOpeningBalance) — shown on the Drivers List, NOT in the Transport Report or General Report today. Analysis only; nothing is changed.");
-  if (an.rows.length === 0) console.log("  none recorded — they cannot explain any difference.\n");
-  else {
-    for (const r of an.rows) {
-      console.log(`  ${r.driverName} (${r.driverNo || "no no."})  CDF ${f(r.amountCdf, 0)} · USD ${f(r.amountUsd)}  effective ${r.effectiveDate}  recorded ${r.recordedAt.slice(0, 16).replace("T", " ")} by ${r.recordedBy}${r.notes ? `  note: "${r.notes}"` : ""}`);
-      console.log(`      obligations dated before it: ${r.obligationsBefore.count} (CDF ${f(r.obligationsBefore.cdf, 0)} · USD ${f(r.obligationsBefore.usd)})   Other payments before it: ${r.otherPaymentsBefore.count}   → ${r.status === "likely-eligible" ? "LIKELY ELIGIBLE (nothing else could already contain it)" : "NEEDS REVIEW"}`);
-      for (const why of r.reasons) console.log(`        - ${why}`);
-    }
-    console.log(`  company-wide Transport Opening Balance: CDF ${f(an.companyOpening.cdf, 0)} · USD ${f(an.companyOpening.usd)}   |   outstanding of obligations with NO driver (purchase-sourced / unlinked): CDF ${f(an.unattributed.cdf, 0)} · USD ${f(an.unattributed.usd)}`);
-    console.log("\n  Driver opening balance analysis                       CDF            USD");
-    console.log(`    Total driver openings                      ${f(an.totals.cdf, 0).padStart(14)} ${f(an.totals.usd).padStart(14)}`);
-    console.log(`    Possibly represented elsewhere (needs review) ${f(an.totals.reviewCdf, 0).padStart(11)} ${f(an.totals.reviewUsd).padStart(14)}`);
-    console.log(`    Eligible additional liability/credit        ${f(an.totals.eligibleCdf, 0).padStart(13)} ${f(an.totals.eligibleUsd).padStart(14)}`);
-    console.log(`  Current Transport outstanding (Report = General)    CDF ${f(an.current.outstanding.CDF, 0)} · USD ${f(an.current.outstanding.USD)}   → ${f(an.current.usdEquivalent)} USD equivalent`);
-    console.log(`  PROPOSED adjusted outstanding (eligible only)      CDF ${f(an.proposed.outstanding.CDF, 0)} · USD ${f(an.proposed.outstanding.USD)}   → ${f(an.proposed.usdEquivalent)} USD equivalent   (change ${f(an.proposed.usdEquivalent - an.current.usdEquivalent)}; the CDF part valued at ${an.financeRate ? `the Finance rate ${an.financeRate} (no source rate exists for an opening)` : "NO RATE — left unconverted"})`);
-    console.log(`  Upper bound if EVERY driver opening were included  → ${f(an.proposed.upperBoundUsdEquivalent)} USD equivalent   |  unconverted CDF after the proposal: ${f(an.proposed.unconvertedCdf, 0)}`);
-    console.log("  (Eligibility is a classification for REVIEW, not a decision. Nothing above is applied to any report.)\n");
-  }
 
   // ================= DUPLICATE / MISSING RECORD CHECKS (read-only)
   console.log("=== DUPLICATE / MISSING RECORD CHECKS");

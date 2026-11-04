@@ -10,7 +10,8 @@ import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesA
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { convertOneWay } from "./currencySettlementMath";
-import { getTransportBalance, getTransportOutstandingHistorical, type TransportHistoricalBreakdown } from "./transport";
+import { getTransportBalance, type TransportHistoricalBreakdown } from "./transport";
+import { getDriversOutstandingHistorical } from "./drivers";
 import type { RateUsage } from "./rateResolution";
 import { getExpenseReportEndingBalances, getExpenseEndingBalanceBreakdown, type ExpenseHistoricalBreakdown } from "./expenses";
 import { getConfiguredTimezone } from "./timezone";
@@ -207,10 +208,11 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
   // Transport has no per-transaction historical rate concept either (Transport.exchangeRate
   // doesn't exist — it's single-currency, see its own schema comment) — same current-rate
   // fallback as Expenses/Cash above, never a hardcoded or fabricated rate.
-  // Transport (historical-rate rule, 2026-11-04): the All Transport Report's final Outstanding, in THAT report's sign (positive = still owed), valued at the
-  // exchange rate stored on each obligation's own source (Declarer Dispatch / purchase) — getTransportOutstandingHistorical, lib/transport.ts. Never the
-  // current company rate; CDF with no stored rate is reported in `unconvertedCdf`, not converted.
-  const historicalTransport = await getTransportOutstandingHistorical();
+  // Transport (owner rule 2026-11-05): the SUM of every driver's final outstanding balance — the Drivers List's own figures (getDriversOutstandingHistorical, lib/drivers.ts).
+  // Approved obligations with no driver and the company-wide Transport Opening Balance are NOT added; that function reports them separately. Each driver's CDF obligation is valued at the
+  // rate saved on its source Declarer Dispatch (never the current company rate); a driver opening / Other payment at the labelled Finance fallback; CDF with no rate is reported in
+  // `unconvertedCdf`, not converted.
+  const historicalTransport = await getDriversOutstandingHistorical();
   const transport = historicalTransport.usdEquivalent + 0;
   // With no current rate, a stock row's `.cdf` is exactly its CDF-native value (the USD→CDF side of
   // the fallback also converted nothing) and its `.usd` exactly its USD-native value — so `.cdf` IS

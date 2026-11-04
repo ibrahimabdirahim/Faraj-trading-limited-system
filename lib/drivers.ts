@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { fmtDateInput } from "./format";
-import { getTransportPayableRows, foldTransportByDriver, applyDriverOpeningBalance, flattenTransportPaymentHistory, type DriverBalanceTotals, type DriverOpeningBalanceRow, type TransportPayableRow, type TransportPaymentHistoryRow, getDriverOtherPayments, foldDriverOtherPayments, type DriverOtherPaymentRow } from "./transport";
+import { getActiveFinanceRate, resolveRate, emptyRateUsage, tallyRate } from "./rateResolution";
+import { getTransportOpeningBalances, transportSourceRate, transportNumber, type TransportHistoricalBreakdown, getTransportPayableRows, foldTransportByDriver, applyDriverOpeningBalance, flattenTransportPaymentHistory, type DriverBalanceTotals, type DriverOpeningBalanceRow, type TransportPayableRow, type TransportPaymentHistoryRow, getDriverOtherPayments, foldDriverOtherPayments, type DriverOtherPaymentRow } from "./transport";
 
 export type { DriverOpeningBalanceRow } from "./transport";
 
@@ -133,5 +134,47 @@ export async function getDriverProfile(driverId: string, opts: { withTransport?:
     transports,
     payments: flattenTransportPaymentHistory(transports),
     otherPayments,
+  };
+}
+
+// ---- The Faraj General Report's Transport figure (2026-11-05 owner rule): the SUM of every driver's final outstanding balance, exactly as the Drivers List shows it ----
+// Built directly on getDrivers({ withTransport: true }) — the Drivers List's own function — so the two can never disagree: per driver, approved obligations − approved
+// payments − approved Other payments + that driver's own opening balance (positive = owed to the driver, negative = driver credit, never capped). What the Drivers List does NOT
+// contain is reported SEPARATELY in `separate`, never added silently: approved obligations with no driver (purchase-sourced / unlinked / driverless dispatch) and the company-wide
+// Transport Opening Balance. Valuation (central rule, lib/rateResolution.ts): USD as is; each driver's CDF obligation at its source dispatch's saved rate; a driver opening balance and an
+// approved Other payment (neither belongs to an obligation) at the active Finance rate as a named FALLBACK; no rate at all -> unconverted, listed, never guessed. Read-only.
+export type DriversOutstandingHistorical = TransportHistoricalBreakdown & {
+  driverCount: number; driversWithBalance: number;
+  separate: { unassigned: { CDF: number; USD: number; refs: string[] }; companyOpening: { CDF: number; USD: number } };
+};
+export async function getDriversOutstandingHistorical(): Promise<DriversOutstandingHistorical> {
+  const [drivers, rows, openings, financeRate] = await Promise.all([getDrivers({ withTransport: true }), getTransportPayableRows(), getTransportOpeningBalances(), getActiveFinanceRate()]);
+  const outstanding = { CDF: 0, USD: 0 }; let withBalance = 0;
+  let openCdf = 0, otherCdf = 0;
+  for (const d of drivers) {
+    let any = false;
+    for (const t of d.transport) { outstanding[t.currency] += t.outstanding; if (t.outstanding !== 0) any = true; if (t.currency === "CDF") { openCdf += t.openingBalance; otherCdf += t.otherApplied + t.otherBeyondOwed; } }
+    if (any) withBalance++;
+  }
+  let converted = 0, convertedCdf = 0;
+  const missing: TransportHistoricalBreakdown["missing"] = [], fallback: TransportHistoricalBreakdown["fallback"] = [], rateUsage = emptyRateUsage();
+  const value = (kind: "obligation" | "opening" | "other", ref: string, cdf: number, resolved: ReturnType<typeof resolveRate>, why: string) => {
+    tallyRate(rateUsage, resolved.source, cdf);
+    if (!resolved.rate) { missing.push({ kind, ref, cdf, reason: `${why} and no Finance exchange rate is set` }); return; }
+    const usd = cdf / resolved.rate; converted += usd; convertedCdf += cdf;
+    if (resolved.source === "finance-fallback") fallback.push({ kind, ref, cdf, usd, why });
+  };
+  for (const r of rows) {
+    if (!r.driverId || r.currency !== "CDF" || r.outstanding === 0) continue;
+    value("obligation", transportNumber(r.seq), r.outstanding, transportSourceRate(r, financeRate), r.sourceType === "dispatch" ? "the source Declarer Dispatch has no saved rate" : "its source has no saved rate");
+  }
+  if (openCdf !== 0) value("opening", "Driver opening balances", openCdf, resolveRate({ fallback: financeRate }), "a driver opening balance stores no rate");
+  if (otherCdf !== 0) value("other", "Approved Other driver payments", -otherCdf, resolveRate({ fallback: financeRate }), "an Other payment belongs to no obligation");
+  const un = rows.filter((r) => !r.driverId && r.outstanding !== 0);
+  const unassigned = { CDF: un.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.outstanding, 0), USD: un.filter((r) => r.currency === "USD").reduce((a, r) => a + r.outstanding, 0), refs: un.map((r) => transportNumber(r.seq)) };
+  const companyOpening = { CDF: openings.filter((o) => o.currency === "CDF").reduce((a, o) => a + o.amount, 0), USD: openings.filter((o) => o.currency === "USD").reduce((a, o) => a + o.amount, 0) };
+  return {
+    outstanding, usdEquivalent: outstanding.USD + converted, convertedCdf, unconvertedCdf: outstanding.CDF - convertedCdf, missing, fallback, financeRate, rateUsage,
+    driverCount: drivers.length, driversWithBalance: withBalance, separate: { unassigned, companyOpening },
   };
 }

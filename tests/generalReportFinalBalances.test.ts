@@ -11,6 +11,7 @@ import { prisma } from "../lib/db";
 import { getGeneralReportExpenses, getGeneralReportUsd, getManagementSummary } from "../lib/managementSummary";
 import { getExpenseEndingBalanceBreakdown, getExpenseReportEndingBalances } from "../lib/expenses";
 import { getTransportOutstandingHistorical, getTransportReportOutstanding } from "../lib/transport";
+import { getDriversOutstandingHistorical } from "../lib/drivers";
 import { getReportTable } from "../lib/reports";
 import { fmtUsdCell } from "../lib/format";
 import { parseReportMoney } from "../lib/reportCellSort";
@@ -148,7 +149,11 @@ describe("General Report → Transport at the rate stored on each obligation's s
     near(h.outstanding.CDF, rep.CDF); near(h.outstanding.USD, rep.USD); near(single.CDF, rep.CDF);
     near(h.convertedCdf + h.unconvertedCdf, h.outstanding.CDF, "CDF reconciles with the report");
     const cell = (await getReportTable("general", {})).rows.find((r) => r[0] === "Transport")![1];
-    assert.equal(cell, fmtUsdCell(h.usdEquivalent), "the General Report cell is the historical figure");
+    // 2026-11-05 owner rule: the General Report Transport is the SUM OF THE DRIVERS' balances. These obligations hang on driverless dispatches (no Managed Driver), so they are
+    // part of the All Transport total above but are reported SEPARATELY, not added to the General Report.
+    const dh = await getDriversOutstandingHistorical();
+    assert.equal(cell, fmtUsdCell(dh.usdEquivalent), "the General Report cell is the sum of the drivers' balances");
+    assert.ok(dh.separate.unassigned.CDF >= 188_000 + 240_000 && dh.separate.unassigned.USD >= 40, "driverless obligations are listed separately, not silently added");
   });
 
   test("4 changing the current company rate never changes an obligation whose dispatch has a saved rate; that saved rate is the only thing that moves it", async (t) => {
@@ -186,7 +191,7 @@ describe("source pins: no second formula, no current rate", () => {
   const src = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
   test("the General Report values Expenses / Transport through the historical breakdowns", () => {
     const m = src("lib/managementSummary.ts");
-    assert.match(m, /getExpenseEndingBalanceBreakdown\(asOf, scope\.branchIds\)/); assert.match(m, /getTransportOutstandingHistorical\(\)/);
+    assert.match(m, /getExpenseEndingBalanceBreakdown\(asOf, scope\.branchIds\)/); assert.match(m, /getDriversOutstandingHistorical\(\)/);
     assert.doesNotMatch(m.slice(m.indexOf("export async function getGeneralReportExpenses"), m.indexOf("export async function getGeneralReportUsd")), /getCurrentExchangeRate/, "Expenses never read the current rate");
     const e = src("lib/expenses.ts"), seg = e.slice(e.indexOf("export async function getExpenseEndingBalanceBreakdown"));
     assert.doesNotMatch(seg.slice(0, seg.indexOf("\n}\n")), /getCurrentExchangeRate|ExchangeRate\b/, "the breakdown never reads the current rate");
@@ -220,7 +225,7 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     for (const [slug, value] of [["outstanding-balance", usd.suppliers], ["branch-settlement", usd.branches], ["customer-balance", usd.customers], ["declarer-balance", usd.declarers]] as const) {
       const d = await getReportTable(slug, {}); near(value, parseReportMoney(d.totals![d.columns.findIndex((c) => c.includes("USD"))])!, slug);
     }
-    near(usd.expenses, (await getGeneralReportExpenses({})).usd); near(usd.transport, (await getTransportOutstandingHistorical()).usdEquivalent);
+    near(usd.expenses, (await getGeneralReportExpenses({})).usd); near(usd.transport, (await getDriversOutstandingHistorical()).usdEquivalent);
   });
 
   test("6 changing the current company rate changes none of the party rows (Suppliers / Branches / Customers / Declarers — stored per-transaction rates); Expenses / Transport move only by their labelled fallback", async (t) => {

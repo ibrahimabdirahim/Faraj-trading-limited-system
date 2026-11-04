@@ -15,7 +15,8 @@ import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, r
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
-import { getTransportOutstandingHistorical, getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
+import { getDriversOutstandingHistorical } from "./drivers";
+import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
@@ -1200,22 +1201,30 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   const paidTotal = (cur: "USD" | "CDF") => sum((t) => t.paid, cur) + otherApplied(cur) + otherExcess(cur);
   const openingNote = scoped || openingBalances.every((o) => o.amount === 0)
     ? ""
-    : ` — Outstanding totals include the company Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")})`;
+    : ` — Outstanding totals include the company Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")}) — company-wide, NOT part of the Faraj General Report's Transport row, which is the sum of the drivers' balances`;
   // How each CDF obligation was valued in the General Report (central rate resolution, lib/rateResolution.ts): at the rate saved on its source dispatch / purchase, else at the
   // ACTIVE Finance rate (a fallback — named here), else not at all (named here, excluded from USD). The CDF always stays in the CDF columns.
   const financeRate = await getActiveFinanceRate();
   const noSource = transports.filter((t) => t.currency === "CDF" && t.outstanding !== 0 && !(t.sourceExchangeRate && t.sourceExchangeRate > 0));
   const refs = (rows: typeof noSource) => `${rows.slice(0, 8).map((t) => `${transportNumber(t.seq)} ${money(t.outstanding, "CDF")}`).join(", ")}${rows.length > 8 ? ` +${rows.length - 8} more` : ""}`;
   // Reconciliation line (2026-11-05): the USD figure the Faraj General Report shows for Transport, so View → General Report can be matched at a glance. Whole-company, default-window views only.
-  const reconcileNote = !scoped && !filters.currency && defaulted ? ` — USD equivalent of this Outstanding, as on the Faraj General Report: ${fmtUsdCell((await getTransportOutstandingHistorical()).usdEquivalent)} (each CDF obligation at its source dispatch / purchase rate)` : "";
+  const reconcileNote = !scoped && !filters.currency && defaulted ? ` — USD equivalent of this Outstanding, as on the Faraj General Report: ${fmtUsdCell((await getDriversOutstandingHistorical()).usdEquivalent)} (the SUM of all drivers' final balances, as on the Drivers List; each CDF obligation at its source dispatch rate)` : "";
   const noRateNote = reconcileNote + (noSource.length === 0 ? ""
     : financeRate ? ` — Valued at the active Finance rate ${money(financeRate, "CDF")} per $1 (FALLBACK — no saved rate on the source dispatch/purchase): ${refs(noSource)}`
     : ` — No exchange rate at all (kept in CDF, excluded from USD): ${refs(noSource)}`);
+  // Unallocated obligations (2026-11-05): outstanding on rows with NO driver (purchase-sourced, unlinked, or a dispatch without a Managed Driver). They are part of THIS report's Outstanding but NOT of the Faraj General Report's
+  // Transport row, which is the sum of the drivers' balances (the Drivers List) — so this line names them for investigation instead of letting them look like an unexplained difference. Informational: no figure changes.
+  const unassignedNote = (() => {
+    const un = transports.filter((t) => !t.driverId && t.outstanding !== 0); if (un.length === 0) return "";
+    const part = (cur: "CDF" | "USD") => { const n = un.filter((t) => t.currency === cur).reduce((a, t) => a + t.outstanding, 0); return n !== 0 ? money(n, cur) : ""; };
+    const amounts = [part("USD"), part("CDF")].filter(Boolean).join(" + ");
+    return ` — Of this Outstanding, ${amounts} is on ${un.length} obligation(s) with NO driver (${un.slice(0, 6).map((t) => transportNumber(t.seq)).join(", ")}${un.length > 6 ? ` +${un.length - 6} more` : ""}): included in this report's Outstanding, but NOT in the Faraj General Report's Transport row (the sum of the drivers' balances) and on no driver's balance in the Drivers List — identified here for investigation`;
+  })();
   const otherNote = (["CDF", "USD"] as const).flatMap((cur) => (otherApplied(cur) || otherExcess(cur)
     ? [`${cur}: "Other" driver payments ${money(otherApplied(cur) + otherExcess(cur), cur)}${otherExcess(cur) ? ` (${money(otherExcess(cur), cur)} beyond what was owed → driver credit)` : ""}`] : [])).join("; ");
   return {
-    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + noRateNote + (otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
-    ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
+    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + noRateNote + unassignedNote + (otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
+    ...(noRateNote || unassignedNote ? { notes: [noRateNote, unassignedNote].filter(Boolean).map((n) => n.replace(/^ — /, "")) } : {}),
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
     totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), paidTotal("USD"), paidTotal("CDF"), outstandingTotal("USD"), outstandingTotal("CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
     numericCols: [5, 6, 7, 8, 9, 10, 12],

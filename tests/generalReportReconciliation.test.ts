@@ -7,9 +7,9 @@ import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
 import { getGeneralReportUsd, getManagementSummary, getGeneralReportExpenses } from "../lib/managementSummary";
 import { getTransportOutstandingHistorical } from "../lib/transport";
+import { getDriversOutstandingHistorical, getDrivers } from "../lib/drivers";
 import { getCashHistorical } from "../lib/metrics";
 import { parseReportMoney } from "../lib/reportCellSort";
-import { analyzeDriverOpeningBalances } from "../lib/driverOpeningAnalysis";
 import { fmtUsdCell } from "../lib/format";
 
 let ready = false, skip = "database not reachable";
@@ -44,7 +44,7 @@ describe("General Report row = the detailed report's final outstanding balance",
     if (!ready) return t.skip(skip);
     const usd = await getGeneralReportUsd(await getManagementSummary());
     for (const [slug, v] of [["outstanding-balance", usd.suppliers], ["branch-settlement", usd.branches], ["customer-balance", usd.customers], ["declarer-balance", usd.declarers]] as const) near(v, usdCol(await getReportTable(slug, {})), slug);
-    near(usd.expenses, (await getGeneralReportExpenses({})).usd, "expenses"); near(usd.transport, (await getTransportOutstandingHistorical()).usdEquivalent, "transport");
+    near(usd.expenses, (await getGeneralReportExpenses({})).usd, "expenses"); near(usd.transport, (await getDriversOutstandingHistorical()).usdEquivalent, "transport = the sum of the drivers' balances");
     const c = await getCashHistorical(), cashReport = await getReportTable("cash", {});
     near(Number(cashReport.totals![6]), c.balance.usd, "Cash Report USD balance"); near(Number(cashReport.totals![7]), c.balance.cdf, "Cash Report CDF balance");
     if (c.missing.length > 0) near(usd.cash, Number(cashReport.totals![6]), "General Cash = native USD while any CDF is unvalued");
@@ -94,12 +94,13 @@ describe("View → General Report: the detailed reports state the USD figure the
       const eff = e.affectsBranchBalance || e.balanceEffect === "decrease" ? -e.amount : e.amount;
       exp += e.currency === "USD" ? eff : (e.exchangeRate && e.exchangeRate > 0 ? eff / e.exchangeRate : fin ? eff / fin : 0);
     }
-    // Transport: obligations of approved sources minus approved payments, + company opening, − approved Other payments; each CDF obligation at its source dispatch / purchase rate, else the Finance rate
+    // Transport (owner rule 2026-11-05): the sum of the DRIVERS' balances — obligations of approved dispatches that have a Managed Driver minus approved payments, + each driver's own opening, − approved Other
+    // payments; each CDF obligation at its source dispatch rate, else the Finance rate. NO-driver obligations and the company-wide opening are NOT in it.
     let trn = 0;
-    for (const o of await prisma.transportOpeningBalance.findMany()) trn += o.currency === "USD" ? o.amount : fin ? o.amount / fin : 0;
-    for (const x of await prisma.transport.findMany({ where: { OR: [{ dispatchId: null }, { dispatch: { status: "approved" } }]}, include: { payments: true, dispatch: { select: { exchangeRate: true } }, purchase: { select: { exchangeRate: true } } } })) {
+    for (const o of await prisma.driverOpeningBalance.findMany()) { trn += o.amountUsd; trn += fin ? o.amountCdf / fin : 0; }
+    for (const x of await prisma.transport.findMany({ where: { dispatch: { status: "approved", driverId: { not: null } } }, include: { payments: true, dispatch: { select: { exchangeRate: true } } } })) {
       const out = x.amount - x.payments.filter((p) => p.status === "approved").reduce((a, p) => a + p.amount, 0);
-      const sr = x.dispatch ? x.dispatch.exchangeRate : x.purchase ? x.purchase.exchangeRate : null;
+      const sr = x.dispatch ? x.dispatch.exchangeRate : null;
       trn += x.currency === "USD" ? out : (sr && sr > 0 ? out / sr : fin ? out / fin : 0);
     }
     for (const d of await prisma.driverPayment.findMany({ where: { status: "approved" } })) trn -= d.currency === "USD" ? d.amount : fin ? d.amount / fin : 0;
@@ -116,7 +117,7 @@ describe("consolidated USD equivalent — USD and CDF records are both counted, 
   after(async () => {
     await prisma.driverPayment.deleteMany({ where: { driverId: fixtures.driverId } }).catch(() => {}); await prisma.transportPayment.deleteMany({ where: { transport: { transporterName: tag } } }).catch(() => {});
     await prisma.transport.deleteMany({ where: { transporterName: tag } }).catch(() => {}); await prisma.declarerDispatch.deleteMany({ where: { driverName: tag } }).catch(() => {});
-    await prisma.expenseOpeningBalance.deleteMany({ where: { categoryId } }).catch(() => {}); await prisma.driver.deleteMany({ where: { id: fixtures.driverId } }).catch(() => {});
+    await prisma.expenseOpeningBalance.deleteMany({ where: { categoryId } }).catch(() => {}); await prisma.transportOpeningBalance.deleteMany({ where: { amount: 5_000, currency: "USD" } }).catch(() => {}); await prisma.driverOpeningBalance.deleteMany({ where: { driverId: fixtures.driverId } }).catch(() => {}); await prisma.driver.deleteMany({ where: { id: fixtures.driverId } }).catch(() => {});
   });
 
   test("Expenses: USD + CDF openings, general + settlement, increase + decrease, pending/rejected excluded, each CDF at its own saved rate (opening via the Finance rate)", async (t) => {
@@ -139,12 +140,12 @@ describe("consolidated USD equivalent — USD and CDF records are both counted, 
     assert.ok(Number.isFinite(g.usd));
   });
 
-  test("Transport: USD + CDF obligations, approved payments in each currency, pending ignored, Other payments in both currencies, positive / zero / negative", async (t) => {
+  test("Transport (owner rule 2026-11-05): General Report = the SUM OF THE DRIVERS' balances — obligations − approved payments − approved Other + the driver's opening; no-driver obligations and the company opening are reported SEPARATELY", async (t) => {
     if (!ready) return t.skip(skip);
     const fin = (await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" } }))?.rate ?? null;
-    const base = await getTransportOutstandingHistorical(); const d = yesterday();
-    const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverName: tag, date: d, status: "approved", locked: true, exchangeRate: 2_300 } as never }); fixtures.dispatchId = dispatch.id;
+    const base = await getDriversOutstandingHistorical(); const d = yesterday();
     fixtures.driverId = (await prisma.driver.create({ data: { name: `${tag} drv`, driverNo: `T-${Date.now()}` } })).id;
+    const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId: fixtures.driverId, driverName: tag, date: d, status: "approved", locked: true, exchangeRate: 2_300 } as never }); fixtures.dispatchId = dispatch.id;
     const ob = (amount: number, currency: string, withDispatch = true) => prisma.transport.create({ data: { transporterName: tag, amount, currency, date: d, ...(withDispatch ? { dispatchId: dispatch.id } : {}) } });
     const pay = (transportId: string, amount: number, currency: string, status: string) => prisma.transportPayment.create({ data: { transportId, amount, currency, date: d, status } as never });
     const cdf = await ob(23_000, "CDF"), usd = await ob(100, "USD"), zero = await ob(50, "USD"), credit = await ob(10, "USD");
@@ -155,11 +156,19 @@ describe("consolidated USD equivalent — USD and CDF records are both counted, 
     await prisma.driverPayment.create({ data: { driverId: fixtures.driverId, amount: 7, currency: "USD", date: d, method: "Cash", status: "approved", appliedToOutstanding: 7, excessOwed: 0 } as never });
     await prisma.driverPayment.create({ data: { driverId: fixtures.driverId, amount: 2_350, currency: "CDF", date: d, method: "Cash", status: "approved", appliedToOutstanding: 2_350, excessOwed: 0 } as never });
     await prisma.driverPayment.create({ data: { driverId: fixtures.driverId, amount: 9_999, currency: "USD", date: d, method: "Cash", status: "pending", appliedToOutstanding: 0, excessOwed: 0 } as never }); // pending Other: ignored
-    const h = await getTransportOutstandingHistorical();
-    near(h.usdEquivalent - base.usdEquivalent, 8 + 70 + 0 - 15 - 7 - (fin ? 2_350 / fin : 0), "consolidated delta (Other CDF has no source, so it uses the Finance rate)");
-    assert.equal(h.outstanding.USD - base.outstanding.USD, 70 + 0 - 15 - 7, "native USD outstanding: positive + zero + negative credit, minus Other USD"); assert.equal(h.outstanding.CDF - base.outstanding.CDF, 18_400 - 2_350, "native CDF outstanding");
-    assert.equal(h.unconvertedCdf - base.unconvertedCdf, fin ? 0 : -2_350, "no Finance rate → the Other CDF payment is disclosed as unconverted");
-    assert.ok(!h.fallback.some((x) => x.cdf === 18_400), "the dispatch-sourced obligation used its own saved dispatch rate, not the Finance rate");
+    await prisma.driverOpeningBalance.create({ data: { driverId: fixtures.driverId, amountUsd: 20, amountCdf: 4_600, effectiveDate: d } as never });   // the driver's own opening: INCLUDED
+    await ob(9_000, "USD", false);                                                                                        // NO driver: excluded from the General Report, listed separately
+    await prisma.transportOpeningBalance.create({ data: { currency: "USD", amount: 5_000, effectiveDate: d } as never }); // company-wide opening: excluded, listed separately
+    const h = await getDriversOutstandingHistorical();
+    near(h.usdEquivalent - base.usdEquivalent, 8 + 70 + 0 - 15 - 7 + 20 - (fin ? 2_350 / fin : 0) + (fin ? 4_600 / fin : 0), "consolidated delta: obligations + opening − Other (opening and Other CDF have no source rate, so they use the Finance rate)");
+    assert.equal(h.outstanding.USD - base.outstanding.USD, 70 + 0 - 15 - 7 + 20, "native USD: positive + zero + negative credit − Other USD + opening USD (the 9,000 no-driver obligation and the 5,000 company opening are NOT in it)");
+    assert.equal(h.outstanding.CDF - base.outstanding.CDF, 18_400 - 2_350 + 4_600, "native CDF");
+    assert.equal(h.unconvertedCdf - base.unconvertedCdf, fin ? 0 : -2_350 + 4_600, "no Finance rate → the opening / Other CDF is disclosed as unconverted");
+    assert.ok(!h.fallback.some((x) => x.cdf === 18_400), "the driver's obligation used its own dispatch rate, not the Finance rate");
+    assert.equal(h.separate.unassigned.USD - base.separate.unassigned.USD, 9_000, "the no-driver obligation is reported separately"); assert.equal(h.separate.companyOpening.USD - base.separate.companyOpening.USD, 5_000, "the company opening is reported separately");
+    // the Drivers List says exactly the same: this driver's balance = its row there
+    const row = (await getDrivers({ withTransport: true })).find((x) => x.id === fixtures.driverId)!;
+    assert.equal(row.transport.find((x) => x.currency === "USD")!.outstanding, 70 + 0 - 15 - 7 + 20); assert.equal(row.transport.find((x) => x.currency === "CDF")!.outstanding, 18_400 - 2_350 + 4_600);
     assert.equal(await cell("Transport"), fmtUsdCell(h.usdEquivalent));
   });
 });
@@ -167,7 +176,7 @@ describe("consolidated USD equivalent — USD and CDF records are both counted, 
 describe("reconcileGeneralReport diagnostic is strictly read-only", () => {
   test("no write call anywhere; raw SQL is SELECT-only; a missing migration or old deployed code stops the run; credentials are never printed", async () => {
     const fs = await import("node:fs");
-    for (const f of ["../scripts/reconcileGeneralReport.ts", "../lib/driverOpeningAnalysis.ts"]) {
+    for (const f of ["../scripts/reconcileGeneralReport.ts", "../lib/drivers.ts", "../scripts/traceTransportOutstanding.ts"]) {
       const code = fs.readFileSync(new URL(f, import.meta.url), "utf8");
       assert.doesNotMatch(code, /\.(create|createMany|update|updateMany|upsert|delete|deleteMany)\(|\$executeRaw|\$queryRawUnsafe|\$transaction|migrate (deploy|dev|reset)/i, `${f} is read-only`);
       for (const q of code.matchAll(/\$queryRaw<[^`]*>`([^`]*)`/g)) assert.match(q[1].trim(), /^SELECT\b/i, `${f}: every raw query is a plain SELECT`);
@@ -194,7 +203,7 @@ describe("reconcileGeneralReport loads under plain `npx tsx` in production (no `
   });
   test("the modules the proof and the independent recomputation use carry no `server-only` marker", async () => {
     const fs = await import("node:fs");
-    for (const f of ["expenses", "transport", "rateResolution", "reportCellSort", "driverOpeningAnalysis", "managementSummary"]) assert.doesNotMatch(fs.readFileSync(new URL(`../lib/${f}.ts`, import.meta.url), "utf8"), /^import "server-only"/m, f);
+    for (const f of ["expenses", "transport", "rateResolution", "reportCellSort", "drivers", "managementSummary"]) assert.doesNotMatch(fs.readFileSync(new URL(`../lib/${f}.ts`, import.meta.url), "utf8"), /^import "server-only"/m, f);
   });
 });
 
@@ -230,34 +239,50 @@ describe("deployed-code verification (RENDER_GIT_COMMIT) — four distinct outco
   });
 });
 
-describe("driver opening balances — analysis only; reports never include them", () => {
-  const ids: string[] = [];
-  after(async () => { await prisma.driverOpeningBalance.deleteMany({ where: { driverId: { in: ids } } }).catch(() => {}); await prisma.transport.deleteMany({ where: { transporterName: tag + " drvA" } }).catch(() => {}); await prisma.declarerDispatch.deleteMany({ where: { driverName: tag + " drvA" } }).catch(() => {}); await prisma.driver.deleteMany({ where: { id: { in: ids } } }).catch(() => {}); });
-
-  test("an opening is classified, priced and compared WITHOUT changing the Transport Report / General Report; a driver with earlier obligations needs review", async (t) => {
+describe("Transport: the General Report is the sum of the drivers; no-driver obligations are named separately", () => {
+  test("every driver's balance sums to the General Report basis exactly; the no-driver outstanding is listed (and in the Transport Report note) but never added", async (t) => {
     if (!ready) return t.skip(skip);
-    const before = await getTransportOutstandingHistorical();
-    const clean = await prisma.driver.create({ data: { name: `${tag} drvClean`, driverNo: `C-${Date.now()}` } }), dirty = await prisma.driver.create({ data: { name: `${tag} drvA`, driverNo: `D-${Date.now()}` } }); ids.push(clean.id, dirty.id);
-    const eff = new Date("2026-09-15T00:00:00Z");
-    await prisma.driverOpeningBalance.create({ data: { driverId: clean.id, amountCdf: 230_000, amountUsd: 40, effectiveDate: eff } });
-    await prisma.driverOpeningBalance.create({ data: { driverId: dirty.id, amountCdf: 0, amountUsd: 25, effectiveDate: eff } });
-    const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, driverId: dirty.id, driverName: tag + " drvA", date: new Date("2026-09-01T00:00:00Z"), status: "approved", locked: true, exchangeRate: 2_300 } as never });
-    await prisma.transport.create({ data: { transporterName: tag + " drvA", amount: 10, currency: "USD", date: new Date("2026-09-02T00:00:00Z"), dispatchId: dispatch.id } });   // dated BEFORE the dirty driver's opening
-    const afterCreate = await getTransportOutstandingHistorical();
-    near(afterCreate.usdEquivalent - before.usdEquivalent, 10, "only the obligation moved the report (+10 USD); the two driver openings did NOT");
-    assert.equal(await cell("Transport"), fmtUsdCell(afterCreate.usdEquivalent), "the General Report never includes a driver opening");
+    const { getTransportPayableRows } = await import("../lib/transport");
+    const drivers = await getDrivers({ withTransport: true }), h = await getDriversOutstandingHistorical();
+    for (const c of ["CDF", "USD"] as const) near(drivers.reduce((a, d) => a + (d.transport.find((x) => x.currency === c)?.outstanding ?? 0), 0), h.outstanding[c], `Drivers List sum = General Report basis (${c})`);
+    assert.equal(h.driverCount, drivers.length);
+    const rows = await getTransportPayableRows(); const none = rows.filter((r) => !r.driverId && r.outstanding !== 0);
+    near(h.separate.unassigned.CDF, none.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.outstanding, 0)); near(h.separate.unassigned.USD, none.filter((r) => r.currency === "USD").reduce((a, r) => a + r.outstanding, 0));
+    const table = await getReportTable("transport", {});
+    if (none.length) { assert.match(table.subtitle ?? "", /with NO driver/); assert.ok((table.notes ?? []).some((n) => /with NO driver/.test(n)), "also in the CSV notes"); } else assert.doesNotMatch(table.subtitle ?? "", /with NO driver/);
+    assert.equal(await cell("Transport"), fmtUsdCell(h.usdEquivalent));
+  });
+});
 
-    const an = await analyzeDriverOpeningBalances();
-    const rowOf = (id: string) => an.rows.find((r) => r.driverId === id)!;
-    assert.equal(rowOf(dirty.id).status, "needs-review"); assert.ok(rowOf(dirty.id).reasons.some((r) => /dated before the opening/.test(r)), "named reason: an obligation predates the opening");
-    const cleanRow = rowOf(clean.id); const hasCompanyOpening = an.companyOpening.cdf !== 0 || an.companyOpening.usd !== 0;
-    assert.equal(cleanRow.status, hasCompanyOpening ? "needs-review" : "likely-eligible", "clean unless a company-wide opening could already contain it");
-    assert.ok(an.totals.cdf >= 230_000 && an.totals.usd >= 65, "totals include both drivers");
-    const fx = an.financeRate;
-    near(an.proposed.usdEquivalent, an.current.usdEquivalent + an.totals.eligibleUsd + (fx ? an.totals.eligibleCdf / fx : 0), "proposed adjusted total");
-    near(an.proposed.upperBoundUsdEquivalent, an.current.usdEquivalent + an.totals.usd + (fx ? an.totals.cdf / fx : 0), "upper bound");
-    assert.equal(an.proposed.outstanding.USD, an.current.outstanding.USD + an.totals.eligibleUsd); assert.equal(an.proposed.outstanding.CDF, an.current.outstanding.CDF + an.totals.eligibleCdf);
-    assert.equal(an.proposed.unconvertedCdf, an.current.unconvertedCdf + (fx ? 0 : an.totals.eligibleCdf), "without a Finance rate the eligible CDF is disclosed as unconverted");
-    assert.ok(an.current.usdEquivalent === afterCreate.usdEquivalent, "the 'current' column is exactly what the reports show");
+describe("driver opening balances ARE part of the driver's balance, the Drivers List and the General Report (2026-11-05); the company-wide opening is not", () => {
+  const ids: string[] = [];
+  after(async () => { await prisma.driverOpeningBalance.deleteMany({ where: { driverId: { in: ids } } }).catch(() => {}); await prisma.driver.deleteMany({ where: { id: { in: ids } } }).catch(() => {}); });
+  test("a driver opening of 230,000 CDF + 40 USD moves the General Report by 40 + 230,000 ÷ the Finance rate, and shows on that driver's row", async (t) => {
+    if (!ready) return t.skip(skip);
+    const fin = (await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" } }))?.rate ?? null;
+    const before = await getDriversOutstandingHistorical();
+    const drv = await prisma.driver.create({ data: { name: `${tag} drvOpen`, driverNo: `O-${Date.now()}` } }); ids.push(drv.id);
+    await prisma.driverOpeningBalance.create({ data: { driverId: drv.id, amountCdf: 230_000, amountUsd: 40, effectiveDate: new Date("2026-09-15T00:00:00Z") } });
+    const after2 = await getDriversOutstandingHistorical();
+    near(after2.usdEquivalent - before.usdEquivalent, 40 + (fin ? 230_000 / fin : 0), "40 USD + the CDF opening at the Finance rate (an opening stores no rate)");
+    assert.equal(after2.outstanding.CDF - before.outstanding.CDF, 230_000); assert.equal(after2.outstanding.USD - before.outstanding.USD, 40);
+    assert.ok(fin ? after2.fallback.some((x) => x.kind === "opening" && x.cdf >= 230_000) : after2.missing.some((x) => x.kind === "opening"), "valued at the labelled Finance fallback, or disclosed as unconverted — never guessed");
+    const row = (await getDrivers({ withTransport: true })).find((x) => x.id === drv.id)!;
+    assert.equal(row.transport.find((x) => x.currency === "CDF")!.outstanding, 230_000); assert.equal(row.transport.find((x) => x.currency === "USD")!.outstanding, 40);
+    assert.equal(await cell("Transport"), fmtUsdCell(after2.usdEquivalent));
+  });
+});
+
+describe("traceTransportOutstanding diagnostic — read-only, ties the drivers' balances to the General Report", () => {
+  test("no write call, no raw SQL, credentials never printed, exits 1 when the General Report is not the sum of the drivers", async () => {
+    const fs = await import("node:fs"); const src = fs.readFileSync(new URL("../scripts/traceTransportOutstanding.ts", import.meta.url), "utf8");
+    assert.doesNotMatch(src, /\.(create|createMany|update|updateMany|upsert|delete|deleteMany)\(|\$executeRaw|\$queryRaw|\$transaction|migrate (deploy|dev|reset)/i);
+    assert.doesNotMatch(src, /console\.log\([^)]*process\.env\.DATABASE_URL/); assert.match(src, /credentials never printed/);
+    assert.match(src, /process\.exit\(ok \? 0 : 1\)/); assert.match(src, /NO DRIVER ASSIGNED/); assert.match(src, /getDriversOutstandingHistorical/); assert.match(src, /REPORTED SEPARATELY/);
+  });
+  test("end-to-end on the test DB: exit 0 and the General Report Transport equals the Drivers List sum", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const r = spawnSync("npx", ["tsx", "scripts/traceTransportOutstanding.ts"], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /equals the sum of the drivers' balances/); assert.doesNotMatch(r.stdout + r.stderr, /postgres(ql)?:\/\//);
   });
 });
