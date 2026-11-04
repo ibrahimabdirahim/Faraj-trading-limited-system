@@ -72,3 +72,38 @@ describe("General Report row = the detailed report's final outstanding balance",
     assert.deepEqual(after, before, "approved outstanding balances are untouched by pending records");
   });
 });
+
+describe("View → General Report: the detailed reports state the USD figure the front page shows", () => {
+  test("the Expenses and Transport reports carry the General Report's USD equivalent in their heading (screen, print, PDF, Excel) and as a CSV note — and it is the same number", async (t) => {
+    if (!ready) return t.skip(skip);
+    const exp = await getReportTable("company-expense", {}), tr = await getReportTable("transport", {});
+    const expCell = await cell("Expenses"), trCell = await cell("Transport");
+    assert.ok(exp.subtitle!.includes(`as on the Faraj General Report: ${expCell}`), `Expenses heading ${exp.subtitle}`);
+    assert.ok(tr.subtitle!.includes(`as on the Faraj General Report: ${trCell}`), `Transport heading ${tr.subtitle}`);
+    assert.ok(exp.notes?.[0]?.includes(expCell) && tr.notes?.[0]?.includes(trCell), "the CSV (no heading) carries the same line as a Note row");
+  });
+
+  test("independent recomputation from the raw rows (no valuation helper) equals both General Report cells", async (t) => {
+    if (!ready) return t.skip(skip);
+    const fin = (await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" } }))?.rate ?? null;
+    // Expenses: openings + approved expenses, settlement / Decrease subtract; each CDF at its own saved rate, else the active Finance rate, else left out
+    let exp = 0;
+    for (const o of await prisma.expenseOpeningBalance.findMany()) exp += o.currency === "USD" ? o.amount : fin ? o.amount / fin : 0;
+    for (const e of await prisma.companyExpense.findMany({ where: { status: "approved" } })) {
+      const eff = e.affectsBranchBalance || e.balanceEffect === "decrease" ? -e.amount : e.amount;
+      exp += e.currency === "USD" ? eff : (e.exchangeRate && e.exchangeRate > 0 ? eff / e.exchangeRate : fin ? eff / fin : 0);
+    }
+    // Transport: obligations of approved sources minus approved payments, + company opening, − approved Other payments; each CDF obligation at its source dispatch / purchase rate, else the Finance rate
+    let trn = 0;
+    for (const o of await prisma.transportOpeningBalance.findMany()) trn += o.currency === "USD" ? o.amount : fin ? o.amount / fin : 0;
+    for (const x of await prisma.transport.findMany({ where: { OR: [{ dispatchId: null }, { dispatch: { status: "approved" } }]}, include: { payments: true, dispatch: { select: { exchangeRate: true } }, purchase: { select: { exchangeRate: true } } } })) {
+      const out = x.amount - x.payments.filter((p) => p.status === "approved").reduce((a, p) => a + p.amount, 0);
+      const sr = x.dispatch ? x.dispatch.exchangeRate : x.purchase ? x.purchase.exchangeRate : null;
+      trn += x.currency === "USD" ? out : (sr && sr > 0 ? out / sr : fin ? out / fin : 0);
+    }
+    for (const d of await prisma.driverPayment.findMany({ where: { status: "approved" } })) trn -= d.currency === "USD" ? d.amount : fin ? d.amount / fin : 0;
+    const eng = await getGeneralReportUsd(await getManagementSummary());
+    near(eng.expenses, exp, "General Report Expenses = the raw-row recomputation"); near(eng.transport, trn, "General Report Transport = the raw-row recomputation");
+    assert.equal(await cell("Expenses"), fmtUsdCell(exp)); assert.equal(await cell("Transport"), fmtUsdCell(trn));
+  });
+});

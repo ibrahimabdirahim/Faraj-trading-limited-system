@@ -15,7 +15,7 @@ import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, r
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
-import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
+import { getTransportOutstandingHistorical, getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
@@ -1206,9 +1206,11 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   const financeRate = await getActiveFinanceRate();
   const noSource = transports.filter((t) => t.currency === "CDF" && t.outstanding !== 0 && !(t.sourceExchangeRate && t.sourceExchangeRate > 0));
   const refs = (rows: typeof noSource) => `${rows.slice(0, 8).map((t) => `${transportNumber(t.seq)} ${money(t.outstanding, "CDF")}`).join(", ")}${rows.length > 8 ? ` +${rows.length - 8} more` : ""}`;
-  const noRateNote = noSource.length === 0 ? ""
+  // Reconciliation line (2026-11-05): the USD figure the Faraj General Report shows for Transport, so View → General Report can be matched at a glance. Whole-company, default-window views only.
+  const reconcileNote = !scoped && !filters.currency && defaulted ? ` — USD equivalent of this Outstanding, as on the Faraj General Report: ${fmtUsdCell((await getTransportOutstandingHistorical()).usdEquivalent)} (each CDF obligation at its source dispatch / purchase rate)` : "";
+  const noRateNote = reconcileNote + (noSource.length === 0 ? ""
     : financeRate ? ` — Valued at the active Finance rate ${money(financeRate, "CDF")} per $1 (FALLBACK — no saved rate on the source dispatch/purchase): ${refs(noSource)}`
-    : ` — No exchange rate at all (kept in CDF, excluded from USD): ${refs(noSource)}`;
+    : ` — No exchange rate at all (kept in CDF, excluded from USD): ${refs(noSource)}`);
   const otherNote = (["CDF", "USD"] as const).flatMap((cur) => (otherApplied(cur) || otherExcess(cur)
     ? [`${cur}: "Other" driver payments ${money(otherApplied(cur) + otherExcess(cur), cur)}${otherExcess(cur) ? ` (${money(otherExcess(cur), cur)} beyond what was owed → driver credit)` : ""}`] : [])).join("; ");
   return {
@@ -1660,7 +1662,9 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
   // here — or, with no Finance rate at all, not converted (named here). The CDF always stays in the report.
   const valuation = await getExpenseEndingBalanceBreakdown(fmtDateInput(addDays(to, -1)), filters.branchIds);
   const show = (list: { ref: string; cdf: number }[]) => `${list.slice(0, 6).map((m) => `${m.ref} ${money(m.cdf, "CDF")}`).join(", ")}${list.length > 6 ? ` +${list.length - 6} more` : ""}`;
-  const noRateNote = filters.currency === "USD" ? "" : [
+  // Reconciliation line: the USD figure the Faraj General Report shows for Expenses (each CDF expense at its own saved rate; an opening balance or rate-less expense at the active Finance rate).
+  const reconcileNote = !filters.currency && !filters.branchId ? ` — USD equivalent of this ending balance, as on the Faraj General Report: ${fmtUsdCell(valuation.usdEquivalent)} (each CDF expense at its own saved rate)` : "";
+  const noRateNote = filters.currency === "USD" ? "" : reconcileNote + [
     valuation.fallback.length ? ` — Valued at the active Finance rate ${money(valuation.financeRate ?? 0, "CDF")} per $1 (FALLBACK — no saved rate): ${show(valuation.fallback)}` : "",
     valuation.missing.length ? ` — No exchange rate at all (kept in CDF, excluded from USD): ${show(valuation.missing)}` : "",
   ].join("");
