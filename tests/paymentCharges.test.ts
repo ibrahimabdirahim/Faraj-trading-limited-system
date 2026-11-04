@@ -13,6 +13,7 @@ import { PAYMENT_CHARGES_CATEGORY } from "../lib/paymentCharges";
 import { getAvailableCash, getCashLedger, getApprovedCompanyExpensesTotal } from "../lib/metrics";
 import { getExpenseCategoryTotals } from "../lib/expenses";
 import { getGeneralReportExpenses } from "../lib/managementSummary";
+import { fmtDateInput } from "../lib/format";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
@@ -187,7 +188,7 @@ describe("through the real actions (real database)", () => {
       assert.equal(rows.length, 1, "exactly one expense");
       const e = rows[0];
       assert.deepEqual([e.status, e.currency, e.amount, e.category.name, e.affectsBranchBalance, e.sourceType, e.sourceId], ["approved", f.chargeCur, charge, PAYMENT_CHARGES_CATEGORY, false, f.sourceType, p.id], "linked, approved, General Expense in the charges category");
-      assert.equal(e.date.toISOString().slice(0, 10), f.date, "the payment's date");
+      assert.equal(fmtDateInput(e.date), f.date, "the payment's date");
       assert.match(e.notes, new RegExp(`REF-`), "the payment's reference is preserved");
       if (f.sourceType === "supplierPayment") assert.equal(e.branchId, branchId, "the payment's branch is preserved");
       const c1 = await cash();
@@ -296,7 +297,7 @@ describe("through the real actions (real database)", () => {
     assert.equal((await getGeneralReportExpenses({ range })).usd, g0.usd, "pending: nothing");
     await A().approveSupplierPayment(p.id);
     const g1 = await getGeneralReportExpenses({ range }); assert.ok(Math.abs(g1.usd - g0.usd - 2) < 1e-9, "General Report: +$2 once");
-    const rows = (await getCashLedger({ from: D("2026-09-10"), to: D("2026-09-11") })).filter((r) => r.date.toISOString().slice(0, 10) === "2026-09-10");
+    const rows = (await getCashLedger({ from: D("2026-09-10"), to: D("2026-09-11") })).filter((r) => fmtDateInput(r.date) === "2026-09-10");
     assert.equal(rows.filter((r) => r.type === "Supplier Payment" && r.outUsd === 12).length, 1, "the principal row");
     assert.equal(rows.filter((r) => r.type === "Company Expense" && r.outUsd === 2).length, 1, "the charge row, once");
     await A().unapproveSupplierPayment(p.id);
