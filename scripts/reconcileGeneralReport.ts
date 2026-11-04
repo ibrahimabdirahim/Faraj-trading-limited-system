@@ -1,10 +1,12 @@
 // READ-ONLY reconciliation: General Report Expenses / Transport vs the detailed reports vs an INDEPENDENT recomputation from the source rows.
 // Only SELECTs (Prisma findMany/findFirst) and the app's own read functions — nothing is written. Works against whatever DATABASE_URL points at (local OR production) and says which.
-// Usage (local or Render Shell):  npx tsx scripts/reconcileGeneralReport.ts        exit code 0 = everything reconciles, 1 = a difference was found
+// Usage (local or Render Shell):  npx tsx scripts/reconcileGeneralReport.ts        exit code 0 = everything reconciles, 1 = a difference was found, 2 = migration missing, 3 = deployment VERIFIED older (commit and/or missing valuation code), 4 = report layer could not be loaded (not proof of an old deployment)
+import Module from "module";
 import { prisma } from "../lib/db";
 import { fmtDateInput, fmtUsdCell } from "../lib/format";
+import { classifyDeployedCommit } from "../lib/deployVersion";
 // Loaded AFTER the preflight below, so a deployment that is missing newer code produces a clear message instead of an import crash.
-let getReportTable!: typeof import("../lib/reports").getReportTable;
+let getReportTable: typeof import("../lib/reports").getReportTable | null = null; let reportLayerError = "";
 let parseReportMoney!: typeof import("../lib/reportCellSort").parseReportMoney;
 let analyzeDriverOpeningBalances!: typeof import("../lib/driverOpeningAnalysis").analyzeDriverOpeningBalances;
 const f = (n: number, d = 2) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -32,12 +34,29 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
 
   // ================= PREFLIGHT 2 — is the deployed code the version this script reconciles?
   console.log("\n=== PREFLIGHT: deployed code version");
+  // Evidence 1 — deployment metadata: the deployed git commit (Render sets RENDER_GIT_COMMIT). Pure comparison with the known commit lists in lib/deployVersion.ts; needs no app code to load.
+  const dv = classifyDeployedCommit(process.env.RENDER_GIT_COMMIT);
+  console.log(`  deployment metadata : ${dv.verdict === "current" ? "✔ VERIFIED CURRENT" : dv.verdict === "older" ? "✖ VERIFIED OLDER" : dv.verdict === "unknown-commit" ? "? UNKNOWN COMMIT" : "? NO METADATA"} — ${dv.message}`);
+  // Evidence 2 — the valuation functions themselves. These modules carry no `server-only` marker, so they load under plain tsx. A module that loads but LACKS the functions is proof of old code; a module that
+  // fails to load for any other reason is an environment problem and proves nothing about the version.
+  let fnState: "present" | "absent" | "unverifiable" = "unverifiable", fnWhy = "";
   try {
     const exp = await import("../lib/expenses"), trn = await import("../lib/transport"); await import("../lib/rateResolution");
-    if (typeof exp.getExpenseEndingBalanceBreakdown !== "function" || typeof trn.getTransportOutstandingHistorical !== "function") throw new Error("historical-rate valuation functions not found");
-    ({ getReportTable } = await import("../lib/reports")); ({ parseReportMoney } = await import("../lib/reportCellSort")); ({ analyzeDriverOpeningBalances } = await import("../lib/driverOpeningAnalysis"));
-    console.log("  ✔ the historical-rate General Report code is deployed (rateResolution, expense and transport breakdowns present)\n");
-  } catch (e) { console.log(`  ✖ THE DEPLOYED CODE IS BEHIND this reconciliation (${e instanceof Error ? e.message.split("\n")[0] : "import failed"}). The production General Report is therefore NOT running the current valuation — that alone can explain a mismatch. Deploy the latest main, then re-run. Nothing was changed.`); process.exit(3); }
+    fnState = typeof exp.getExpenseEndingBalanceBreakdown === "function" && typeof trn.getTransportOutstandingHistorical === "function" ? "present" : "absent";
+  } catch (e) { fnWhy = e instanceof Error ? e.message.split("\n")[0] : "import failed"; fnState = /Cannot find module '\.\.?\/(lib\/)?rateResolution'|rateResolution/.test(fnWhy) && /Cannot find module/.test(fnWhy) ? "absent" : "unverifiable"; }
+  console.log(`  valuation functions : ${fnState === "present" ? "✔ present (getExpenseEndingBalanceBreakdown, getTransportOutstandingHistorical, rateResolution)" : fnState === "absent" ? "✖ ABSENT — the historical-rate valuation is not in the deployed code" : `? COULD NOT BE CHECKED (environment / module-resolution problem: ${fnWhy}) — this is NOT evidence of an old deployment`}`);
+  const verdict = dv.verdict === "older" || fnState === "absent" ? "OLDER" : dv.verdict === "current" && fnState === "present" ? "CURRENT" : fnState === "present" ? "PRESENT" : "UNKNOWN";
+  console.log(`  DEPLOYMENT VERIFICATION: ${verdict === "OLDER" ? "VERIFIED OLDER" : verdict === "CURRENT" ? "VERIFIED CURRENT (commit and code agree)" : verdict === "PRESENT" ? "valuation code PRESENT; deployed commit not established" : "UNKNOWN — version could not be established; the reconciliation below stands on its own and no conclusion about the deployment is drawn"}`);
+  if (verdict === "OLDER") { console.log("  ✖ The production General Report is therefore NOT running the current valuation — that alone can explain a mismatch. Deploy the latest main, then re-run. Nothing was changed."); process.exit(3); }
+  // (b) Load the report layer. lib/reports.ts reaches `import "server-only"` (via lib/permissions.ts), a marker only Next's bundler resolves — the package is NOT in production's node_modules. Answer that specifier with an
+  // inert in-process module (what Next itself does); nothing is installed or written. A failure here is a LOADING problem, not evidence of an old deployment (exit 4).
+  try {
+    const M = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown }; const realLoad = M._load;
+    M._load = function (this: unknown, request: string, ...rest: unknown[]) { return request === "server-only" ? {} : realLoad.call(this, request, ...rest); };
+    ({ getReportTable } = await import("../lib/reports"));
+    console.log("  ✔ the report layer loaded (the Next.js-only `server-only` marker was answered in-process; no file was written)\n");
+  } catch (e) { reportLayerError = e instanceof Error ? e.message.split("\n")[0] : "import failed"; console.log(`  ⚠ COULD NOT LOAD THE REPORT LAYER outside Next.js (${reportLayerError}). This is a loading limitation of this shell, NOT proof the deployment is old — the valuation code above IS present. The General-Report-vs-Detailed table will be skipped; every independent recomputation below still runs.\n`); }
+  ({ parseReportMoney } = await import("../lib/reportCellSort")); ({ analyzeDriverOpeningBalances } = await import("../lib/driverOpeningAnalysis"));
   const finRow = await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" } }); const fin = finRow && finRow.rate > 0 ? finRow.rate : null;
   console.log(`Active Finance rate (CDF per USD): ${fin ?? "NONE RECORDED — CDF with no saved rate cannot be converted"}${finRow ? `  (set ${fmtDateInput(finRow.effectiveAt)})` : ""}\n`);
 
@@ -131,6 +150,12 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
   console.log(`  approved expenses older than 3 years: ${oldExp}  | dated after today (not in the balance yet): ${futExp}  | transport obligations older than the Transport Report window: ${oldTr}${oldTr ? "  ← these ARE in the General Report but NOT in the default Transport Report total" : ""}\n`);
 
   // ================= COMPARISON (app functions)
+  if (!getReportTable) {
+    console.log("=== RECONCILIATION (USD equivalent) — General Report vs Detailed Report SKIPPED: the report layer could not be loaded in this shell.");
+    console.log(`  Independent recomputation from the source rows — Expenses ${f(eEq)} | Transport ${f(tEq)} (compare these with View → General Report in the app).`);
+    console.log("  Exit 4 = comparison not performed (a loading limitation, not a finding).");
+    process.exit(4);
+  }
   const general = await getReportTable("general", {});
   const gExp = parseReportMoney(general.rows.find((r) => r[0] === "Expenses")![1] as string)!, gTr = parseReportMoney(general.rows.find((r) => r[0] === "Transport")![1] as string)!;
   const dExpT = await getReportTable("company-expense", {}), dTrT = await getReportTable("transport", {});
