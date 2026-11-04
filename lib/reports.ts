@@ -1,7 +1,8 @@
 import { prisma } from "./db";
-import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getCanonicalCashWindow, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
+import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getCanonicalCashWindow, getCashHistorical, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
-import { getExpenseCategoryBalances } from "./expenses";
+import { getExpenseCategoryBalances, getExpenseEndingBalanceBreakdown } from "./expenses";
+import { getActiveFinanceRate } from "./rateResolution";
 import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "./cashReportLabels";
 import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
@@ -10,7 +11,7 @@ import { canAccessBranch, type BranchAccess } from "./branchAccess";
 import { getConfiguredTimezone, formatLocalDateStamp, civilTimeInZone } from "./timezone";
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
-import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel } from "./balanceReportTables";
+import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel, unconvertedCdfNote } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
@@ -1200,10 +1201,19 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   const openingNote = scoped || openingBalances.every((o) => o.amount === 0)
     ? ""
     : ` — Outstanding totals include the company Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")})`;
+  // How each CDF obligation was valued in the General Report (central rate resolution, lib/rateResolution.ts): at the rate saved on its source dispatch / purchase, else at the
+  // ACTIVE Finance rate (a fallback — named here), else not at all (named here, excluded from USD). The CDF always stays in the CDF columns.
+  const financeRate = await getActiveFinanceRate();
+  const noSource = transports.filter((t) => t.currency === "CDF" && t.outstanding !== 0 && !(t.sourceExchangeRate && t.sourceExchangeRate > 0));
+  const refs = (rows: typeof noSource) => `${rows.slice(0, 8).map((t) => `${transportNumber(t.seq)} ${money(t.outstanding, "CDF")}`).join(", ")}${rows.length > 8 ? ` +${rows.length - 8} more` : ""}`;
+  const noRateNote = noSource.length === 0 ? ""
+    : financeRate ? ` — Valued at the active Finance rate ${money(financeRate, "CDF")} per $1 (FALLBACK — no saved rate on the source dispatch/purchase): ${refs(noSource)}`
+    : ` — No exchange rate at all (kept in CDF, excluded from USD): ${refs(noSource)}`;
   const otherNote = (["CDF", "USD"] as const).flatMap((cur) => (otherApplied(cur) || otherExcess(cur)
     ? [`${cur}: "Other" driver payments ${money(otherApplied(cur) + otherExcess(cur), cur)}${otherExcess(cur) ? ` (${money(otherExcess(cur), cur)} beyond what was owed → driver credit)` : ""}`] : [])).join("; ");
   return {
-    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + (otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
+    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + noRateNote + (otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
+    ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
     totals: ["Total", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), paidTotal("USD"), paidTotal("CDF"), outstandingTotal("USD"), outstandingTotal("CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
     numericCols: [5, 6, 7, 8, 9, 10, 12],
@@ -1348,6 +1358,8 @@ async function customerSalesTable(filters: ReportFilters): Promise<ReportTableBa
       date: { gte: from, lt: to },
       ...(filters.customerId ? { customerId: filters.customerId } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
+      // a branch-restricted user's report lists only their branches' sales (filters.branchIds is the caller's access; undefined = all-branches)
+      ...(filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
     },
     // createdBy was fetched here but never read below — dropped entirely. customer only ever
     // needs .name.
@@ -1644,9 +1656,18 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const section = await buildExpenseBalanceSection(filters);
+  // Rate basis of the General Report's Expenses figure: each CDF expense at its OWN saved rate; an opening balance (or an expense saved without a rate) at the ACTIVE Finance rate — a fallback, named
+  // here — or, with no Finance rate at all, not converted (named here). The CDF always stays in the report.
+  const valuation = await getExpenseEndingBalanceBreakdown(fmtDateInput(addDays(to, -1)), filters.branchIds);
+  const show = (list: { ref: string; cdf: number }[]) => `${list.slice(0, 6).map((m) => `${m.ref} ${money(m.cdf, "CDF")}`).join(", ")}${list.length > 6 ? ` +${list.length - 6} more` : ""}`;
+  const noRateNote = filters.currency === "USD" ? "" : [
+    valuation.fallback.length ? ` — Valued at the active Finance rate ${money(valuation.financeRate ?? 0, "CDF")} per $1 (FALLBACK — no saved rate): ${show(valuation.fallback)}` : "",
+    valuation.missing.length ? ` — No exchange rate at all (kept in CDF, excluded from USD): ${show(valuation.missing)}` : "",
+  ].join("");
   return {
     slug: "company-expense", title: "Expenses Report",
-    subtitle: unboundedSubtitle(section.title, from, to, defaulted),
+    subtitle: unboundedSubtitle(section.title, from, to, defaulted) + noRateNote,
+    ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
     tableCaption: section.title, generatedAt: new Date(), columns: section.columns, rows: section.rows, totals: section.totals, numericCols: section.numericCols,
     resolvedFrom: from, resolvedTo: to,
   };
@@ -1736,13 +1757,28 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   // With no Opening Cash Balance the canonical window has no lower bound — label it from the
   // first real entry (or the shared default when the ledger is empty).
   const labelFrom = from ?? ledger[0]?.date ?? resolved.from;
+  // The CDF part of the closing balance that the General Report cannot value in USD (no historical rate stored on its source record) is named here, grouped by
+  // movement type — the full per-record list is getCashHistorical().missing. Only on the canonical (current cash position) view, whose closing IS Available Cash.
+  let noRateNote = "";
+  if (isCanonical) {
+    const h = await getCashHistorical();
+    // The two balances side by side, never combined; the General Report's Cash row is the native USD one while any CDF cannot be valued from a stored rate.
+    noRateNote = ` — Balances: ${money(h.balance.usd, "USD")} · ${money(h.balance.cdf, "CDF")}`;
+    if (h.missing.length > 0) {
+      const groups = new Map<string, { n: number; cdf: number }>();
+      for (const m of h.missing) { const g = groups.get(m.type) ?? { n: 0, cdf: 0 }; g.n++; g.cdf += m.cdf; groups.set(m.type, g); }
+      noRateNote += ` — CDF without a historical exchange rate, kept as CDF (net ${money(h.unconvertedCdf, "CDF")}); the General Report therefore shows the native USD balance only: ${[...groups].map(([type, g]) => `${type} ×${g.n} ${money(g.cdf, "CDF")}`).join(", ")}`;
+    }
+  }
   const subtitle = isCanonical
-    ? `${CASH_REPORT_CURRENT_LABEL} — Cash Window ${rangeLabel(labelFrom, to)}`
+    ? `${CASH_REPORT_CURRENT_LABEL} — Cash Window ${rangeLabel(labelFrom, to)}${noRateNote}`
     : filters.branchId || filters.supplierId
       ? unboundedSubtitle("Cash movements and running balances in USD and CDF", labelFrom, to, defaulted)
       : `${CASH_REPORT_CUSTOM_LABEL} — ${rangeLabel(labelFrom, to)} (${CASH_REPORT_CUSTOM_NOTE})`;
   return {
     slug: "cash", title: "Faraj Cash Flow", subtitle,
+    // A CSV has no heading, so the balances / unconverted-CDF information also travels as a Note row (the other outputs carry it in the subtitle).
+    ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7],
     resolvedFrom: labelFrom, resolvedTo: to,
   };
@@ -1766,7 +1802,8 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "declarer-balance", title: "Declarer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Declarer owes us, Positive = We owe Declarer`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Declarer owes us, Positive = We owe Declarer${unconvertedCdfNote(balances)}`,
+    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }

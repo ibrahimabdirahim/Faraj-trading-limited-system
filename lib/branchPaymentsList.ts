@@ -27,7 +27,7 @@ export type BranchPaymentMergedRow = {
   settlementDirection: string; flowDirection: string; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
   charges: number; chargesCurrency: string; // optional bank / transaction charges (2026-10-30); 0 for a Daily-Report reference row
-  status: string; locked: boolean; createdByName: string;
+  status: string; locked: boolean; createdByName: string; createdById: string | null;
   // The linked Daily Report's own status when this payment is part of that day's reporting
   // ("Via Daily Report · Pending/Approved" on screen); null when the payment stands alone.
   reportingStatus: "approved" | "pending" | null;
@@ -50,7 +50,7 @@ export async function fetchMergedBranchPayments(access: BranchAccess, take: numb
     amountCdf: p.amountCdf, amountUsd: p.amountUsd,
     settlementDirection: p.settlementDirection, flowDirection: p.flowDirection, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, charges: p.charges, chargesCurrency: p.chargesCurrency,
-    status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—",
+    status: p.status, locked: p.locked, createdByName: p.createdBy?.name ?? "—", createdById: p.createdById,
     reportingStatus: p.dailyReport ? (p.dailyReport.status === "approved" ? "approved" : "pending") : null,
     isReference: false,
   }));
@@ -59,7 +59,7 @@ export async function fetchMergedBranchPayments(access: BranchAccess, take: numb
       id: r.id, version: r.version, seq: 0, branchId: r.branchId, branchName: r.branch.name, date: fmtDateInput(r.date),
       amountCdf: r.cashCdf, amountUsd: r.cashUsd, settlementDirection: "none", flowDirection: "branch_to_us", exchangeRate: null,
       method: "", referenceNumber: "", notes: r.note, charges: 0, chargesCurrency: "CDF",
-      status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—",
+      status: r.status, locked: r.locked, createdByName: r.createdBy?.name ?? "—", createdById: r.createdById,
       reportingStatus: null, isReference: true,
     });
   }

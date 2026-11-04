@@ -317,7 +317,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
 
     tasks.push(
       prisma.customerSale.findMany({
-        where: { voidedAt: null, ...keywordWhere(keywords, (k) => [
+        where: { voidedAt: null, ...branchWhere(access), ...keywordWhere(keywords, (k) => [
           { customer: { name: ci(k) } }, { referenceNumber: ci(k) }, { notes: ci(k) },
         ]) },
         include: { customer: true },

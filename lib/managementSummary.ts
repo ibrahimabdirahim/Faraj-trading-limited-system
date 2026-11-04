@@ -4,14 +4,18 @@
 // Inventory page, Finance page). Nothing here recalculates a balance, reinterprets a sign, or
 // introduces a second formula — this file only sums/groups numbers that already exist, for one
 // dashboard-level "at a glance" view. See each function's own home file for the real math.
-import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash, sumBalances } from "./metrics";
+import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash, sumBalances, getCashHistorical, type CashHistoricalBreakdown } from "./metrics";
 import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
 import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { convertOneWay } from "./currencySettlementMath";
-import { getTransportBalance } from "./transport";
-import { prisma } from "./db";
+import { getTransportBalance, getTransportOutstandingHistorical, type TransportHistoricalBreakdown } from "./transport";
+import type { RateUsage } from "./rateResolution";
+import { getExpenseReportEndingBalances, getExpenseEndingBalanceBreakdown, type ExpenseHistoricalBreakdown } from "./expenses";
+import { getConfiguredTimezone } from "./timezone";
+import { fmtDateInput, todayInZone, roundCents } from "./format";
+import { addDays } from "./metrics";
 
 export type CurrencyAmount = { cdf: number; usd: number };
 
@@ -132,6 +136,9 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
 export type GeneralReportUsd = {
   suppliers: number; branches: number; customers: number; declarers: number;
   centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number; variance: number;
+  // Expenses / Transport are valued at the rates stored on their own records (2026-11-04). What had no stored rate, record by record, so it can be audited.
+  rateBasis: { financeRate: number | null; expenses: { fallback: ExpenseHistoricalBreakdown["fallback"]; usage: RateUsage }; transport: { fallback: TransportHistoricalBreakdown["fallback"]; usage: RateUsage } };
+  historicalMissing: { expenses: ExpenseHistoricalBreakdown["missing"]; transport: TransportHistoricalBreakdown["missing"]; cash: CashHistoricalBreakdown["missing"] };
   // 2026-10-01 accuracy audit — explicit handling of a MISSING current exchange rate. When no
   // ExchangeRate row exists, every "no historical basis → current rate" conversion (this function's
   // own Expenses/Cash/Transport conversion, and the Central/Declarer Stock fallback buckets inside
@@ -168,37 +175,17 @@ export type GeneralReportUsd = {
 // (lib/distribution.ts) and getDeclarerStockRows (lib/declarers.ts) already use for their own
 // no-historical-basis buckets — never a hardcoded rate, never today's rate substituted for a real
 // historical one that exists elsewhere.
-// The General Report's Expenses row, built from the SAME records the Expenses module manages (2026-10-29): every APPROVED
-// CompanyExpense — Expense Settlement AND General Expense, both tabs of the sidebar Expenses page (owner decision 2026-10-29) (draft/submitted/rejected/cancelled never count — the status rule getApprovedCompanyExpensesTotal and the
-// Expenses page KPIs use), dated inside the selected period when there is one (`range.to` exclusive, like every report range),
-// and — for a branch-restricted caller — only the caller's branches (the getCompanyExpenses scope; a company-wide expense is
-// then excluded, exactly as on the Expenses page). Each expense is converted on its OWN terms: USD as is; CDF at the rate stored
-// on that expense when it has one (branch-scoped expenses snapshot it), otherwise at the current company rate (the documented
-// no-historical-basis fallback); with neither, its CDF is reported as unconverted — never a guessed rate. One query, one pass over
-// the rows (no join that could repeat an expense), so the total reconciles to the underlying records.
-export async function getGeneralReportExpenses(scope: { range?: { from: Date; to: Date }; branchIds?: string[] }): Promise<{ usd: number; unconvertedCdf: number }> {
-  const [rows, current] = await Promise.all([
-    prisma.companyExpense.findMany({
-      where: {
-        status: "approved",
-        ...(scope.range ? { date: { gte: scope.range.from, lt: scope.range.to } } : {}),
-        ...(scope.branchIds ? { branchId: { in: scope.branchIds } } : {}),
-      },
-      select: { amount: true, currency: true, exchangeRate: true, affectsBranchBalance: true, balanceEffect: true },
-    }),
-    getCurrentExchangeRate(),
-  ]);
-  const currentRate = current && current.rate > 0 ? current.rate : null;
-  let usd = 0, unconvertedCdf = 0;
-  for (const e of rows) {
-    // The REPORTS' direction (same as the Expenses page statement, lib/expensesReport.ts): a settlement subtracts; a general expense adds unless recorded as Decrease.
-    const sign = e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1;
-    if (e.currency === "USD") { usd += sign * e.amount; continue; }
-    const rate = e.exchangeRate && e.exchangeRate > 0 ? e.exchangeRate : currentRate;
-    const converted = convertOneWay(e.amount, "CDF", rate);
-    if (converted === null) unconvertedCdf += sign * e.amount; else usd += sign * converted;
-  }
-  return { usd, unconvertedCdf };
+// The General Report's Expenses row (historical-rate rule, 2026-11-04): the Expense Report's final Ending Balance (getExpenseReportEndingBalances — the
+// stored openings + every approved expense through the as-of day, signed by the Reports' rule) valued at each record's OWN stored exchange rate
+// (getExpenseEndingBalanceBreakdown, lib/expenses.ts): USD as is + every CDF movement ÷ the CDF-per-USD rate stored on that expense. NEVER the current
+// company rate. A CDF amount with no recorded rate (an opening balance, a General Expense entered without one) stays out of the USD figure, is reported
+// in `unconvertedCdf` / `missing`, and is never guessed. With a period, the as-of day is the period's last day (`range.to` is exclusive); otherwise today.
+// A branch-restricted caller gets the report's own branch-bounded figure.
+export async function getGeneralReportExpenses(scope: { range?: { from: Date; to: Date }; branchIds?: string[] }): Promise<{ usd: number; unconvertedCdf: number; balance: { CDF: number; USD: number }; convertedCdf: number; missing: ExpenseHistoricalBreakdown["missing"]; fallback: ExpenseHistoricalBreakdown["fallback"]; rateUsage: RateUsage }> {
+  const tz = await getConfiguredTimezone();
+  const asOf = scope.range ? fmtDateInput(addDays(scope.range.to, -1)) : todayInZone(tz);
+  const [balance, breakdown] = await Promise.all([getExpenseReportEndingBalances(asOf, scope.branchIds), getExpenseEndingBalanceBreakdown(asOf, scope.branchIds)]);
+  return { usd: breakdown.usdEquivalent, unconvertedCdf: balance.CDF - breakdown.convertedCdf, balance, convertedCdf: breakdown.convertedCdf, missing: breakdown.missing, fallback: breakdown.fallback, rateUsage: breakdown.rateUsage };
 }
 
 export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { range?: { from: Date; to: Date }; branchIds?: string[] }): Promise<GeneralReportUsd> {
@@ -210,15 +197,21 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
   const declarers = summary.declarers.usd;
   const centralStock = summary.centralStock.usd;
   const declarerStock = summary.declarerStock.usd;
-  // With a scope (every real caller) Expenses come straight from the approved expense records; without one, the live all-time
-  // total from the summary, as before.
-  const scopedExpenses = scope ? await getGeneralReportExpenses(scope) : null;
-  const expenses = scopedExpenses ? scopedExpenses.usd : toUsd(summary.expenses);
-  const cash = toUsd(summary.cash);
+  // Expenses: the Expense Report's final Ending Balances (getGeneralReportExpenses above), whether or not a scope is passed.
+  const scopedExpenses = await getGeneralReportExpenses(scope ?? {});
+  const expenses = scopedExpenses.usd;
+  // Cash (2026-11-04): getCashHistorical, lib/metrics.ts — the same calculation as the Cash Report. The NATIVE USD balance while any CDF cannot be valued from a stored historical
+  // rate (never a partial conversion, never today's rate); the full USD equivalent only once every CDF unit has one. The CDF stays in the Cash Report, identified as unconverted.
+  const historicalCash = await getCashHistorical();
+  const cash = historicalCash.generalReportUsd;
   // Transport has no per-transaction historical rate concept either (Transport.exchangeRate
   // doesn't exist — it's single-currency, see its own schema comment) — same current-rate
   // fallback as Expenses/Cash above, never a hardcoded or fabricated rate.
-  const transport = toUsd(summary.transport);
+  // Transport (historical-rate rule, 2026-11-04): the All Transport Report's final Outstanding, in THAT report's sign (positive = still owed), valued at the
+  // exchange rate stored on each obligation's own source (Declarer Dispatch / purchase) — getTransportOutstandingHistorical, lib/transport.ts. Never the
+  // current company rate; CDF with no stored rate is reported in `unconvertedCdf`, not converted.
+  const historicalTransport = await getTransportOutstandingHistorical();
+  const transport = historicalTransport.usdEquivalent + 0;
   // With no current rate, a stock row's `.cdf` is exactly its CDF-native value (the USD→CDF side of
   // the fallback also converted nothing) and its `.usd` exactly its USD-native value — so `.cdf` IS
   // the amount the USD figure left out. Expenses/Cash/Transport's `.cdf` is their real CDF pool.
@@ -229,11 +222,15 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
     // Variance — a plain USD sum-check across every row above, never a new accounting rule (same
     // "dimensionally consistent to sum, never raw CDF added to USD" reasoning generalTable's own
     // pre-2026-09-19 comment already established).
-    variance: suppliers + branches + customers + declarers + centralStock + declarerStock + expenses + cash + transport,
+    // Variance = the sum of the rows AS DISPLAYED (each to the cent), so the page, Print, PDF, Excel and CSV always add up exactly.
+    variance: roundCents([suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport].reduce((a, v) => a + roundCents(v), 0)),
     rateMissing,
+    historicalMissing: { expenses: scopedExpenses.missing, transport: historicalTransport.missing, cash: historicalCash.missing },
+    // Which records were valued at the ACTIVE Finance rate because they carry no rate of their own (identified, never silent) and how much CDF each rate level valued.
+    rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage } },
     unconvertedCdf: {
       suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
-      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: scopedExpenses ? scopedExpenses.unconvertedCdf : left(summary.expenses), cash: left(summary.cash), transport: left(summary.transport),
+      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: historicalTransport.unconvertedCdf + 0,
     },
   };
 }

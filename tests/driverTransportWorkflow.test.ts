@@ -244,7 +244,8 @@ describe("payments & status (21–26), edit/duplicates (12, 22–23, 36)", () =>
 
   test("source: edit/lock/payment rules are the existing ones — locked dispatches can't be edited, a paid obligation can't change currency or drop below what was paid, payments can't exceed outstanding", () => {
     const actions = code("app/actions.ts");
-    assert.match(actions, /if \(existing\.locked\) return \{ ok: false, error: "This dispatch is approved and locked — unapprove it first to edit it\." \};/);
+    // 2026-11-05: an approved dispatch is no longer refused outright — it is edited through the protected reconciliation (stock re-validated under locks, transport updated in place, audited).
+    assert.match(actions, /const approvedEdit = existing\.locked \|\| existing\.status === "approved";/);
     const lib = code("lib/lineTransport.ts");
     assert.match(lib, /Transport payments have already been recorded in \$\{existing\.currency\} — the transport currency can't be changed\./);
     assert.match(lib, /if \(amount < paid\) throw new LineTransportError/);
@@ -438,7 +439,8 @@ describe("regression (43–50): company totals, statement, opening balance uncha
   test("source: no accounting module reads Driver; stock costing, supplier/customer/branch balances and cash flow are untouched by this ticket", () => {
     for (const f of ["lib/stockCosting.ts", "lib/distribution.ts", "lib/centralStockPrice.ts", "lib/accountSigns.ts", "lib/cashWindow.ts"]) assert.doesNotMatch(read(f), /driver/i, f);
     assert.doesNotMatch(read("lib/metrics.ts"), /getDriverProfile|foldTransportByDriver/);
-    // The transport balance every other system reads is still foldTransportTotals, untouched.
-    assert.match(code("lib/transport.ts"), /const totals = foldTransportTotals\(rows, openingBalances, foldDriverOtherPayments\(otherPayments\)\);\n\s+const cdf = -\(totals\.find/);
+    // The transport balance every other system reads is still foldTransportTotals, untouched (2026-11-03: now through getTransportReportOutstanding, the Transport Report's final Outstanding, which getTransportBalance only negates).
+    assert.match(code("lib/transport.ts"), /const totals = foldTransportTotals\(rows, openingBalances, foldDriverOtherPayments\(otherPayments\)\);\n\s+return \{ CDF: totals\.find/);
+    assert.match(code("lib/transport.ts"), /return \{ cdf: -o\.CDF \+ 0, usd: -o\.USD \+ 0, count: o\.count \};/);
   });
 });

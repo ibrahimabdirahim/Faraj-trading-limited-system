@@ -26,6 +26,7 @@ export type SaleRow = {
   id: string; version: number; seq: number; customerId: string; customerName: string; date: string; referenceNumber: string;
   amountCdf: number; amountUsd: number; currency: string; exchangeRate: number | null; notes: string; createdByName: string;
   stockAccounted: boolean;
+  branchId: string | null; branchName: string | null; // null = a company-wide (historical or all-branches) sale
   lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number; lineTotal: number }[];
   voided: boolean; voidReason: string;
 };
@@ -52,8 +53,8 @@ function saleEffectOf(r: { amountCdf: number; amountUsd: number; exchangeRate: n
 // hard "Delete" button (unlike PurchasesTable's own unified void-or-delete shortcut), since the
 // spec never asks for one; deleteCustomerSale stays available server-side as a safety valve for
 // an already-voided row, without a dedicated UI hook in this pass.
-function RowActions({ row, customers, products, canCreateProduct, canEdit, canDelete, onVoided, tz }: {
-  row: SaleRow; customers: Customer[]; products: ProductOption[]; canCreateProduct: boolean; canEdit: boolean; canDelete: boolean;
+function RowActions({ row, customers, products, canCreateProduct, canEdit, canDelete, onVoided, tz, branches, allBranches }: {
+  row: SaleRow; customers: Customer[]; products: ProductOption[]; canCreateProduct: boolean; canEdit: boolean; canDelete: boolean; branches: { id: string; name: string }[]; allBranches: boolean;
   onVoided: (id: string) => void; tz: string;
 }) {
   const [showView, setShowView] = useState(false);
@@ -63,8 +64,8 @@ function RowActions({ row, customers, products, canCreateProduct, canEdit, canDe
       <button type="button" className="icon-btn" title="View" aria-label="View" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {!row.voided && canEdit && (
         <RecordSaleForm
-          customers={customers} products={products} canCreateProduct={canCreateProduct} tz={tz}
-          sale={{
+          customers={customers} products={products} canCreateProduct={canCreateProduct} tz={tz} branches={branches} allBranches={allBranches}
+          sale={{ branchId: row.branchId,
             id: row.id, version: row.version, customerId: row.customerId, date: row.date, referenceNumber: row.referenceNumber,
             currency: row.currency, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines, stockAccounted: row.stockAccounted,
           }}
@@ -91,8 +92,8 @@ function RowActions({ row, customers, products, canCreateProduct, canEdit, canDe
   );
 }
 
-export default function SalesTable({ rows: initialRows, customers, canEdit, canDelete, canExport, products, canCreateProduct, tz }: {
-  rows: SaleRow[]; customers: Customer[]; canEdit: boolean; canDelete: boolean; canExport?: boolean;
+export default function SalesTable({ rows: initialRows, customers, canEdit, canDelete, canExport, products, canCreateProduct, tz, branches = [], allBranches = true }: {
+  rows: SaleRow[]; customers: Customer[]; canEdit: boolean; canDelete: boolean; canExport?: boolean; branches?: { id: string; name: string }[]; allBranches?: boolean;
   products: ProductOption[]; canCreateProduct: boolean; tz: string;
 }) {
   const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
@@ -187,14 +188,14 @@ export default function SalesTable({ rows: initialRows, customers, canEdit, canD
                   <tr key={r.id}>
                     <td className="t-sub">#{1000 + r.seq}</td>
                     <td className="num">{fmtDate(r.date)}</td>
-                    <td className="t-name">{r.customerName}</td>
+                    <td className="t-name">{r.customerName}{r.branchName && <div className="t-sub">{r.branchName}</div>}</td>
                     <td className="t-sub">{productSummary(r)}</td>
                     <td className="num">{fmt(totalQty)}</td>
                     <td className="num">{eff.usd > 0 ? `$${fmt(eff.usd, 2)}` : "—"}</td>
                     <td className="num">{eff.cdf > 0 ? `${fmt(eff.cdf)} FC` : "—"}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td>{r.voided ? <span className="status blocked" title={r.voidReason}><i />Voided</span> : <span className="status approved"><i />Active</span>}</td>
-                    <td><RowActions row={r} customers={customers} products={products} canCreateProduct={canCreateProduct} canEdit={canEdit} canDelete={canDelete} onVoided={handleVoided} tz={tz} /></td>
+                    <td><RowActions row={r} customers={customers} products={products} canCreateProduct={canCreateProduct} canEdit={canEdit} canDelete={canDelete} onVoided={handleVoided} tz={tz} branches={branches} allBranches={allBranches} /></td>
                   </tr>
                 );
               })}

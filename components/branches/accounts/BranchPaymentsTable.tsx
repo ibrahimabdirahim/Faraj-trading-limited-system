@@ -33,6 +33,8 @@ export type BranchPaymentRow = {
   method: string; referenceNumber: string; notes: string;
   charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
   status: string; locked: boolean; createdByName: string;
+  // Branch Manager pages only: recorded by the signed-in manager (server re-checks ownership, branch and pending status — this only decides which buttons show).
+  createdById?: string | null; mine?: boolean;
   // "approved" | "pending" when this payment also counts toward that branch/day's Daily Report
   // reporting (and, once approved, the Dashboard) — null when it doesn't (see
   // BranchPayment.dailyReportId's own schema comment for the disclosed cases: a manually-typed
@@ -102,7 +104,7 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
-      {!row.locked && canEdit && (
+      {!row.locked && (canEdit || (row.mine && row.status === "pending")) && (
         <RecordBranchPaymentForm
           branches={branches}
           tz={tz}
@@ -115,9 +117,9 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row
       )}
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.locked ? (
-        canEdit && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
+        canApprove && <button className="icon-btn" title="Unapprove to edit/delete" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>
       ) : (
-        canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
+        (canDelete || (row.mine && row.status === "pending")) && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>
       )}
       {confirmDelete && (
         <ConfirmDeleteModal

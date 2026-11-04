@@ -82,12 +82,17 @@ describe("who may submit (real actions, default Branch Manager grants)", () => {
     as(fx!.bm); const res = await A().submitBranchGoodsDispatch(planted.id); assert.equal(res.ok, false); assert.equal((await row(planted.id)).status, "draft");
   });
 
-  test("5+6: submitting grants no approval and no general edit — approve, unapprove, reject, cancel and delete all stay refused", async (t) => {
+  test("5+6: submitting grants no approval — approve, unapprove and reject stay refused; the manager may cancel/delete only their OWN (2026-11-05), never another user's", async (t) => {
     if (!ok) return t.skip(why);
     const r = await record(fx!.bm, fx!.priced, 4); as(fx!.bm); await A().submitBranchGoodsDispatch(r.id!);
     await assert.rejects(A().approveBranchGoodsDispatch(r.id!), PERMISSION); await assert.rejects(A().unapproveBranchGoodsDispatch(r.id!), PERMISSION);
-    await assert.rejects(A().rejectBranchGoodsDispatch(r.id!, "x"), PERMISSION); await assert.rejects(A().cancelBranchGoodsDispatch(r.id!, "x"), PERMISSION); await assert.rejects(A().deleteBranchGoodsDispatch(r.id!, "x"), PERMISSION);
+    await assert.rejects(A().rejectBranchGoodsDispatch(r.id!, "x"), PERMISSION);
     assert.equal((await row(r.id!)).status, "submitted");
+    // another user's record: the same actions are refused for this manager, and nothing changes
+    const theirs = await record(fx!.bm2, fx!.priced, 5); as(fx!.bm);
+    assert.equal((await A().cancelBranchGoodsDispatch(theirs.id!, "x")).ok, false); assert.equal((await A().deleteBranchGoodsDispatch(theirs.id!, "x")).ok, false); assert.equal((await row(theirs.id!)).status, "draft");
+    // their OWN submitted dispatch (still awaiting approval): cancel works; delete then needs the password and the cancelled status
+    assert.equal((await A().cancelBranchGoodsDispatch(r.id!, "mine")).ok, true); assert.equal((await row(r.id!)).status, "cancelled");
   });
 
   test("7+8: a viewer cannot submit; an admin (branches:edit) still submits any draft and approves as before", async (t) => {

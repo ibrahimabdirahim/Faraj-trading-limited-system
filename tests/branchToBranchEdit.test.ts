@@ -99,7 +99,7 @@ describe("Branch-to-Branch Payment: edit while pending", () => {
     const form = fs.readFileSync("components/branches/accounts/RecordBranchToBranchPaymentForm.tsx", "utf8");
     assert.match(form, /transfer \? await updateBranchToBranchPayment\(\{ \.\.\.payload, id: transfer\.id, version: transfer\.version \}\) : await createBranchToBranchPayment\(payload\)/);
     const actions = fs.readFileSync("app/actions.ts", "utf8");
-    assert.match(actions, /export async function updateBranchToBranchPayment[\s\S]*?requirePermission\("branches", "edit"\)/);
+    assert.match(actions, /export async function updateBranchToBranchPayment[\s\S]*?requireBranchTxnEditor\("edit"\)/); // branches:edit, or a Branch Manager's own pending record (2026-11-05)
     assert.match(actions, /where: \{ id: input\.id, version: input\.version, status: "pending", locked: false \}/);
   });
 });

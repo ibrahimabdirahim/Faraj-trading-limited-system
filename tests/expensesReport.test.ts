@@ -194,7 +194,7 @@ describe("1. statement (pure) — BBF, running balance, current balance; one sta
     assert.match(lib, /return r\.affectsBranchBalance \? -r\.amount : expenseBalanceEffect\(r\);/, "a settlement subtracts; a general expense keeps its recorded direction");
     assert.match(lib, /running \+= statementEffect\(r\);/, "each line moves the balance by the report's own rule");
     const fold = code("lib/expenses.ts");
-    assert.match(fold, /const effectOf = \(e: \{ amount: number; balanceEffect: string; affectsBranchBalance: boolean \}\) => \(filters\.settlementSubtracts && e\.affectsBranchBalance \? -e\.amount : expenseBalanceEffect\(e\)\);[\s\S]*?const effect = effectOf\(e\);\s*if \(existing\) \{ existing\.periodActivity \+= effect; existing\.endingBalance \+= effect; continue; \}/, "the canonical fold: the stored direction, plus the report-only settlementSubtracts switch (off by default, 2026-10-29)");
+    assert.match(fold, /const effectOf = \(e: \{ amount: number; balanceEffect: string; affectsBranchBalance: boolean \}\) => \(filters\.settlementSubtracts \? expenseReportEffect\(e\) : expenseBalanceEffect\(e\)\);[\s\S]*?const effect = effectOf\(e\);\s*if \(existing\) \{ existing\.periodActivity \+= effect; existing\.endingBalance \+= effect; continue; \}/, "the canonical fold: the stored direction, plus the report-only settlementSubtracts switch (off by default, 2026-10-29)");
     assert.equal((fold.match(/\? -e\.amount/g) ?? []).length, 2, "the stored-direction rule plus the one report-only settlementSubtracts switch — no other sign rule in the canonical reader");
   });
 });

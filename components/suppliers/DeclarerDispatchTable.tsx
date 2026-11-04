@@ -69,12 +69,15 @@ function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, c
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View" aria-label="View" onClick={() => setViewing(true)}><Icon name="eye" size={15} /></button>
-      {!row.locked && canEdit && (
+      {canEdit && row.locked && !canApprove && (
+        <button className="icon-btn" disabled aria-disabled="true" title="Editing an approved dispatch requires both Inventory: Edit and Inventory: Approve permissions. Ask an inventory approver to make this change." aria-label="Edit unavailable — approved dispatch"><Icon name="lock" size={15} /></button>
+      )}
+      {canEdit && (!row.locked || canApprove) && (
         <DeclarerDispatchForm
           declarers={declarers}
           drivers={drivers}
           tz={tz}
-          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, reference: row.reference, notes: row.notes, lines: row.lines, transports: row.transports }}
+          dispatch={{ id: row.id, declarerId: row.declarerId, driverId: row.driverId, date: row.date, arrivalDate: row.arrivalDate, reference: row.reference, notes: row.notes, exchangeRate: row.exchangeRate, approved: row.locked, lines: row.lines, transports: row.transports }}
           canRecordTransport={canCreateTransport}
           currentRate={currentRate}
           trigger={<button className="icon-btn" title="Edit" aria-label="Edit"><Icon name="edit" size={15} /></button>}
@@ -88,7 +91,7 @@ function RowActions({ row, declarers, drivers, canApprove, canEdit, canDelete, c
         />
       )}
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
-      {row.locked && canEdit && <button className="icon-btn" title="Unapprove to edit/void" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
+      {row.locked && canApprove && <button className="icon-btn" title="Unapprove to edit/void" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
       {!row.locked && canDelete && <button className="icon-btn" title="Void" aria-label="Void" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>}
       {confirmDelete && (
         <ConfirmDeleteModal

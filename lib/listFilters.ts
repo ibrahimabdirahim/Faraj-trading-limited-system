@@ -136,8 +136,10 @@ export function goodsReceivedWhere(filters: GoodsReceivedExportFilters, access: 
 // ONE filter definition shared by getCustomerSalesPage (the on-screen list) and getCustomerSalesExportData
 // (totals + export), so a search can never match a different set of rows in the list than in
 // the totals/export. Authorization scope is part of it, never optional.
-export function customerSalesWhere(filters: CustomerSalesExportFilters): Prisma.CustomerSaleWhereInput {
+export function customerSalesWhere(filters: CustomerSalesExportFilters, access: BranchAccess): Prisma.CustomerSaleWhereInput {
   return {
+    // A branch-restricted user sees ONLY sales of their assigned branches — never another branch's, never a company-wide (branchId NULL) sale. All-branches users: unfiltered, as before.
+    ...branchWhere(access),
     ...(filters.from || filters.to ? { date: { ...(filters.from ? { gte: parseBusinessDate(filters.from) } : {}), ...(filters.to ? { lte: endOfBusinessDate(filters.to) } : {}) } } : {}),
     ...(filters.q ? { OR: [{ customer: { name: { contains: filters.q, mode: "insensitive" } } }, { referenceNumber: { contains: filters.q, mode: "insensitive" } }] } : {}),
   };

@@ -1,3 +1,4 @@
+import { branchWhere, canAccessBranch, type BranchAccess } from "./branchAccess";
 import type { Prisma } from "@prisma/client";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { customerSaleAccountSign, customerPaymentAccountSign, openingBalanceSign } from "./accountSigns";
@@ -201,9 +202,9 @@ export type CustomerSaleOption = {
 // The Receive Payment form's own "Related Sale" picker — every non-voided sale for THIS customer,
 // each with its own real Product/Qty/Price breakdown (never re-derived client-side). Mirrors
 // getDeclarerPurchaseOptions exactly. Ordered newest-first.
-export async function getCustomerSaleOptions(customerId: string): Promise<CustomerSaleOption[]> {
+export async function getCustomerSaleOptions(customerId: string, access?: BranchAccess): Promise<CustomerSaleOption[]> {
   const sales = await prisma.customerSale.findMany({
-    where: { customerId, voidedAt: null },
+    where: { customerId, voidedAt: null, ...(access ? branchWhere(access) : {}) }, // a branch-restricted user is offered only their branches' sales
     orderBy: { date: "desc" },
     include: { lines: true },
   });
@@ -216,9 +217,10 @@ export async function getCustomerSaleOptions(customerId: string): Promise<Custom
 
 // Lean lookup for a single sale's own product breakdown (payment detail view, statement rows) —
 // same shape as one entry of getCustomerSaleOptions, without fetching every other sale.
-export async function getSaleLinesForSale(saleId: string): Promise<{ referenceNumber: string; currency: string; exchangeRate: number | null; amountCdf: number; amountUsd: number; lines: SaleLine[] } | null> {
+export async function getSaleLinesForSale(saleId: string, access?: BranchAccess): Promise<{ referenceNumber: string; currency: string; exchangeRate: number | null; amountCdf: number; amountUsd: number; lines: SaleLine[] } | null> {
   const s = await prisma.customerSale.findUnique({ where: { id: saleId }, include: { lines: true } });
   if (!s) return null;
+  if (access && !canAccessBranch(access, s.branchId)) return null; // outside the caller's branches (or company-wide while the caller is branch-restricted): not shown
   return {
     // exchangeRate — the SALE's own stored rate, for display of its unit prices in the other currency.
     referenceNumber: s.referenceNumber, currency: s.currency, exchangeRate: s.exchangeRate, amountCdf: s.amountCdf, amountUsd: s.amountUsd,
@@ -245,7 +247,7 @@ export type CustomerDetail = {
   }[];
 };
 
-export async function getCustomerDetail(customerId: string): Promise<CustomerDetail | null> {
+export async function getCustomerDetail(customerId: string, access?: BranchAccess): Promise<CustomerDetail | null> {
   const c = await prisma.customer.findUnique({
     where: { id: customerId },
     include: {
@@ -265,7 +267,8 @@ export async function getCustomerDetail(customerId: string): Promise<CustomerDet
     customerType: c.customerType, status: c.status, notes: c.notes,
     openingCdf, openingUsd, openingEffectiveDate: c.openingBalance ? fmtDateInput(c.openingBalance.effectiveDate) : null, openingNote: c.openingBalance?.notes ?? "",
     soldCdf, soldUsd, paidCdf, paidUsd, balanceCdf, balanceUsd,
-    sales: c.sales.map((s) => ({
+    // The Sales tab lists only the sales this caller may see (a branch-restricted user: their branches' sales). The BALANCE above is the customer's full, unscoped canonical fold — never filtered.
+    sales: c.sales.filter((s) => !access || canAccessBranch(access, s.branchId)).map((s) => ({
       id: s.id, seq: s.seq, date: fmtDateInput(s.date), referenceNumber: s.referenceNumber, currency: s.currency, exchangeRate: s.exchangeRate,
       amountCdf: s.amountCdf, amountUsd: s.amountUsd, voided: !!s.voidedAt, voidReason: s.voidReason,
       lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),

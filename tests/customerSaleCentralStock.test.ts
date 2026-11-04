@@ -261,7 +261,7 @@ describe("wiring (source) — the canonical architecture, reused, nothing parall
   });
   test("updateCustomerSale: a stock-accounted sale is re-gated with its OWN lines released, under WAREHOUSE_STOCK; a historical sale stays a financial record (no lock, no gate, never retro-deducted)", () => {
     const b = fnBody(actions, "updateCustomerSale");
-    assert.match(b, /select: \{ voidedAt: true, stockAccounted: true, lines: \{ select: \{ productId: true, quantity: true \} \} \}/);
+    assert.match(b, /select: \{ voidedAt: true, stockAccounted: true, branchId: true, lines: \{ select: \{ productId: true, quantity: true \} \} \}/);
     assert.match(b, /if \(voidCheck\.stockAccounted\) \{\s*const stock = await checkCentralStockAvailability\(lines, \{ client: tx, release: voidCheck\.lines \}\);\s*if \(!stock\.ok\) throw new RejectedError\(stock\.error\);\s*\}/);
     assert.match(b, /sale = central \? await withAdvisoryLock\(LOCK\.WAREHOUSE_STOCK, central\.id, runUpdate\) : await prisma\.\$transaction\(runUpdate\);/);
     const written = b.slice(b.indexOf("updateMany({"), b.indexOf("if (claim.count === 0)"));

@@ -33,6 +33,7 @@ export default async function BranchManagerGoodsSettlementPage({ searchParams }:
     date: fmtDateInput(s.date), currency: s.currency, totalValue: s.totalValue, notes: s.notes, status: s.status,
     amountCdf: s.amountCdf, amountUsd: s.amountUsd, exchangeRate: s.exchangeRate, goodsAccounted: s.goodsAccounted,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unitCost: l.unitCost, lineTotal: l.lineTotal })),
+    mine: canCreate && s.createdById === user.id,
   }));
   const branches = [{ id: branch.id, name: branch.name }];
   return (

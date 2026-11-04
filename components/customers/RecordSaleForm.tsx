@@ -20,6 +20,7 @@ type Sale = {
   // Whether this sale's units are already deducted from Central Stock (CustomerSale.stockAccounted).
   // A historical sale saved before stock accounting (false) is edited as a financial record only.
   stockAccounted?: boolean;
+  branchId?: string | null; // the branch the sale is saved under (null / absent = company-wide, a historical or all-branches sale)
   lines: { productId: string | null; productName: string; quantity: number; unit: string; unitPrice: number }[];
 };
 
@@ -38,8 +39,10 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // applyCurrencySettlementDirection the server uses (never re-derived), and when EDITING an
 // existing (always-live, never-pending) sale, the preview first adds back that sale's OWN current
 // effect before applying the newly-typed one, so it can never double-count.
-export default function RecordSaleForm({ customers, sale, products = [], canCreateProduct = false, tz }: {
+export default function RecordSaleForm({ customers, sale, products = [], canCreateProduct = false, tz, branches = [], allBranches = true }: {
   customers: Customer[]; sale?: Sale; products?: ProductOption[]; canCreateProduct?: boolean; tz: string;
+  // The branches this user may assign a sale to, and whether they hold company-wide access. A branch-restricted user MUST choose one of `branches`; an all-branches user may also choose none (company-wide).
+  branches?: { id: string; name: string }[]; allBranches?: boolean;
 }) {
   const router = useRouter();
   const editing = !!sale;
@@ -49,6 +52,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
   const [customerId, setCustomerId] = useState(sale?.customerId ?? customers[0]?.id ?? "");
   const [date, setDate] = useState(sale?.date ?? todayInZone(tz));
   const [referenceNumber, setReferenceNumber] = useState(sale?.referenceNumber ?? "");
+  const [branchId, setBranchId] = useState(sale ? (sale.branchId ?? "") : !allBranches && branches.length === 1 ? branches[0].id : "");
   const [lineCurrency, setLineCurrency] = useState<"CDF" | "USD">((sale?.currency as "CDF" | "USD") ?? "CDF");
   const [amountCdf, setAmountCdf] = useState(sale ? String(sale.amountCdf) : "");
   const [amountUsd, setAmountUsd] = useState(sale ? String(sale.amountUsd) : "");
@@ -144,7 +148,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
   }
 
   function reset() {
-    setCustomerId(customers[0]?.id ?? ""); setDate(todayInZone(tz)); setReferenceNumber(""); setLineCurrency("CDF");
+    setCustomerId(customers[0]?.id ?? ""); setDate(todayInZone(tz)); setReferenceNumber(""); setBranchId(!allBranches && branches.length === 1 ? branches[0].id : ""); setLineCurrency("CDF");
     setAmountCdf(""); setAmountUsd(""); setExchangeRate(""); setNotes("");
     setLines([{ ...EMPTY_SALE_LINE }]);
   }
@@ -152,6 +156,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
   async function save() {
     setError(null);
     if (!customerId) { setError("Customer is required."); return; }
+    if (!allBranches && !branchId) { setError("Select the branch this sale belongs to."); return; }
     const lineError = validateLines();
     if (lineError) { setError(lineError); return; }
     if (cdfVal <= 0 && usdVal <= 0) { setError("Enter a CDF amount, a USD amount, or both — at least one must be greater than zero."); return; }
@@ -159,7 +164,7 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
     setSaving(true);
     try {
       const input = {
-        customerId, date, referenceNumber, currency: lineCurrency, notes,
+        customerId, date, referenceNumber, currency: lineCurrency, notes, branchId: branchId || null,
         exchangeRate: rateVal > 0 ? rateVal : undefined,
         amountCdf: cdfVal, amountUsd: usdVal,
         lines: lines.filter((l) => l.productName.trim() && parseLineNum(l.quantity) > 0).map((l) => ({ productId: l.productId || undefined, productName: l.productName.trim(), quantity: parseLineNum(l.quantity), unit: l.unit || undefined, unitPrice: parseLineNum(l.unitPrice) })),
@@ -203,6 +208,12 @@ export default function RecordSaleForm({ customers, sale, products = [], canCrea
                 <select className="field" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
                   {customers.length === 0 && <option value="">No customers yet</option>}
                   {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+              <div className="fg"><label className="field-label" htmlFor="sale-branch">Branch{allBranches ? " (optional)" : ""}</label>
+                <select id="sale-branch" className="field" value={branchId} onChange={(e) => setBranchId(e.target.value)} disabled={editing && !allBranches} title={editing && !allBranches ? "A sale cannot be moved to another branch" : undefined}>
+                  {allBranches ? <option value="">Company-wide (no branch)</option> : <option value="">Select a branch…</option>}
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
               </div>
               <div className="fg"><label className="field-label">Sale date</label>

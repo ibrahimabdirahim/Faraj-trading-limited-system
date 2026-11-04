@@ -251,6 +251,7 @@ model Branch {
   // Branch-to-Branch Payments (2026-09-23) — ONE row per transfer, seen from both sides.
   transfersOut           BranchToBranchPayment[]    @relation("BranchToBranchFrom")
   transfersIn            BranchToBranchPayment[]    @relation("BranchToBranchTo")
+  customerSales CustomerSale[]
 }
 
 // An INTERNAL transfer of value between two branch accounts (2026-09-23 "Branch to Branch
@@ -377,6 +378,10 @@ model DailyReport {
   date       DateTime
   cashCdf    Float     @default(0)
   cashUsd    Float     @default(0)
+  // The CDF-per-USD rate snapshotted when this report's CDF revenue was first recorded (2026-11-04 "Cash historical rates"): the rate entered on its Branch Payment when valid, else
+  // the company rate in force at that moment. Written ONCE (never overwritten later) and only for reports recorded after this column existed — every earlier report stays NULL
+  // (no rate is invented for it) and its CDF is reported as unconverted. Read only by the historical cash valuation; never part of any balance.
+  exchangeRate Float?
   status     String    @default("pending") // pending | approved
   locked     Boolean   @default(false)
   source     String    @default("WhatsApp")
@@ -2481,6 +2486,10 @@ model CustomerSale {
   createdById     String?
   createdBy       User?    @relation("CustomerSaleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime @default(now())
+  // The branch this sale belongs to (2026-11-05). OPTIONAL and never back-filled: every sale recorded before this column existed stays NULL = a company-wide sale (visible only to all-branches
+  // users). A branch-restricted user must pick one of their assigned branches when recording a sale; an all-branches user may record a company-wide (NULL) or a branch sale.
+  branchId        String?
+  branch          Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   // Same soft-void convention as SupplierPurchase (see that model's own comment) — a sale has no
   // safe "not yet live" state, so deleting one outright is only ever permitted after it's been
@@ -2508,6 +2517,7 @@ model CustomerSale {
 
   @@index([customerId])
   @@index([date])
+  @@index([branchId])
 }
 
 // A descriptive breakdown of a CustomerSale's total — never blended into
@@ -2592,6 +2602,9 @@ model OpeningCashBalance {
   id            String   @id @default(cuid())
   amountUsd     Float    @default(0)
   amountCdf     Float    @default(0)
+  // Optional CDF-per-USD rate entered WITH a CDF opening balance (2026-11-04): the historical snapshot that values that CDF in USD. NULL on every opening saved before this column
+  // existed — those stay unconverted (no rate is invented, today's rate is never applied retrospectively). Never changes the amount or the effective date.
+  exchangeRate  Float?
   effectiveDate DateTime
   notes         String   @default("")
   createdById   String?

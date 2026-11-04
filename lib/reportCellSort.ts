@@ -29,3 +29,19 @@ export function reportCellSortValue(cell: string | number | null | undefined): S
 export function hasRunningBalanceColumn(columns: string[]): boolean {
   return columns.some((c) => /^balance\b/i.test(c.trim()));
 }
+
+// The numeric value of ONE money cell of a report table — a raw number, or the string a table builder already formatted with fmtUsdCell /
+// fmtCdfCell ("$1,200.50", "($505.05)", "(1,167,500 FC)", "-5.00"). null = not a usable amount (empty, "—", text, NaN, Infinity), so a caller can
+// show "—" instead of the "$NaN" / "NaN FC" that Number("$1,200.50") used to produce. Display-only: it never feeds a total or a stored value.
+export function parseReportMoney(cell: string | number | null | undefined): number | null {
+  if (cell == null) return null;
+  if (typeof cell === "number") return Number.isFinite(cell) ? cell : null;
+  let text = cell.trim();
+  if (text === "") return null;
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) { negative = true; text = text.slice(1, -1).trim(); }
+  const amount = text.replace(/\s|,/g, "").replace(/^(-?)\$/, "$1").replace(/(FC|CDF|USD)$/i, "").replace(/^(FC|CDF|USD)/i, "");
+  if (!/^-?\d+(\.\d+)?$/.test(amount)) return null;
+  const n = Number(amount) * (negative ? -1 : 1);
+  return Number.isFinite(n) ? n : null;
+}

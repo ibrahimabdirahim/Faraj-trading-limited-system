@@ -58,7 +58,7 @@ function RowActions({ row, branches, tz, canApprove, canEdit, canDelete }: { row
       )}
       {row.status === "pending" && canApprove && <button className="icon-btn" title="Approve — moves both balances" aria-label="Approve" disabled={busy} onClick={() => run(() => approveBranchToBranchPayment(row.id), "Transfer approved")}><Icon name="check" size={15} /></button>}
       {row.locked
-        ? (canEdit && <button className="icon-btn" title="Unapprove" aria-label="Unapprove" disabled={busy} onClick={() => run(() => unapproveBranchToBranchPayment(row.id), "Transfer unapproved")}><Icon name="unlock" size={15} /></button>)
+        ? (canApprove && <button className="icon-btn" title="Unapprove" aria-label="Unapprove" disabled={busy} onClick={() => run(() => unapproveBranchToBranchPayment(row.id), "Transfer unapproved")}><Icon name="unlock" size={15} /></button>)
         : (canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setConfirmDelete(true)}><Icon name="trash" size={15} /></button>)}
       {confirmDelete && (
         <ConfirmDeleteModal title="Delete this transfer?" description={`${row.number} (${row.fromBranchName} → ${row.toBranchName}) is still pending, so no balance has moved. This can't be undone.`}

@@ -21,6 +21,8 @@ export type BranchDispatchRow = {
   // Branch Manager page only (2026-10-23): this draft was recorded by the signed-in manager, so they may submit it for approval
   // without branches:edit (the server re-checks ownership, branch access and status — this only decides whether the button shows).
   submittableByMe?: boolean;
+  // Branch Manager page only: recorded by the signed-in manager — they may edit / cancel / delete it while it awaits approval (the server re-checks owner, branch and status).
+  mine?: boolean;
   lines: { productId: string | null; productName: string; quantity: number; unitPrice: number; lineTotal: number }[];
   // The receipt acknowledgement (BranchGoodsDispatch.receivedAt/receivedById) is no longer shown
   // anywhere in this table (2026-10-02 "Remove the Receipt column"); the stored fields are untouched.
@@ -139,7 +141,7 @@ export default function BranchDispatchRowActions({
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
       {/* Editable until approved (2026-10-17): draft, submitted (pending approval) and rejected —
           isBranchDispatchEditable is the same list updateBranchGoodsDispatch enforces. */}
-      {isBranchDispatchEditable(row.status) && canEdit && (
+      {isBranchDispatchEditable(row.status) && (canEdit || (row.mine && row.status === "draft")) && (
         <RecordBranchDispatchForm
           branches={branches} products={products} canCreateProduct={canCreateProduct} tz={tz} lockPrices={lockPrices}
           dispatch={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, exchangeRate: row.exchangeRate, notes: row.notes, lines: row.lines }}
@@ -148,9 +150,9 @@ export default function BranchDispatchRowActions({
       {row.status === "draft" && (canEdit || row.submittableByMe) && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Reject" aria-label="Reject" onClick={() => setShowReject(true)}><Icon name="x" size={15} /></button>}
-      {row.status === "approved" && canEdit && <button className="icon-btn" title="Unapprove to edit (then reject to change it)" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
-      {["draft", "submitted"].includes(row.status) && canEdit && <button className="icon-btn" title="Cancel" aria-label="Cancel" onClick={() => setShowCancel(true)}><Icon name="trash" size={15} /></button>}
-      {["draft", "rejected", "cancelled"].includes(row.status) && canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
+      {row.status === "approved" && canApprove && <button className="icon-btn" title="Unapprove to edit (then reject to change it)" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
+      {["draft", "submitted"].includes(row.status) && (canEdit || row.mine) && <button className="icon-btn" title="Cancel" aria-label="Cancel" onClick={() => setShowCancel(true)}><Icon name="trash" size={15} /></button>}
+      {["draft", "rejected", "cancelled"].includes(row.status) && (canDelete || row.mine) && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
 
       {showReject && (
         <ReasonModal

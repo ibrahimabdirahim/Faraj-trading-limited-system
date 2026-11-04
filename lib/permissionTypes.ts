@@ -140,8 +140,11 @@ export const ROLE_DEFAULTS: Record<RoleKey, Partial<Record<Module, readonly Acti
   inventory_officer: {
     "dashboard": ["view"],
     "products": ["view", "create", "edit"],
+    // Central Stock (2026-11-05 "Inventory Officer access"): exactly view / create / edit on Central Stock ("inventory"), Customers and Branches — NO delete, NO approve
+    // (those stay with the admin tier / accountant), and nothing else is granted. Branch-level restrictions (checkBranchAccess) and every approval gate are unchanged.
     "inventory": ["view", "create", "edit"],
-    "branches": ["view"],
+    "customers": ["view", "create", "edit"],
+    "branches": ["view", "create", "edit"],
     "daily-reports": ["view"],
     "reports": ["view"],
     "suppliers": ["view", "create"],

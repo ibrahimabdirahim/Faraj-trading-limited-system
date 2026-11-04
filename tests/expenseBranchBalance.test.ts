@@ -295,7 +295,9 @@ describe("source: actions, form, readers, schema — and Daily Reports stay expe
     assert.match(validate, /validateOptionalExchangeRate\(rateInput\)/); assert.match(validate, /not a warehouse/);
     assert.match(validate, /EXPENSE_NOTES_MAX/); assert.match(validate, /const description = settlement \? "" : /, "a settlement never carries a description");
     assert.match(validate, /affectsBranchBalance: settlement, branchId: settlement \? input\.branchId : null/); assert.match(validate, /exchangeRate: rateInput/);
-    for (const f of [create, update]) assert.match(f, /exchangeRate: v\.exchangeRate, affectsBranchBalance: v\.affectsBranchBalance/);
+    // 2026-11-04: a CDF expense saved without a rate captures the ACTIVE Finance rate at creation; the rate the record carries is never recomputed afterwards.
+    assert.match(create, /exchangeRate: v\.exchangeRate \?\? \(input\.currency === "CDF" \? await getActiveFinanceRate\(tx\) : null\), affectsBranchBalance: v\.affectsBranchBalance/);
+    assert.match(update, /exchangeRate: v\.exchangeRate, affectsBranchBalance: v\.affectsBranchBalance/);
     assert.match(update, /status: \{ in: \["draft", "rejected"\] \}/, "approved expenses are still never edited");
   });
   test("approval: ONE transaction under the BRANCH lock only (no cash lock, no cash read), status compare-and-swap, stored facts re-validated, branch before/after in the audit; no second balance write", () => {

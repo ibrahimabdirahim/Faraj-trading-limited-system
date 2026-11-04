@@ -2,7 +2,7 @@ import Link from "next/link";
 import CashFlowPanel, { type CashFlowRow } from "./CashFlowPanel";
 import GeneralReportActions from "./GeneralReportActions";
 import GeneralReportPeriodToolbar from "./GeneralReportPeriodToolbar";
-import { fmtUsdCell } from "@/lib/format";
+import { fmtUsdCell, roundCents } from "@/lib/format";
 import type { GeneralReportUsd } from "@/lib/managementSummary";
 
 // Every row is exactly one USD figure (2026-09-19 "General Report — USD Only") — `usd`
@@ -54,7 +54,7 @@ export default function ManagementDashboard({
   const allRows = rows.filter((r) => r.gate ?? true);
   // Variance — the plain USD sum of every row this viewer can see (a permission-gated row is never
   // counted for a viewer who can't see it), exactly as before.
-  const varianceUsd = allRows.reduce((a, r) => a + r.value, 0);
+  const varianceUsd = roundCents(allRows.reduce((a, r) => a + roundCents(r.value), 0));
 
   return (
     <>

@@ -29,7 +29,7 @@ export default async function BranchManagerPaymentsPage({ searchParams }: { sear
   ]);
   const autoOpen = (await searchParams).new === "1"; // the dashboard tile: open the form at once
   const merged = await fetchMergedBranchPayments(access, 300);
-  const rows: BranchPaymentRow[] = merged.filter((r) => r.branchId === branch.id).map((r) => ({ ...r, settlementDirection: r.settlementDirection as BranchPaymentRow["settlementDirection"] }));
+  const rows: BranchPaymentRow[] = merged.filter((r) => r.branchId === branch.id).map((r) => ({ ...r, settlementDirection: r.settlementDirection as BranchPaymentRow["settlementDirection"], mine: !r.isReference && r.createdById === user.id }));
   const branches = [{ id: branch.id, name: branch.name }];
   return (
     <>

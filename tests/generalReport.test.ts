@@ -20,7 +20,8 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
-import { getManagementSummary, getGeneralReportUsd, type ManagementSummary } from "../lib/managementSummary";
+import { getCashHistorical } from "../lib/metrics";
+import { getManagementSummary, getGeneralReportUsd, getGeneralReportExpenses, type ManagementSummary } from "../lib/managementSummary";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
 import { convertOneWay } from "../lib/currencySettlementMath";
 import { acquireExchangeRateLock, releaseExchangeRateLock, disconnectExchangeRateLock } from "./exchangeRateLock";
@@ -141,8 +142,9 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
       unconvertedCdf: { suppliers: 0, branches: 0, customers: 0, declarers: 0 },
     };
     const result = await getGeneralReportUsd(fixtureSummary);
-    const expectedCash = fixtureSummary.cash.usd + (convertOneWay(fixtureSummary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);
-    const expectedExpenses = fixtureSummary.expenses.usd + (convertOneWay(fixtureSummary.expenses.cdf, "CDF", rate?.rate ?? null) ?? 0);
+    const expectedCash = (await getCashHistorical()).generalReportUsd; // 2026-11-04: Cash = Available Cash on historical terms, not the summary / the current rate
+    // Expenses no longer come from the summary: they are the Expense Report's final Ending Balances valued at each expense's OWN stored rate (2026-11-04), never the current one.
+    const expectedExpenses = (await getGeneralReportExpenses({})).usd;
     assert.ok(Math.abs(result.cash - expectedCash) < 0.01, `Cash: getGeneralReportUsd returned ${result.cash}, expected ${expectedCash}`);
     assert.ok(Math.abs(result.expenses - expectedExpenses) < 0.01, `Expenses: getGeneralReportUsd returned ${result.expenses}, expected ${expectedExpenses}`);
   });
@@ -160,10 +162,15 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
       const [table, summary, rate] = await Promise.all([getReportTable("general", {}), getManagementSummary(), getCurrentExchangeRate()]);
       const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
       const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
-      const expectedCash = summary.cash.usd + (convertOneWay(summary.cash.cdf, "CDF", rate?.rate ?? null) ?? 0);
-      // Expenses (2026-10-29) = the approved CompanyExpense records, each on its own stored rate else the current one — an independent raw re-sum.
-      const expRows = await prisma.companyExpense.findMany({ where: { status: "approved" }, select: { amount: true, currency: true, exchangeRate: true, affectsBranchBalance: true, balanceEffect: true } });
-      const expectedExpenses = expRows.reduce((a, e) => a + (e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1) * (e.currency === "USD" ? e.amount : (convertOneWay(e.amount, "CDF", e.exchangeRate && e.exchangeRate > 0 ? e.exchangeRate : (rate?.rate ?? null)) ?? 0)), 0);
+      const expectedCash = (await getCashHistorical()).generalReportUsd; // 2026-11-04: historical terms
+      // Expenses (2026-11-04) = the Expense Report's final Ending Balance valued at each expense's own stored rate — recomputed independently from the raw rows.
+      const [expRows, openRows] = await Promise.all([
+        prisma.companyExpense.findMany({ where: { status: "approved" }, select: { amount: true, currency: true, exchangeRate: true, affectsBranchBalance: true, balanceEffect: true } }),
+        prisma.expenseOpeningBalance.findMany({ select: { amount: true, currency: true } }),
+      ]);
+      let expectedExpenses = 0;
+      for (const o of openRows) if (o.currency === "USD") expectedExpenses += o.amount;
+      for (const e of expRows) { const eff = (e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1) * e.amount; expectedExpenses += e.currency === "USD" ? eff : (e.exchangeRate && e.exchangeRate > 0 ? eff / e.exchangeRate : 0); }
       assert.ok(Math.abs(parse(rowByLabel.get("Cash")!) - expectedCash) < 0.01, `Cash: report shows ${parse(rowByLabel.get("Cash")!)}, expected ${expectedCash}`);
       assert.ok(Math.abs(parse(rowByLabel.get("Expenses")!) - expectedExpenses) < 0.01, `Expenses: report shows ${parse(rowByLabel.get("Expenses")!)}, expected ${expectedExpenses}`);
     });
@@ -223,14 +230,8 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
     assert.ok(varianceCell.includes("$"), "Variance must be a USD-formatted figure");
     assert.doesNotMatch(varianceCell, /FC|CDF/i, "Variance must never carry FC/CDF wording");
     const numeric = parse(varianceCell);
-    // Tolerance widened from the usual 0.01 to 0.05: `expectedVarianceUsd` here sums 8 already
-    // CENT-ROUNDED display strings, while the real Variance is computed from the unrounded
-    // underlying values and rounded once — up to ~0.005 of legitimate rounding slop can
-    // accumulate per row (8 rows × 0.005 ≈ 0.04 max), which has nothing to do with correctness.
-    // This is calibrated to that real, bounded, well-understood source of difference, not loosened
-    // to mask an actual formula bug (which would produce a discrepancy far larger than a few
-    // cents).
-    assert.ok(Math.abs(numeric - expectedVarianceUsd) < 0.05, `Variance ${numeric} should equal the sum of this same table's own rows ${expectedVarianceUsd}`);
+    // 2026-11-04: Variance is computed from the rows AS DISPLAYED (each to the cent), so it equals the sum of this table's own cells exactly — no rounding slop.
+    assert.ok(Math.abs(numeric - expectedVarianceUsd) < 0.005, `Variance ${numeric} should equal the sum of this same table's own rows ${expectedVarianceUsd}`);
   });
 
   test("negative/zero USD formatting: every row matches $X,XXX.XX or (parenthesized), never a bare minus sign or a non-numeric string", async (t) => {

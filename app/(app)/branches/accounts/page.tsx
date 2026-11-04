@@ -16,8 +16,9 @@ export default async function BranchAccountsListPage() {
   if (!allowed) return <AccessDenied module="Branch Accounts" />;
   // canEdit/access are independent of each other (neither needs the other's result) — batched
   // instead of two sequential single-awaits.
-  const [canEdit, access] = await Promise.all([
+  const [canEdit, canSetOpening, access] = await Promise.all([
     hasPermission(user.id, "branches", "edit"),
+    hasPermission(user.id, "branches", "approve"), // changing an opening goods balance needs branches:approve (2026-11-05)
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const [balances, branches, tz] = await Promise.all([
@@ -44,10 +45,10 @@ export default async function BranchAccountsListPage() {
     <>
       <PageHeader
         title="Branch Accounts"
-        actions={canEdit && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} tz={tz} />}
+        actions={canSetOpening && <BranchGoodsOpeningBalanceForm branches={branches} existing={openingRows} tz={tz} />}
       />
       <BranchAccountsTabs />
-      <BranchAccountsListTable rows={rows} branches={branches} openingRows={openingRows} canEdit={canEdit} tz={tz} />
+      <BranchAccountsListTable rows={rows} branches={branches} openingRows={openingRows} canEdit={canSetOpening} tz={tz} />
     </>
   );
 }

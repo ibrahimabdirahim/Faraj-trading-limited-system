@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import SortableHeader from "@/components/shared/SortableHeader";
 import { sortRows, type SortDir } from "@/lib/useSortableRows";
-import { reportCellSortValue, hasRunningBalanceColumn } from "@/lib/reportCellSort";
+import { reportCellSortValue, hasRunningBalanceColumn, parseReportMoney } from "@/lib/reportCellSort";
 import Link from "next/link";
 import Icon from "@/components/shared/Icon";
 import { fmtDate, fmtReportCell, fmtUsdCell, fmtCdfCell, money, negColor, splitCurrencyParts, uppercaseTotalsCell } from "@/lib/format";
@@ -199,6 +199,9 @@ function BranchRankedTable({ table }: { table: ReportTable }) {
 // `viewHref` at all) simply shows no link, never a broken one. PDF/Excel/CSV/Print never use this
 // component — they read table.columns/rows generically (see ReportDocument.tsx) — so removing a
 // column from a table builder is the ONE place that ever needs to change for every export to agree.
+// A table builder may hand over a raw number OR an already-formatted string ("$1,200.50", "(1,167,500 FC)"). Number() of the string was "$NaN" / "NaN FC";
+// parse it instead, and show "—" (not available) rather than a made-up zero or NaN when it is not an amount at all.
+const moneyCell = (cell: string | number | undefined, fmt: (n: number) => string) => { const n = parseReportMoney(cell); return n === null ? "—" : fmt(n); };
 function SimplifiedEntityTable({ table, viewHref, viewLabel = "View" }: { table: ReportTable; viewHref?: (id: string) => string; viewLabel?: string }) {
   const totals = table.totals;
   const usdIdx = table.columns.findIndex((c) => c.includes("USD"));
@@ -231,8 +234,8 @@ function SimplifiedEntityTable({ table, viewHref, viewLabel = "View" }: { table:
             return (
               <tr key={i}>
                 <td className="t-name">{String(row[0])}</td>
-                {usdIdx >= 0 && <td className="num">{fmtUsdCell(Number(row[usdIdx]))}</td>}
-                {cdfIdx >= 0 && <td className="num">{fmtCdfCell(Number(row[cdfIdx]))}</td>}
+                {usdIdx >= 0 && <td className="num">{moneyCell(row[usdIdx], fmtUsdCell)}</td>}
+                {cdfIdx >= 0 && <td className="num">{moneyCell(row[cdfIdx], fmtCdfCell)}</td>}
                 {viewHref && <td>{id && <Link href={viewHref(id)} className="report-view-link">{viewLabel}</Link>}</td>}
               </tr>
             );
@@ -242,8 +245,8 @@ function SimplifiedEntityTable({ table, viewHref, viewLabel = "View" }: { table:
           <tfoot className="report-totals-row">
             <tr>
               <td>TOTAL</td>
-              {usdIdx >= 0 && <td className="num">{fmtUsdCell(Number(totals[usdIdx]))}</td>}
-              {cdfIdx >= 0 && <td className="num">{fmtCdfCell(Number(totals[cdfIdx]))}</td>}
+              {usdIdx >= 0 && <td className="num">{moneyCell(totals[usdIdx], fmtUsdCell)}</td>}
+              {cdfIdx >= 0 && <td className="num">{moneyCell(totals[cdfIdx], fmtCdfCell)}</td>}
               {viewHref && <td></td>}
             </tr>
           </tfoot>

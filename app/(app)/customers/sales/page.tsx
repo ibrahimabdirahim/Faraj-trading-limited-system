@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { getBranchAccess, branchWhere, branchIdWhere } from "@/lib/branchAccess";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
 import { getCustomersWithBalances } from "@/lib/customers";
 import { fmtDateInput } from "@/lib/format";
@@ -29,21 +30,24 @@ export default async function CustomerSalesPage() {
     getConfiguredTimezone(),
   ]);
 
-  const [sales, customers, products] = await Promise.all([
-    prisma.customerSale.findMany({ orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, lines: true }, take: 300 }),
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  const [sales, customers, products, branchOptions] = await Promise.all([
+    prisma.customerSale.findMany({ where: branchWhere(access), orderBy: [{ date: "desc" }, { id: "desc" }], include: { customer: true, createdBy: true, lines: true, branch: { select: { name: true } } }, take: 300 }),
     // Fetched unfiltered — a sale already tied to a since-deactivated customer still needs that
     // customer to appear in its edit dropdown (same convention as PurchasesPage's own suppliers).
     getCustomersWithBalances(),
     // Every saved product (no stock/status filter) WITH its last purchase price / catalog cost —
     // the same canonical builder Branch Goods Dispatch uses, so New Sale can prefill Unit Price.
     getDispatchProductOptions(),
+    // The branches a sale can be assigned to: all regular branches for an all-branches user, only the assigned ones otherwise.
+    prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } }),
   ]);
   const activeCustomers = customers.filter((c) => c.status === "Active");
 
   const rows: SaleRow[] = sales.map((s) => ({
     id: s.id, version: s.version, seq: s.seq, customerId: s.customerId, customerName: s.customer.name, date: fmtDateInput(s.date),
     referenceNumber: s.referenceNumber, amountCdf: s.amountCdf, amountUsd: s.amountUsd, currency: s.currency, exchangeRate: s.exchangeRate, notes: s.notes,
-    createdByName: s.createdBy?.name ?? "—",
+    createdByName: s.createdBy?.name ?? "—", branchId: s.branchId, branchName: s.branch?.name ?? null,
     stockAccounted: s.stockAccounted,
     lines: s.lines.map((l) => ({ productId: l.productId, productName: l.productName, quantity: l.quantity, unit: l.unit, unitPrice: l.unitPrice, lineTotal: l.lineTotal })),
     voided: !!s.voidedAt, voidReason: s.voidReason,
@@ -53,10 +57,10 @@ export default async function CustomerSalesPage() {
     <>
       <PageHeader
         title="Sales"
-        actions={canCreate && <RecordSaleForm customers={activeCustomers} products={products} canCreateProduct={canCreateProduct} tz={tz} />}
+        actions={canCreate && <RecordSaleForm customers={activeCustomers} branches={branchOptions} allBranches={access.allBranches} products={products} canCreateProduct={canCreateProduct} tz={tz} />}
       />
       <CustomerTabs />
-      <SalesTable rows={rows} customers={customers} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} />
+      <SalesTable rows={rows} customers={customers} branches={branchOptions} allBranches={access.allBranches} canEdit={canEdit} canDelete={canDelete} canExport={canExport} products={products} canCreateProduct={canCreateProduct} tz={tz} />
     </>
   );
 }

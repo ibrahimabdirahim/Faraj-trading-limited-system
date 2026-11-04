@@ -7,7 +7,7 @@ import { createOpeningCashBalance, updateOpeningCashBalance } from "@/app/action
 import { todayInZone } from "@/lib/format";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
-type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: string; notes: string } | null;
+type Existing = { id: string; amountUsd: number; amountCdf: number; effectiveDate: string; notes: string; exchangeRate?: number | null } | null;
 
 // Unlike every other money input in the app, the opening balance may legitimately be negative
 // (the company started with an outstanding liability rather than cash on hand) — so a leading
@@ -31,6 +31,8 @@ export default function OpeningBalanceForm({ existing, tz }: { existing: Existin
   const [amountCdf, setAmountCdf] = useState(existing?.amountCdf ? String(existing.amountCdf) : "");
   const [effectiveDate, setEffectiveDate] = useState(existing ? existing.effectiveDate : todayInZone(tz));
   const [notes, setNotes] = useState(existing?.notes ?? "");
+  // Optional historical rate for the CDF opening (CDF per 1 USD). Blank = none recorded → that CDF stays unconverted in the USD reports. Never defaulted from today's rate.
+  const [rate, setRate] = useState(existing?.exchangeRate ? String(existing.exchangeRate) : "");
 
   async function save() {
     setError(null);
@@ -38,7 +40,9 @@ export default function OpeningBalanceForm({ existing, tz }: { existing: Existin
     const cdf = parseNum(amountCdf);
     setSaving(true);
     try {
-      const input = { amountUsd: usd, amountCdf: cdf, effectiveDate, notes };
+      const rateNum = rate.trim() === "" ? null : Number(rate.replace(/,/g, ""));
+      if (rateNum !== null && !(Number.isFinite(rateNum) && rateNum > 0)) { setError("Enter a valid exchange rate (CDF per 1 USD), or leave it blank."); setSaving(false); return; }
+      const input = { amountUsd: usd, amountCdf: cdf, effectiveDate, notes, exchangeRate: rateNum };
       const res = editing ? await updateOpeningCashBalance({ id: existing.id, ...input }) : await createOpeningCashBalance(input);
       if (res.ok) {
         setOpen(false);
@@ -78,6 +82,8 @@ export default function OpeningBalanceForm({ existing, tz }: { existing: Existin
                 <div className="fg"><label className="field-label">Opening Cash (USD)</label>
                   <div className="cur-input"><span className="pre">$</span><input className="num" inputMode="numeric" value={amountUsd} onChange={(e) => setAmountUsd(e.target.value)} placeholder="0" /></div></div>
               </div>
+              <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Exchange rate for the CDF opening (CDF per 1 USD) — optional</label>
+                <input className="field num" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="Leave blank if unknown — the CDF then stays unconverted in USD reports" /></div>
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Effective date</label>
                 <input type="date" className="field num" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)} /></div>
               <label className="field-label">Notes (optional)</label>

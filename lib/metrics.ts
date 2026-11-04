@@ -2198,6 +2198,8 @@ export async function getApprovedCompanyExpensesTotal(): Promise<{ cdf: number; 
 
 export type OpeningBalance = {
   id: string; amountUsd: number; amountCdf: number; effectiveDate: Date; notes: string;
+  // The historical CDF-per-USD snapshot entered with the CDF opening, or null when none was recorded (every opening saved before 2026-11-04).
+  exchangeRate: number | null;
   createdByName: string; updatedByName: string | null; updatedAt: Date;
 };
 
@@ -2211,7 +2213,7 @@ export const getOpeningCashBalance = cache(async (): Promise<OpeningBalance | nu
   });
   if (!row) return null;
   return {
-    id: row.id, amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: row.effectiveDate, notes: row.notes,
+    id: row.id, amountUsd: row.amountUsd, amountCdf: row.amountCdf, effectiveDate: row.effectiveDate, notes: row.notes, exchangeRate: row.exchangeRate,
     createdByName: row.createdBy?.name ?? "—", updatedByName: row.updatedBy?.name ?? null, updatedAt: row.updatedAt,
   };
 });
@@ -2400,6 +2402,46 @@ export async function getAvailableCash(overallCash?: { cashCdf: number; cashUsd:
   return { cdf, usd };
 }
 
+// Available Cash and how much of its CDF can be valued in USD on HISTORICAL terms (2026-11-04) — the ONE cash calculation behind both the Cash Report and the General
+// Report's Cash row. It walks the SAME canonical ledger as getCashAtHand (same window, same approved / eligible rules, every movement exactly once), so `balance`
+// IS Available Cash and the Cash Report's "Cash at Hand". USD stays USD. Every CDF movement is converted at the rate stored on ITS OWN source record
+// (CashLedgerRow.rate) and the Opening Cash Balance at its own optional snapshot — never today's rate. CDF with no stored rate is NOT converted and NOT guessed: it is
+// listed in `missing` and summed in `unconvertedCdf`. balance.cdf = convertedCdf + unconvertedCdf always.
+//
+// `generalReportUsd` is what the General Report shows for Cash: the full USD equivalent ONLY when every CDF unit is valued (nothing missing); otherwise the NATIVE USD
+// balance alone — never a partial conversion that values outflows but not inflows. `valuation` says which one applied. Read-only.
+export type CashHistoricalBreakdown = {
+  balance: AvailableCash; usdEquivalent: number; convertedCdf: number; unconvertedCdf: number;
+  missing: { type: string; description: string; date: string; cdf: number }[];
+  valuation: "full" | "native-usd"; generalReportUsd: number;
+};
+// The pure valuation: `ledger` is the canonical windowed ledger (its first row is the balance brought forward when `hasCarry`), `openingRate` the Opening Cash Balance's own
+// optional snapshot. Exported so the rule is testable on synthetic ledgers (complete / incomplete rate coverage) without a database.
+export function valueCashLedger(ledger: CashLedgerRow[], hasCarry: boolean, openingRate: number | null | undefined): CashHistoricalBreakdown {
+  const last = ledger[ledger.length - 1];
+  const balance = { cdf: last?.balanceCdf ?? 0, usd: last?.balanceUsd ?? 0 };
+  let converted = 0, convertedCdf = 0;
+  const missing: CashHistoricalBreakdown["missing"] = [];
+  for (const row of ledger) {
+    // The first row of a windowed ledger is the balance brought forward = the stored Opening Cash Balance, valued only by ITS OWN optional snapshot.
+    const isCarry = hasCarry && row === ledger[0] && row.type === "Opening Balance";
+    const net = isCarry ? row.balanceCdf : row.inCdf - row.outCdf;
+    if (net === 0) continue;
+    const rate = isCarry ? openingRate : row.rate;
+    if (rate && rate > 0 && Number.isFinite(rate)) { converted += net / rate; convertedCdf += net; }
+    else missing.push({ type: row.type, description: row.description, date: fmtDateInput(row.date), cdf: net });
+  }
+  const usdEquivalent = balance.usd + converted;
+  const full = missing.length === 0;
+  return { balance, usdEquivalent, convertedCdf, unconvertedCdf: balance.cdf - convertedCdf, missing, valuation: full ? "full" : "native-usd", generalReportUsd: (full ? usdEquivalent : balance.usd) + 0 };
+}
+
+export async function getCashHistorical(): Promise<CashHistoricalBreakdown> {
+  const [window, opening] = await Promise.all([getCanonicalCashWindow(), getOpeningCashBalance()]);
+  const ledger = await getCashLedger({ from: window.from ?? undefined, to: window.to });
+  return valueCashLedger(ledger, !!window.from, opening?.exchangeRate);
+}
+
 // `branchId` narrows to one branch (branchRunningBalanceBefore below); omitted, this sums approved
 // Daily Report revenue (cashCdf/cashUsd) across EVERY branch. Branch Expenses are deliberately
 // NOT subtracted here (2026-09-22 "Branch Expenses must be reporting-only") — they're the
@@ -2549,6 +2591,10 @@ export type CashLedgerRow = {
   date: Date; type: "Opening Balance" | "Revenue" | "Supplier Payment" | "Branch Payment" | "Company Expense" | "Currency Conversion" | "Declarer Payment" | "Customer Payment" | "Transport Payment" | "Give Cash" | "Receive Cash"; description: string;
   inCdf: number; outCdf: number; inUsd: number; outUsd: number;
   balanceCdf: number; balanceUsd: number;
+  // The exchange rate (CDF per 1 USD) stored on the SOURCE record of this movement — the historical snapshot taken when it was entered — or null when that
+  // record stores none (Daily Report revenue, Transport / Other driver payments, the Opening Cash Balance, or a payment / expense entered without one).
+  // Read only by getCashHistorical (the General Report's Cash row); never part of any balance.
+  rate?: number | null;
 };
 
 // A chronological "cash book" combining EVERY cash-affecting event on record, with a running
@@ -2573,6 +2619,13 @@ export type CashLedgerRow = {
 // "double-counted" — so this ledger's closing Balance CDF/USD now telescopes to exactly the same
 // figure getAvailableCash computes (Opening Balance + every real inflow − every real outflow,
 // unrolled day by day instead of collapsed into one closed-form sum).
+// The rate a Currency Conversion row actually converted at: the two amounts it stored (exact by construction) — falling back to its own stored exchangeRate.
+function conversionRate(amount: number, convertedAmount: number, stored: number | null | undefined, type: "CDF_TO_USD" | "USD_TO_CDF"): number | null {
+  const derived = type === "CDF_TO_USD" ? amount / convertedAmount : convertedAmount / amount;
+  if (Number.isFinite(derived) && derived > 0) return derived;
+  return stored && stored > 0 ? stored : null;
+}
+
 export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchId?: string; supplierId?: string; backCalc?: boolean }): Promise<CashLedgerRow[]> {
   // Fetched once, up front — feeds both the Opening Balance row below (unfiltered view only) and
   // the Branch Payment exclusion window (reportsNetFloor) a few lines down. `cache()`-wrapped, so
@@ -2698,7 +2751,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     if (opening && !carryOpeningIntoPeriod && !filtersIn.backCalc && (!filters.from || opening.effectiveDate >= filters.from) && (!filters.to || opening.effectiveDate < filters.to)) {
       entries.push({
         date: opening.effectiveDate, type: "Opening Balance", description: "Opening Cash Balance",
-        inCdf: opening.amountCdf, outCdf: 0, inUsd: opening.amountUsd, outUsd: 0,
+        inCdf: opening.amountCdf, outCdf: 0, inUsd: opening.amountUsd, outUsd: 0, rate: opening.exchangeRate,
       });
     }
   }
@@ -2709,7 +2762,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // BranchExpense's own schema comment; the Branch Expenses reporting view (lib/branchExpenses.ts)
   // is the correct place to see this data.
   for (const r of reports) {
-    entries.push({ date: r.date, type: "Revenue", description: `Cash from Branch — ${r.branch.name}`, inCdf: r.cashCdf, outCdf: 0, inUsd: r.cashUsd, outUsd: 0 });
+    entries.push({ date: r.date, type: "Revenue", description: `Cash from Branch — ${r.branch.name}`, inCdf: r.cashCdf, outCdf: 0, inUsd: r.cashUsd, outUsd: 0, rate: r.exchangeRate });
   }
   for (const p of payments) {
     // One payment can move both currencies at once — a single ledger row with both outCdf
@@ -2719,13 +2772,13 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     if (isSupplierReceiveCash(p.kind)) {
       entries.push({
         date: p.date, type: "Receive Cash", description: `Cash from Supplier — ${p.supplier.name}`,
-        inCdf: p.amountCdf, outCdf: 0, inUsd: p.amountUsd, outUsd: 0,
+        inCdf: p.amountCdf, outCdf: 0, inUsd: p.amountUsd, outUsd: 0, rate: p.exchangeRate,
       });
       continue;
     }
     entries.push({
       date: p.date, type: "Supplier Payment", description: `Cash to Supplier — ${p.supplier.name}`,
-      inCdf: 0, outCdf: p.amountCdf, inUsd: 0, outUsd: p.amountUsd,
+      inCdf: 0, outCdf: p.amountCdf, inUsd: 0, outUsd: p.amountUsd, rate: p.exchangeRate,
     });
   }
   for (const bp of branchPayments) {
@@ -2738,13 +2791,13 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     // Available Cash.
     entries.push({
       date: bp.date, type: "Branch Payment", description: `Cash from Branch — ${bp.branch.name}`,
-      inCdf: bp.amountCdf, outCdf: 0, inUsd: bp.amountUsd, outUsd: 0,
+      inCdf: bp.amountCdf, outCdf: 0, inUsd: bp.amountUsd, outUsd: 0, rate: bp.exchangeRate,
     });
   }
   for (const ce of companyExpenses) {
     entries.push({
       date: ce.date, type: "Company Expense", description: `Company Expense — ${ce.category.name}`,
-      inCdf: 0, outCdf: ce.currency === "CDF" ? ce.amount : 0, inUsd: 0, outUsd: ce.currency === "USD" ? ce.amount : 0,
+      inCdf: 0, outCdf: ce.currency === "CDF" ? ce.amount : 0, inUsd: 0, outUsd: ce.currency === "USD" ? ce.amount : 0, rate: ce.exchangeRate,
     });
   }
   for (const cc of conversions) {
@@ -2755,12 +2808,12 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     if (cc.type === "USD_TO_CDF") {
       entries.push({
         date: cc.date, type: "Currency Conversion", description: "Currency Conversion — USD to CDF",
-        inCdf: cc.convertedAmount, outCdf: 0, inUsd: 0, outUsd: cc.amount,
+        inCdf: cc.convertedAmount, outCdf: 0, inUsd: 0, outUsd: cc.amount, rate: conversionRate(cc.amount, cc.convertedAmount, cc.exchangeRate, "USD_TO_CDF"),
       });
     } else {
       entries.push({
         date: cc.date, type: "Currency Conversion", description: "Currency Conversion — CDF to USD",
-        inCdf: 0, outCdf: cc.amount, inUsd: cc.convertedAmount, outUsd: 0,
+        inCdf: 0, outCdf: cc.amount, inUsd: cc.convertedAmount, outUsd: 0, rate: conversionRate(cc.amount, cc.convertedAmount, cc.exchangeRate, "CDF_TO_USD"),
       });
     }
   }
@@ -2769,7 +2822,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     // comment: a Declarer Payment is Faraj paying cash TO the Declarer).
     entries.push({
       date: dp.date, type: "Declarer Payment", description: `Cash to Declarer — ${dp.declarer.name}`,
-      inCdf: 0, outCdf: dp.amountCdf, inUsd: 0, outUsd: dp.amountUsd,
+      inCdf: 0, outCdf: dp.amountCdf, inUsd: 0, outUsd: dp.amountUsd, rate: dp.exchangeRate,
     });
   }
   for (const cp of customerPayments) {
@@ -2777,7 +2830,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     // comment: a Customer Payment is the customer paying cash TO Faraj).
     entries.push({
       date: cp.date, type: "Customer Payment", description: `Cash from Customer — ${cp.customer.name}`,
-      inCdf: cp.amountCdf, outCdf: 0, inUsd: cp.amountUsd, outUsd: 0,
+      inCdf: cp.amountCdf, outCdf: 0, inUsd: cp.amountUsd, outUsd: 0, rate: cp.exchangeRate,
     });
   }
 
@@ -2785,7 +2838,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     // Outflow — the real amounts handed over, in each currency (never a converted figure).
     entries.push({
       date: g.date, type: "Give Cash", description: `Cash Given to Branch — ${g.branch.name}`,
-      inCdf: 0, outCdf: g.amountCdf, inUsd: 0, outUsd: g.amountUsd,
+      inCdf: 0, outCdf: g.amountCdf, inUsd: 0, outUsd: g.amountUsd, rate: g.exchangeRate,
     });
   }
 

@@ -32,6 +32,17 @@ export function rangeLabel(from: Date, to: Date): string {
 // "View" link there. The balance itself is still getSuppliersWithBalances' own balanceCdf/
 // balanceUsd, completely unchanged — this only stops also displaying the components it's built
 // from in this one table.
+
+// Where the General Report keeps a CDF amount OUT of its USD figure because no historical exchange rate was stored for it (2026-11-04), the detailed report names
+// it here instead — in the subtitle, so the screen, Print, PDF, Excel and CSV all carry it. The CDF column always keeps the full amount; nothing is hidden or
+// guessed. "" when nothing is unconverted.
+export function unconvertedCdfNote(rows: { name: string; unconvertedCdf: number }[]): string {
+  const hit = rows.filter((r) => Math.round(r.unconvertedCdf) !== 0);
+  if (hit.length === 0) return "";
+  const list = hit.slice(0, 6).map((r) => `${r.name} ${Math.round(r.unconvertedCdf).toLocaleString("en-US")} FC`).join(", ") + (hit.length > 6 ? ` +${hit.length - 6} more` : "");
+  return ` — CDF with no stored exchange rate (in the CDF column only, not converted to USD): ${list}`;
+}
+
 export async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
   const columns = ["Supplier", "Outstanding USD", "Outstanding CDF"];
@@ -40,7 +51,8 @@ export async function outstandingBalanceTable(filters: ReportFilters): Promise<R
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Faraj owes the supplier`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Faraj owes the supplier${unconvertedCdfNote(balances)}`,
+    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -72,7 +84,8 @@ export async function customerBalanceTable(filters: ReportFilters): Promise<Repo
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   return {
     slug: "customer-balance", title: "Customer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = customer owes Faraj, Negative = Faraj owes the customer`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = customer owes Faraj, Negative = Faraj owes the customer${unconvertedCdfNote(balances)}`,
+    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
@@ -109,12 +122,13 @@ export async function branchSettlementTable(filters: ReportFilters): Promise<Rep
   const totalUsd = outstanding.reduce((a, o) => a + o.usd, 0);
   const totalCdf = outstanding.reduce((a, o) => a + o.cdf, 0);
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
-  const baseSubtitle = ranged
+  const baseSubtitle = (ranged
     ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period — Positive = branch owes Faraj, Negative = Faraj owes the branch`
-    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = branch owes Faraj, Negative = Faraj owes the branch`;
+    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = branch owes Faraj, Negative = Faraj owes the branch`) + unconvertedCdfNote(balances);
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,
+    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
     resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };

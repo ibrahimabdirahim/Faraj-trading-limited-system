@@ -53,22 +53,23 @@ describe("(1) Goods Received editable before approval, locked after", () => {
     assert.match(appr, /if \(current\.status !== "submitted"\) throw new RejectedError\("Only submitted dispatches can be approved\."\);/);
     assert.match(appr, /checkCentralStockAvailability/);
     assert.match(fnBody(actions, "submitBranchGoodsDispatch"), /if \(existing\.status !== "draft"\) return \{ ok: false, error: "Only draft dispatches can be submitted\." \};/);
-    assert.match(fnBody(actions, "unapproveBranchGoodsDispatch"), /requirePermission\("branches", "edit"\)/);
+    assert.match(fnBody(actions, "unapproveBranchGoodsDispatch"), /requirePermission\("branches", "approve"\)/); // 2026-11-05: reversing an approval needs branches:approve
   });
   test("UI: the Edit action shows for every pre-approval status through the shared predicate; approved shows Unapprove only", () => {
     const row = code("components/branches/accounts/BranchDispatchRowActions.tsx");
     assert.match(row, /import \{ isBranchDispatchEditable \} from "@\/lib\/branchPriceLock";/);
-    assert.match(row, /\{isBranchDispatchEditable\(row\.status\) && canEdit && \(\s*<RecordBranchDispatchForm/);
+    // 2026-11-05: a Branch Manager sees Edit on their OWN draft too (row.mine) — admin-side visibility (canEdit) is unchanged.
+    assert.match(row, /\{isBranchDispatchEditable\(row\.status\) && \(canEdit \|\| \(row\.mine && row\.status === "draft"\)\) && \(\s*<RecordBranchDispatchForm/);
     assert.doesNotMatch(row, /\["draft", "rejected"\]\.includes\(row\.status\) && canEdit && \(\s*<RecordBranchDispatchForm/);
-    assert.match(row, /row\.status === "approved" && canEdit && <button className="icon-btn" title="Unapprove to edit/);
+    assert.match(row, /row\.status === "approved" && canApprove && <button className="icon-btn" title="Unapprove to edit/); // 2026-11-05: unapprove is an approver's control
   });
   test("related payment (Branch Payment): editable while pending/unlocked, locked after approval — server and UI, unchanged and pinned", () => {
     const upd = fnBody(actions, "updateBranchPayment");
-    assert.match(upd, /requirePermission\("branches", "edit"\)/);
+    assert.match(upd, /requireBranchTxnEditor\("edit"\)/); // 2026-11-05: branches:edit, or a Branch Manager's OWN pending record
     assert.match(upd, /if \(existing\.locked\) return \{ ok: false, error: "This payment is approved and locked\. Unapprove it first to make changes\." \};/);
     assert.match(upd, /version/);
     const tbl = code("components/branches/accounts/BranchPaymentsTable.tsx");
-    assert.match(tbl, /\{!row\.locked && canEdit && \(/);
+    assert.match(tbl, /\{!row\.locked && \(canEdit \|\| \(row\.mine && row\.status === "pending"\)\) && \(/);
     assert.match(fnBody(actions, "approveBranchPayment"), /requirePermission\("branches", "approve"\)/);
   });
 });

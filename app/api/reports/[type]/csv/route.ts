@@ -79,7 +79,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
   // table, which every report type always has (see branchSummaryTable and friends).
   const lines = [toCsvRow(table.columns), ...table.rows.map(toCsvRow)];
   if (table.totals) lines.push(toCsvRow(table.totals));
-  // Notes (e.g. the General Report's missing-rate warning) — a CSV has no heading to carry them.
+  // Notes (the detailed reports' missing-historical-rate information, 2026-11-04) — a CSV has no heading to carry them.
   for (const note of table.notes ?? []) lines.push(toCsvRow(["Note", note]));
   const csv = lines.join("\r\n") + "\r\n";
 

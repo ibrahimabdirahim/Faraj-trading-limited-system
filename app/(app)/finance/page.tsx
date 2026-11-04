@@ -146,7 +146,7 @@ export default async function FinancePage() {
           <div style={{ display: "flex", gap: 8 }}>
             {canAddConversion && <AddConvertedUsdForm tz={tz} />}
             {canManageOpening && (
-              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: fmtDateInput(opening.effectiveDate), notes: opening.notes } : null} tz={tz} />
+              <OpeningBalanceForm existing={opening ? { id: opening.id, amountUsd: opening.amountUsd, amountCdf: opening.amountCdf, effectiveDate: fmtDateInput(opening.effectiveDate), notes: opening.notes, exchangeRate: opening.exchangeRate } : null} tz={tz} />
             )}
           </div>
         </div>

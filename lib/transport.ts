@@ -7,6 +7,7 @@
 // power the Supplier one. Outstanding/paid/status are always COMPUTED live here from Transport.amount
 // minus the sum of its TransportPayments — never stored — mirroring this app's "compute, don't
 // store" convention used everywhere else (Available Cash, Outstanding Supplier Balance, etc.).
+import { resolveRate, getActiveFinanceRate, emptyRateUsage, tallyRate, type RateUsage, type ResolvedRate } from "./rateResolution";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { fmtDateInput, declarerDispatchNumber } from "./format";
@@ -165,6 +166,9 @@ export type TransportPayableRow = {
   // one; null for a purchase-sourced obligation.
   dispatchSeq: number | null; dispatchDate: string | null; dispatchStatus: string | null;
   createdByName: string;
+  // The exchange rate (CDF per 1 USD) stored on the obligation's SOURCE record — DeclarerDispatch.exchangeRate (captured at approval) or
+  // SupplierPurchase.exchangeRate (snapshotted at entry). null = none was recorded (never filled in). Read only by the General Report's historical valuation.
+  sourceExchangeRate?: number | null;
   payments: TransportPaymentRow[];
 };
 
@@ -209,8 +213,8 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     orderBy: { date: "desc" },
     include: {
       payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
-      purchase: { select: { id: true, invoiceNumber: true, supplierId: true, goodsReceiptId: true, supplier: { select: { name: true } } } },
-      dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, declarerId: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
+      purchase: { select: { id: true, invoiceNumber: true, supplierId: true, goodsReceiptId: true, exchangeRate: true, supplier: { select: { name: true } } } },
+      dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, declarerId: true, exchangeRate: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
       createdBy: { select: { name: true } },
     },
   });
@@ -239,6 +243,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
       recordedTransporterName: t.transporterName,
       dispatchSeq: t.dispatch?.seq ?? null, dispatchDate: t.dispatch ? fmtDateInput(t.dispatch.date) : null, dispatchStatus: t.dispatch?.status ?? null,
       createdByName: t.createdBy?.name ?? "—",
+      sourceExchangeRate: t.dispatch ? t.dispatch.exchangeRate : t.purchase ? t.purchase.exchangeRate : null,
       payments: t.payments.map((p) => ({
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
         method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
@@ -506,12 +511,61 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
 // Outstanding Money rows (Suppliers/Branches/Customers/Declarers) count their own open balances.
 export type TransportBalance = { cdf: number; usd: number; count: number };
 
-export async function getTransportBalance(): Promise<TransportBalance> {
+// The Transport Report's FINAL figure — the "Outstanding" at the foot of Suppliers → Transport → Reports → All Transport, per currency
+// and signed as that report shows it (positive = still owed to transporters, negative = overpaid / driver credit). The report's own
+// foldTransportTotals over every approved-source obligation, the company-wide opening balance and every approved Other driver payment.
+export async function getTransportReportOutstanding(): Promise<{ CDF: number; USD: number; count: number }> {
   const [rows, openingBalances, otherPayments] = await Promise.all([getTransportPayableRows(), getTransportOpeningBalances(), getDriverOtherPayments()]);
   const totals = foldTransportTotals(rows, openingBalances, foldDriverOtherPayments(otherPayments));
-  const cdf = -(totals.find((t) => t.currency === "CDF")?.outstanding ?? 0);
-  const usd = -(totals.find((t) => t.currency === "USD")?.outstanding ?? 0);
-  return { cdf, usd, count: rows.filter((r) => r.status !== "paid").length };
+  return { CDF: totals.find((t) => t.currency === "CDF")?.outstanding ?? 0, USD: totals.find((t) => t.currency === "USD")?.outstanding ?? 0, count: rows.filter((r) => r.status !== "paid").length };
+}
+
+// The same final Outstanding valued in USD (2026-11-04, central rate resolution — lib/rateResolution.ts). USD stays USD. Each CDF obligation's outstanding (its cost minus its
+// approved payments, both in CDF — payments are never revalued) is valued at
+//   1. (a Transport row stores no rate of its own) the rate saved on its SOURCE: the original Declarer Dispatch (DeclarerDispatch.exchangeRate) or purchase
+//      (SupplierPurchase.exchangeRate) — never another dispatch's, never today's rate when the source has one; else
+//   2. the ACTIVE Finance rate — a FALLBACK, identified in `fallback`: a source without a saved rate, a source that no longer exists (unlinked), the company Transport
+//      Opening Balance and approved Other driver payments (neither belongs to an obligation, so neither has a source rate); else
+//   3. nothing — unconverted, excluded, listed in `missing` (only when no Finance rate is set).
+// outstanding.CDF = convertedCdf + unconvertedCdf always. Same sign as the Transport Report (positive = still owed). Read-only.
+export type TransportHistoricalBreakdown = {
+  outstanding: { CDF: number; USD: number };
+  usdEquivalent: number; convertedCdf: number; unconvertedCdf: number;
+  missing: { kind: "obligation" | "opening" | "other"; ref: string; cdf: number; reason: string }[];
+  fallback: { kind: "obligation" | "opening" | "other"; ref: string; cdf: number; usd: number; why: string }[];
+  financeRate: number | null; rateUsage: RateUsage;
+};
+export function transportSourceRate(r: Pick<TransportPayableRow, "sourceExchangeRate">, financeRate: number | null): ResolvedRate {
+  return resolveRate({ source: r.sourceExchangeRate, fallback: financeRate });
+}
+export async function getTransportOutstandingHistorical(): Promise<TransportHistoricalBreakdown> {
+  const [rows, openingBalances, otherPayments, financeRate] = await Promise.all([getTransportPayableRows(), getTransportOpeningBalances(), getDriverOtherPayments(), getActiveFinanceRate()]);
+  const other = foldDriverOtherPayments(otherPayments);
+  const totals = foldTransportTotals(rows, openingBalances, other);
+  const outstanding = { CDF: totals.find((t) => t.currency === "CDF")?.outstanding ?? 0, USD: totals.find((t) => t.currency === "USD")?.outstanding ?? 0 };
+  let converted = 0, convertedCdf = 0;
+  const missing: TransportHistoricalBreakdown["missing"] = [], fallback: TransportHistoricalBreakdown["fallback"] = [], rateUsage = emptyRateUsage();
+  const value = (kind: "obligation" | "opening" | "other", ref: string, cdf: number, resolved: ResolvedRate, why: string) => {
+    tallyRate(rateUsage, resolved.source, cdf);
+    if (!resolved.rate) { missing.push({ kind, ref, cdf, reason: `${why} and no Finance exchange rate is set` }); return; }
+    const usd = cdf / resolved.rate; converted += usd; convertedCdf += cdf;
+    if (resolved.source === "finance-fallback") fallback.push({ kind, ref, cdf, usd, why });
+  };
+  for (const r of rows) {
+    if (r.currency !== "CDF" || r.outstanding === 0) continue;
+    const why = r.sourceType === "unlinked" ? "its source was deleted, so no source rate survives" : r.sourceType === "dispatch" ? "the source Declarer Dispatch has no saved rate" : "the source purchase has no saved rate";
+    value("obligation", transportNumber(r.seq), r.outstanding, transportSourceRate(r, financeRate), why);
+  }
+  const openingCdf = openingBalances.find((o) => o.currency === "CDF")?.amount ?? 0;
+  if (openingCdf !== 0) value("opening", "Company Transport Opening Balance", openingCdf, resolveRate({ fallback: financeRate }), "an opening balance stores no rate");
+  const otherCdf = other.filter((o) => o.currency === "CDF").reduce((a, o) => a + o.applied + o.excess, 0);
+  if (otherCdf !== 0) value("other", "Approved Other driver payments", -otherCdf, resolveRate({ fallback: financeRate }), "an Other payment belongs to no obligation");
+  return { outstanding, usdEquivalent: outstanding.USD + converted, convertedCdf, unconvertedCdf: outstanding.CDF - convertedCdf, missing, fallback, financeRate, rateUsage };
+}
+
+export async function getTransportBalance(): Promise<TransportBalance> {
+  const o = await getTransportReportOutstanding();
+  return { cdf: -o.CDF + 0, usd: -o.USD + 0, count: o.count };
 }
 
 // A single transporter's own statement — the Transport counterpart to getSupplierStatement/

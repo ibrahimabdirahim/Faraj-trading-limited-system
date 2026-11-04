@@ -169,7 +169,8 @@ describe("Central Stock incoming cost from a Declarer Dispatch (real database)",
 describe("approval captures the rate, refuses a silent omission, and keeps its lock (source)", () => {
   const actions = code("app/actions.ts"); const approve = fnBody(actions, "approveDeclarerDispatch");
   test("the rate is read on the server and written with the status flip, inside the DECLARER_STOCK lock, under the same compare-and-swap", () => {
-    assert.match(approve, /const currentRate = \(await getCurrentExchangeRate\(\)\)\?\.rate \?\? null;/);
+    // 2026-11-04: the dispatch's OWN saved rate (captured when it was recorded) wins; only a legacy / rate-less pending dispatch reads the active Finance rate at approval.
+    assert.match(approve, /const currentRate = validRate\(existing\.exchangeRate\) \?\? \(await getCurrentExchangeRate\(\)\)\?\.rate \?\? null;/);
     assert.match(approve, /withAdvisoryLock\(LOCK\.DECLARER_STOCK, existing\.declarerId, async \(tx\) => \{\s*const stockCheck = await checkDeclarerDispatchStock\(/, "J: the existing lock and stock check, unchanged");
     assert.match(approve, /updateMany\(\{ where: \{ id, status: "pending" \}, data: \{ status: "approved", locked: true, approvedAt: new Date\(\), approvedById: user\.id, exchangeRate: currentRate && currentRate > 0 \? currentRate : null \} \}\)/);
     assert.match(approve, /if \(claim\.count === 0\) throw new RejectedError\("This dispatch was already approved by someone else\."\);/, "H: a second approval loses the compare-and-swap and changes nothing");

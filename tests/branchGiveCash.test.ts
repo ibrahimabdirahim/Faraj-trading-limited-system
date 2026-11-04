@@ -237,7 +237,8 @@ describe("14/15/16: server action — duplicate guard, permission, audit", () =>
     assert.match(create, /audit\(user\.id, "create", "BranchCashGiven", `Give Cash \$\{branchCashGivenNumber\(g\.seq\)\}: \$\{branch\.name\} · \$\{describeBranchPaymentAmounts\(amountCdf, amountUsd\)\} · \$\{fmtDate\(g\.date\)\}/);
     assert.match(create, /ref \$\{g\.referenceNumber\}/);
     assert.doesNotMatch(create + del, /"BranchPayment"|Branch Payment/);
-    assert.match(del, /requirePermission\("branches", "delete"\)/);
+    // 2026-11-05: branches:delete for everyone who holds it; a Branch Manager may delete only their OWN pending record (requireBranchTxnEditor, ownership + status re-checked).
+    assert.match(del, /requireBranchTxnEditor\("delete"\)/);
     assert.match(del, /verifyOwnPassword\(user, password\)/);
     assert.match(del, /audit\(user\.id, "delete", "BranchCashGiven",/);
   });

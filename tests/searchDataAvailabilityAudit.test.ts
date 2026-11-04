@@ -101,10 +101,10 @@ describe("list search reaches the WHOLE dataset, not just the first loaded page"
     try {
       for (const c of customers) await prisma.customerSale.create({ data: { customerId: c.id, date: new Date("2026-09-01T00:00:00.000Z") } });
       for (const q of [`kembo ${tag}`, `KEMBO ${tag}`, `KeMbO ${tag}`]) {
-        const sales = await prisma.customerSale.findMany({ where: customerSalesWhere({ q }), select: { customerId: true } });
+        const sales = await prisma.customerSale.findMany({ where: customerSalesWhere({ q }, { allBranches: true }), select: { customerId: true } });
         assert.deepEqual(new Set(sales.map((s) => s.customerId)), new Set(customers.map((c) => c.id)), `"${q}" finds all three`);
       }
-      const exact = await prisma.customerSale.findMany({ where: customerSalesWhere({ q: `${tag} Trading SARL` }), select: { customerId: true } });
+      const exact = await prisma.customerSale.findMany({ where: customerSalesWhere({ q: `${tag} Trading SARL` }, { allBranches: true }), select: { customerId: true } });
       assert.deepEqual(exact.map((s) => s.customerId), [customers[2].id]);
     } finally {
       await prisma.customerSale.deleteMany({ where: { customerId: { in: customers.map((c) => c.id) } } });
@@ -189,7 +189,7 @@ describe("wiring: every paginated list sends its filters to the server and sorts
     ["components/suppliers/PaymentsTable.tsx", "getSupplierPaymentsPage", "supplierPaymentsWhere(filters, access)"],
     ["components/suppliers/DeclarerPaymentsTable.tsx", "getDeclarerPaymentsPage", "declarerPaymentsWhere(filters)"],
     ["components/suppliers/GoodsSettlementsTable.tsx", "getGoodsSettlementsPage", "goodsSettlementsWhere(filters, access)"],
-    ["components/customers/SalesTable.tsx", "getCustomerSalesPage", "customerSalesWhere(filters)"],
+    ["components/customers/SalesTable.tsx", "getCustomerSalesPage", "customerSalesWhere(filters, access)"],
     ["components/customers/CustomerPaymentsTable.tsx", "getCustomerPaymentsPage", "customerPaymentsWhere(filters)"],
     ["components/branches/accounts/BranchDispatchesTable.tsx", "getBranchGoodsDispatchesPage", "branchGoodsDispatchesWhere(filters, access)"],
     ["components/branches/accounts/BranchGoodsSettlementsTable.tsx", "getBranchGoodsSettlementsPage", "branchGoodsSettlementsWhere(filters, access)"],

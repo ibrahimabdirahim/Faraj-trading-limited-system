@@ -178,7 +178,7 @@ export default function BranchCashGivenTable({ rows: initialRows, branches, tz, 
                     )}
                     {r.status === "pending" && canApprove && <button className="icon-btn" title="Approve — increases the branch's balance and reduces Available Cash" aria-label="Approve Give Cash" disabled={busyId === r.id} onClick={() => run(r, () => approveBranchCashGiven(r.id), "Give Cash approved")}><Icon name="check" size={15} /></button>}
                     {r.locked
-                      ? (canEdit && <button className="icon-btn" title="Unapprove" aria-label="Unapprove Give Cash" disabled={busyId === r.id} onClick={() => run(r, () => unapproveBranchCashGiven(r.id), "Give Cash unapproved")}><Icon name="unlock" size={15} /></button>)
+                      ? (canApprove && <button className="icon-btn" title="Unapprove" aria-label="Unapprove Give Cash" disabled={busyId === r.id} onClick={() => run(r, () => unapproveBranchCashGiven(r.id), "Give Cash unapproved")}><Icon name="unlock" size={15} /></button>)
                       : (canDelete && <button className="icon-btn" title="Delete" aria-label="Delete Give Cash" onClick={() => setDeleting(r)}><Icon name="trash" size={15} /></button>)}
                   </div>
                 </td>

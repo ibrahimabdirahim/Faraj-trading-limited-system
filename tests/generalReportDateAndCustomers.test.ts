@@ -13,7 +13,9 @@ import path from "node:path";
 import Module from "node:module";
 import { prisma } from "../lib/db";
 import { getReportTable, parseReportFilters, reportFilenamePeriod, ReportDateRangeError } from "../lib/reports";
-import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
+import { getManagementSummary, getGeneralReportUsd, getGeneralReportExpenses } from "../lib/managementSummary";
+import { getTransportOutstandingHistorical } from "../lib/transport";
+import { getCashHistorical } from "../lib/metrics";
 import { getCustomerBalancesAsOf, getCustomersWithBalances, foldCustomerBalance } from "../lib/customers";
 import { getAllCustomersStatement } from "../lib/statementBuilders";
 import { resolveDateRange, startOfWeek, sumBalances } from "../lib/metrics";
@@ -306,8 +308,8 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
     if (!existing) {
       const usd = await getGeneralReportUsd(summary);
       assert.equal(usd.rateMissing, true);
-      assert.deepEqual(usd.unconvertedCdf, { ...summary.unconvertedCdf, centralStock: summary.centralStock.cdf, declarerStock: summary.declarerStock.cdf, expenses: summary.expenses.cdf, cash: summary.cash.cdf, transport: summary.transport.cdf });
-      assert.equal(usd.cash, summary.cash.usd, "only the USD pool is in the figure");
+      assert.deepEqual(usd.unconvertedCdf, { ...summary.unconvertedCdf, centralStock: summary.centralStock.cdf, declarerStock: summary.declarerStock.cdf, expenses: (await getGeneralReportExpenses({})).unconvertedCdf, cash: await (async () => { const c = await getCashHistorical(); return c.valuation === "full" ? 0 : c.balance.cdf + 0; })(), transport: (await getTransportOutstandingHistorical()).unconvertedCdf + 0 }); // Expenses / Transport (2026-11-04): only the CDF with no STORED rate is left out, whatever the current rate is; Cash: the whole CDF balance sits outside the native-USD figure
+      assert.equal(usd.cash, (await getCashHistorical()).generalReportUsd, "Cash = native USD while any CDF is unvalued (getCashHistorical.generalReportUsd)");
       const table = await getReportTable("general", {});
       assert.doesNotMatch(table.subtitle ?? "", /exchange rate/, "2026-10-01 simplification: the heading carries no warning; the diagnostics live on GeneralReportUsd");
     }
@@ -315,8 +317,9 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
     try {
       const usd = await getGeneralReportUsd(summary);
       assert.equal(usd.rateMissing, false);
-      assert.deepEqual([usd.unconvertedCdf.centralStock, usd.unconvertedCdf.declarerStock, usd.unconvertedCdf.expenses, usd.unconvertedCdf.cash, usd.unconvertedCdf.transport], [0, 0, 0, 0, 0]);
-      assert.ok(near(usd.cash, summary.cash.usd + (convertOneWay(summary.cash.cdf, "CDF", 2_850) ?? 0)));
+      assert.deepEqual([usd.unconvertedCdf.centralStock, usd.unconvertedCdf.declarerStock], [0, 0]);
+      assert.deepEqual([usd.unconvertedCdf.expenses, usd.unconvertedCdf.transport], [(await getGeneralReportExpenses({})).unconvertedCdf, (await getTransportOutstandingHistorical()).unconvertedCdf + 0], "Expenses / Transport: a current rate never converts a record that has no stored rate");
+      assert.ok(near(usd.cash, (await getCashHistorical()).generalReportUsd), "Cash ignores the current rate");
       assert.doesNotMatch((await getReportTable("general", {})).subtitle ?? "", /exchange rate/);
     } finally {
       await prisma.exchangeRate.delete({ where: { id: temp.id } });
@@ -330,7 +333,7 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
       const expect = [usd.suppliers, usd.branches, usd.customers, usd.declarers, usd.centralStock, usd.declarerStock, usd.expenses, usd.cash, usd.transport];
       assert.deepEqual(table.rows.map((r) => r[1]), expect.map(fmtUsdCell));
       assert.equal(table.totals?.[1], fmtUsdCell(usd.variance));
-      assert.ok(near(usd.variance, expect.reduce((a, b) => a + b, 0)));
+      assert.ok(near(usd.variance, expect.reduce((a, b) => a + Math.round(b * 100) / 100, 0)), "Variance = the sum of the rows as displayed (each to the cent)");
     });
   });
   test("UI wiring: Single Date control (one picker, from === to), Custom Range (two pickers, validated), page validation, shared heading, exports carry the same dates", () => {

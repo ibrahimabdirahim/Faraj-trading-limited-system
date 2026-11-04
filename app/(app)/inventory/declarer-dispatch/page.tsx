@@ -25,7 +25,7 @@ export default async function DeclarerDispatchPage() {
   const [canApprove, canEdit, canDelete, canCreateTransport, declarers, drivers, dispatches, tz, currentRateRow] = await Promise.all([
     hasPermission(user.id, "inventory", "approve"),
     hasPermission(user.id, "inventory", "edit"),
-    hasPermission(user.id, "inventory", "edit"),
+    hasPermission(user.id, "inventory", "delete"), // voiding a dispatch needs inventory:delete (2026-11-05), not edit
     // Transport/TransportPayment actions are gated under "suppliers", not "inventory" (see
     // createTransport's own comment in app/actions.ts — money actions live under suppliers,
     // goods-movement actions live under inventory) — checked separately so the trigger only shows

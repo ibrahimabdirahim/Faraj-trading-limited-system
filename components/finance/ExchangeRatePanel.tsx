@@ -53,7 +53,7 @@ export default function ExchangeRatePanel({ current, history, canEdit, tz }: {
   return (
     <div className="card" style={{ padding: 18, marginTop: 16 }}>
       <div className="card-head" style={{ padding: 0, marginBottom: 14 }}>
-        <div><h3>Exchange Rate</h3><div className="sub">Used for branch-level cross-currency settlement — never a fixed/assumed rate</div></div>
+        <div><h3>Exchange Rate</h3><div className="sub">FC per $1 — the central rate forms prefill and USD valuations fall back to when a record has no rate of its own; never a fixed/assumed rate. Saved transactions keep the rate they were recorded with.</div></div>
         {canEdit && !editing && <button className="btn btn-primary" onClick={() => setEditing(true)}><Icon name="edit" className="ico" size={15} />Update Rate</button>}
       </div>
 
@@ -91,19 +91,20 @@ export default function ExchangeRatePanel({ current, history, canEdit, tz }: {
               </>
             )}
           </div>
-          {!current && <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>No exchange rate has been set yet — cross-currency branch settlement is unavailable until one is.</div>}
-          {history.length > 1 && (
+          {!current && <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 10 }}>No exchange rate has been set yet — set one so forms can prefill it and CDF records without their own rate can be valued; until then they stay unconverted.</div>}
+          {history.length > 0 && (
             <button className="mini-btn" style={{ marginTop: 14 }} onClick={() => setShowHistory((v) => !v)}>{showHistory ? "Hide" : "Show"} rate history ({history.length})</button>
           )}
           {showHistory && (
             <div className="table-wrap" style={{ marginTop: 10, border: "1px solid var(--border)", borderRadius: 10 }}>
               <table>
-                <thead><tr>{h("Date", "date")}{h("Rate (1 USD = ? CDF)", "rate")}{h("By", "user")}{h("Notes", "notes")}</tr></thead>
+                <thead><tr>{h("Effective", "date")}{h("Rate (FC per $1)", "rate")}<th>Previous</th>{h("Updated by", "user")}{h("Notes", "notes")}</tr></thead>
                 <tbody>
                   {sorted.map((row) => (
                     <tr key={row.id}>
                       <td className="num">{formatLocalDate(row.effectiveAt, tz)}</td>
                       <td className="num">{fmt(row.rate)}</td>
+                      <td className="num t-sub">{(() => { const i = history.findIndex((x) => x.id === row.id); const prev = history[i + 1]; return prev ? fmt(prev.rate) : "—"; })()}</td>
                       <td className="t-sub">{row.createdByName}</td>
                       <td className="t-sub">{row.notes || "—"}</td>
                     </tr>

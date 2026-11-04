@@ -1,3 +1,4 @@
+import { validRate, getActiveFinanceRate } from "./rateResolution";
 import type { Prisma } from "@prisma/client";
 import { parseBusinessDate } from "./format";
 import { validateBothCurrencyPaymentAmounts, deriveBranchPaymentFlowDirection } from "./currencySettlementMath";
@@ -88,11 +89,22 @@ export async function resolveBranchPaymentLink(tx: Tx, branchId: string, date: D
 // approved payment can't be deleted/unlinked without first being unapproved, so this path is only
 // ever reached pre-approval) and never touches a report whose source isn't "Branch Payment" (a
 // genuine manual report is never deleted by this file, only ever left alone).
+// HISTORICAL RATE SNAPSHOT for a Daily Report's CDF revenue (2026-11-04). validRate is the shared one (lib/rateResolution.ts).
+export { validRate };
+// The applicable CDF-per-USD rate at the moment revenue is recorded: the rate entered on its Branch Payment when valid, else the company rate in force right now
+// (newest ExchangeRate row), else null (no rate exists → the report's CDF stays unconverted). Called ONLY when the report has no snapshot yet and carries CDF —
+// callers never pass it for a report that already has one, so a stored snapshot is immutable.
+export async function captureRevenueRate(tx: Tx, preferred: unknown): Promise<number | null> {
+  const own = validRate(preferred);
+  if (own) return own;
+  return getActiveFinanceRate(tx);
+}
+
 export async function recomputeLinkedDailyReportTotals(tx: Tx, dailyReportId: string): Promise<void> {
-  const report = await tx.dailyReport.findUnique({ where: { id: dailyReportId }, select: { source: true, locked: true } });
+  const report = await tx.dailyReport.findUnique({ where: { id: dailyReportId }, select: { source: true, locked: true, exchangeRate: true, cashCdf: true } });
   if (!report || report.locked) return;
 
-  const linked = await tx.branchPayment.findMany({ where: { dailyReportId }, select: { amountCdf: true, amountUsd: true } });
+  const linked = await tx.branchPayment.findMany({ where: { dailyReportId }, select: { amountCdf: true, amountUsd: true, exchangeRate: true }, orderBy: { createdAt: "asc" } });
   if (linked.length === 0) {
     if (report.source === BRANCH_PAYMENT_SOURCE) {
       await tx.stockReceipt.deleteMany({ where: { reportId: dailyReportId } }); // mirrors createDailyReport's own resubmit cleanup; a payment-sourced report never has real receipts, but stays consistent with every other DailyReport delete path in this codebase.
@@ -102,7 +114,9 @@ export async function recomputeLinkedDailyReportTotals(tx: Tx, dailyReportId: st
   }
   const cashCdf = linked.reduce((a, p) => a + p.amountCdf, 0);
   const cashUsd = linked.reduce((a, p) => a + p.amountUsd, 0);
-  await tx.dailyReport.update({ where: { id: dailyReportId }, data: { cashCdf, cashUsd, version: { increment: 1 } } });
+  // Snapshot the rate ONCE, the moment this report FIRST carries CDF (it had none before). Never overwritten afterwards, and never assigned to a report that already held CDF before this column existed.
+  const snapshot = report.exchangeRate == null && report.cashCdf === 0 && cashCdf > 0 ? await captureRevenueRate(tx, linked.find((p) => p.amountCdf > 0)?.exchangeRate) : null;
+  await tx.dailyReport.update({ where: { id: dailyReportId }, data: { cashCdf, cashUsd, version: { increment: 1 }, ...(snapshot ? { exchangeRate: snapshot } : {}) } });
 }
 
 // After approving a Daily Report (approveReport), every currently-linked, still-pending Branch

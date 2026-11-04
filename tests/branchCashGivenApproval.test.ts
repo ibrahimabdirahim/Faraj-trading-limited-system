@@ -39,7 +39,7 @@ before(async () => {
     for (const action of ["view", "create", "edit", "approve", "delete"]) await prisma.userPermission.create({ data: { userId: u.id, module: "branches", action, allowed: grants.includes(action) } });
     await prisma.session.create({ data: { token: `${tag}-${key}`, userId: u.id, expiresAt: new Date(Date.now() + 3_600_000) } });
   };
-  await mk("all", ["view", "create", "edit", "approve", "delete"]); await mk("creator", ["view", "create"]); await mk("approver", ["view", "approve"]);
+  await mk("all", ["view", "create", "edit", "approve", "delete"]); await mk("creator", ["view", "create"]); await mk("approver", ["view", "approve"]); await mk("editor", ["view", "create", "edit"]);
   branchId = (await prisma.branch.create({ data: { name: `${tag} B`, type: "branch" } })).id;
   ready = true;
 });
@@ -104,8 +104,10 @@ describe("Give Cash approval lifecycle", () => {
     token = `${tag}-approver`;
     await assert.rejects(A().createBranchCashGiven(input({ referenceNumber: "P2" })), /permission/i);
     assert.ok((await A().approveBranchCashGiven(c.id)).ok);
-    await assert.rejects(A().unapproveBranchCashGiven(c.id), /permission/i);
-    token = `${tag}-all`; assert.ok((await A().unapproveBranchCashGiven(c.id)).ok); assert.ok((await A().deleteBranchCashGiven(c.id, PASSWORD)).ok);
+    // 2026-11-05: reversing an approval needs branches:approve — branches:edit alone is refused; the approver may unapprove
+    token = `${tag}-editor`; await assert.rejects(A().unapproveBranchCashGiven(c.id), /permission/i);
+    token = `${tag}-approver`; assert.ok((await A().unapproveBranchCashGiven(c.id)).ok);
+    token = `${tag}-all`; assert.ok((await A().deleteBranchCashGiven(c.id, PASSWORD)).ok);
   });
   test("history is untouched: a row that existed before the lifecycle (created without a status) is approved + locked and keeps counting", async (t) => {
     if (!ready) return t.skip(skip);
@@ -123,7 +125,7 @@ describe("Give Cash approval lifecycle", () => {
     assert.match(table, /r\.status === "pending" && !r\.locked && canEdit && \(/); assert.match(table, /r\.status === "pending" && canApprove && <button/);
     const actions = fs.readFileSync("app/actions.ts", "utf8");
     assert.match(actions, /export async function approveBranchCashGiven[\s\S]*?requirePermission\("branches", "approve"\)/);
-    assert.match(actions, /export async function unapproveBranchCashGiven[\s\S]*?requirePermission\("branches", "edit"\)/);
+    assert.match(actions, /export async function unapproveBranchCashGiven[\s\S]*?requirePermission\("branches", "approve"\)/); // 2026-11-05: reversing an approval needs branches:approve
     const metrics = fs.readFileSync("lib/metrics.ts", "utf8");
     for (const needle of ['prisma.branchCashGiven.aggregate({ where: { status: "approved" }', 'where: { status: "approved", ...dateWhere, ...(filters.branchId']) assert.ok(metrics.includes(needle), needle);
     assert.equal((metrics.match(/branchCashGiven\.findMany\(\{ where: \{ branchId(: \{ in: ids \})?, status: "approved" \}/g) ?? []).length, 3, "the three balance folds read approved only");

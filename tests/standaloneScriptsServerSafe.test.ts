@@ -63,7 +63,7 @@ describe("one implementation, two callers — nothing was duplicated to make the
 
   test("getReportTable dispatches to the SAME balance tables the script calls; the pop-up renders the SAME buildLedger", () => {
     const reports = read("lib/reports.ts");
-    assert.match(reports, /import \{ outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel \} from "\.\/balanceReportTables";/);
+    assert.match(reports, /import \{ outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel, unconvertedCdfNote \} from "\.\/balanceReportTables";/);
     for (const fn of ["outstandingBalanceTable", "customerBalanceTable", "branchSettlementTable"]) {
       assert.doesNotMatch(reports, new RegExp(`function ${fn}\\(`), `${fn} is defined once, in lib/balanceReportTables.ts`);
       assert.match(reports, new RegExp(`table = await ${fn}\\(filters\\)`));

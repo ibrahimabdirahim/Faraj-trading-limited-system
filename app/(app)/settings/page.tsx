@@ -73,7 +73,7 @@ export default async function SettingsPage() {
               <section id="branches" style={{ marginTop: 32 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
                   <h3 style={{ fontSize: 16 }}>Branches</h3>
-                  <AddBranchForm />
+                  {isAdminTier && <AddBranchForm />}
                 </div>
                 <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 12 }}><table>
                   <thead><tr><th>Branch</th><th>Manager</th><th>Type</th><th>Status</th><th></th></tr></thead>

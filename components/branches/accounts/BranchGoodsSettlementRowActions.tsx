@@ -16,6 +16,8 @@ export type BranchGoodsSettlementRow = {
   id: string; version: number; seq: number; branchId: string; branchName: string; date: string;
   centralBranchId: string | null; centralBranchName: string | null;
   currency: string; totalValue: number; notes: string; status: string;
+  // Branch Manager page only: recorded by the signed-in manager — they may edit / cancel / delete it while it awaits approval (the server re-checks owner, branch and status).
+  mine?: boolean;
   // The ACTUAL settlement effect applied to Branch Outstanding (2026-09-14) — mirrors
   // GoodsSettlementRow's own amountCdf/amountUsd/exchangeRate exactly; never the itemized goods'
   // own currency/totalValue above, which describe the RETURNED PRODUCTS only.
@@ -136,7 +138,7 @@ export default function BranchGoodsSettlementRowActions({
   return (
     <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
       <button className="icon-btn" title="View details" aria-label="View details" onClick={() => setShowView(true)}><Icon name="eye" size={15} /></button>
-      {["draft", "rejected"].includes(row.status) && canEdit && (
+      {["draft", "rejected"].includes(row.status) && (canEdit || row.mine) && (
         <RecordBranchGoodsSettlementForm
           branches={branches} tz={tz} lockPrices={lockPrices}
           settlement={{ id: row.id, version: row.version, branchId: row.branchId, date: row.date, currency: row.currency, notes: row.notes, amountCdf: row.amountCdf, amountUsd: row.amountUsd, exchangeRate: row.exchangeRate, goodsAccounted: row.goodsAccounted, lines: row.lines }}
@@ -145,9 +147,9 @@ export default function BranchGoodsSettlementRowActions({
       {row.status === "draft" && canEdit && <button className="icon-btn" title="Submit for approval" aria-label="Submit" disabled={busy} onClick={doSubmit}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Approve" aria-label="Approve" disabled={busy} onClick={doApprove}><Icon name="check" size={15} /></button>}
       {row.status === "submitted" && canApprove && <button className="icon-btn" title="Reject" aria-label="Reject" onClick={() => setShowReject(true)}><Icon name="x" size={15} /></button>}
-      {row.status === "approved" && canEdit && <button className="icon-btn" title="Unapprove to edit (then reject to change it)" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
-      {["draft", "submitted"].includes(row.status) && canEdit && <button className="icon-btn" title="Cancel" aria-label="Cancel" onClick={() => setShowCancel(true)}><Icon name="trash" size={15} /></button>}
-      {["draft", "rejected", "cancelled"].includes(row.status) && canDelete && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
+      {row.status === "approved" && canApprove && <button className="icon-btn" title="Unapprove to edit (then reject to change it)" aria-label="Unapprove" disabled={busy} onClick={doUnapprove}><Icon name="unlock" size={15} /></button>}
+      {["draft", "submitted"].includes(row.status) && (canEdit || row.mine) && <button className="icon-btn" title="Cancel" aria-label="Cancel" onClick={() => setShowCancel(true)}><Icon name="trash" size={15} /></button>}
+      {["draft", "rejected", "cancelled"].includes(row.status) && (canDelete || row.mine) && <button className="icon-btn" title="Delete" aria-label="Delete" onClick={() => setShowDelete(true)}><Icon name="trash" size={15} /></button>}
 
       {showReject && (
         <ReasonModal

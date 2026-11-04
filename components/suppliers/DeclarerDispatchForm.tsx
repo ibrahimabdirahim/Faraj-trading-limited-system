@@ -24,7 +24,9 @@ type StockOption = { productId: string; productName: string; unit: string; avail
 type Line = { productId: string; quantity: string; transportPerUnit: string };
 type EditingDispatch = {
   id: string; declarerId: string; driverId: string | null; date: string; arrivalDate: string | null;
-  reference: string; notes: string;
+  reference: string; notes: string; exchangeRate?: number | null;
+  // true = approved & locked: editable through the protected reconciliation (stock re-validated, transport updated in place, fully audited).
+  approved?: boolean;
   lines: { productId: string; productName: string; quantity: number; unitCost: number; currency: string; transportCost?: number }[];
   transports?: ExistingTransport[];
 };
@@ -76,6 +78,8 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
   // goods (see `txCurrency` below) — a derived value, not state, so there is no effect-driven setState.
   const [currencyTouched, setCurrencyTouched] = useState(!!dispatch?.transports?.some((t) => t.lineAllocated));
   const [reference, setReference] = useState(dispatch?.reference ?? "");
+  // Exchange Rate (FC per $1) saved on THIS dispatch as its historical snapshot. New: prefilled from the active Finance rate and editable; editing: the dispatch's own saved rate.
+  const [rate, setRate] = useState(dispatch ? (dispatch.exchangeRate ? String(dispatch.exchangeRate) : "") : currentRate ? String(currentRate) : ""); // editing: ONLY the dispatch's own saved rate — a blank stays blank (saved as-is), today's rate is never put on an existing record
   const [notes, setNotes] = useState(dispatch?.notes ?? "");
   const [lines, setLines] = useState<Line[]>(
     dispatch?.lines.length ? dispatch.lines.map((l) => ({ productId: l.productId, quantity: String(l.quantity), transportPerUnit: perUnitOf(l.transportCost, l.quantity) })) : [{ ...EMPTY_LINE }]
@@ -123,13 +127,15 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
     const qty = parseNum(l.quantity);
     if (qty <= 0) return null;
     const opt = rows.find((r) => r.productId === l.productId);
-    return opt && qty > opt.available ? opt : null;
+    // An approved dispatch's own quantities are already out of the declarer's stock, so they count as still available to it.
+    const own = dispatch?.approved ? dispatch.lines.filter((x) => x.productId === l.productId).reduce((a, x) => a + x.quantity, 0) : 0;
+    return opt && qty > opt.available + own ? opt : null;
   };
   const hasExceedingLine = lines.some((l) => exceedingLine(l) !== null);
 
   function reset() {
     setDeclarerId(declarers[0]?.id ?? ""); setDriverId(""); setDate(todayInZone(tz)); setArrivalDate("");
-    setReference(""); setNotes(""); setLines([{ ...EMPTY_LINE }]); setTransportDraft(EMPTY_TRANSPORT_DRAFT); setCurrencyTouched(false);
+    setReference(""); setRate(currentRate ? String(currentRate) : ""); setNotes(""); setLines([{ ...EMPTY_LINE }]); setTransportDraft(EMPTY_TRANSPORT_DRAFT); setCurrencyTouched(false);
   }
 
   async function save() {
@@ -141,10 +147,12 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
       const over = exceedingLine(l);
       if (over) { setError(`Insufficient Declarer Stock for ${over.productName}. Available: ${fmt(over.available)} ${over.unit}.`); return; }
     }
+    const rateNum = rate.trim() === "" ? null : Number(rate.replace(/,/g, ""));
+    if (rateNum !== null && !(Number.isFinite(rateNum) && rateNum > 0)) { setError("Enter a valid exchange rate (FC per $1), or leave it blank to use the active Finance rate."); return; }
     setSaving(true);
     try {
       const input = {
-        declarerId, driverId, date, arrivalDate: arrivalDate || undefined,
+        declarerId, driverId, date, arrivalDate: arrivalDate || undefined, exchangeRate: rateNum,
         transport: canRecordTransport ? { transporterName: transportDraft.transporterName.trim(), currency: txCurrency } : undefined,
         reference, notes,
         lines: validLines.map((l) => {
@@ -184,6 +192,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
             {/* 2026-10-06: the same .txf section / lined-table design as Record Purchase (app/globals.css).
                 Presentation only — fields, stock checks, calculations and the save logic are untouched. */}
             <div className="modal-body txf">
+              {dispatch?.approved && <div className="notice" style={{ margin: "0 0 14px" }}><Icon name="info" className="ico" size={18} /><div><b>This dispatch is approved.</b> Your changes are reconciled with Central Stock (it cannot go negative), the declarer stock and the linked transport obligation (already-paid transport is protected), keep its number, creator and approval, and are recorded in the audit log with the old and new values. If anything cannot be applied safely, nothing is changed.</div></div>}
               {/* DRIVER DETAILS (2026-09-14 "declarer dispatch: add driver details only"; simplified
                   2026-10-09) — pure shipment metadata attached to this dispatch, never read by any
                   accounting/inventory calculation (see resolveDeclarerDispatchDriver in
@@ -244,7 +253,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
               {/* Existing Declarer Dispatch form — unchanged from before Driver Details was added. */}
               <div className="field-row">
                 <div className="fg"><label className="field-label">Declarer</label>
-                  <select className="field" value={declarerId} onChange={(e) => { setDeclarerId(e.target.value); setLines([{ ...EMPTY_LINE }]); }}>
+                  <select className="field" value={declarerId} disabled={!!dispatch?.approved} title={dispatch?.approved ? "The declarer of an approved dispatch can't be changed" : undefined} onChange={(e) => { setDeclarerId(e.target.value); setLines([{ ...EMPTY_LINE }]); }}>
                     {declarers.length === 0 && <option value="">No declarers yet</option>}
                     {declarers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
@@ -385,6 +394,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
               <section className="txf-section">
               <div className="txf-section-head"><h4>Reference &amp; Notes</h4></div>
               <div className="field-row">
+                <div className="fg"><label className="field-label" htmlFor="dd-rate">Exchange Rate (FC per $1)</label><div className="cur-input"><span className="pre">FC/$</span><input id="dd-rate" className="num" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="Active Finance rate" /></div><div className="t-sub">Saved on this dispatch as its historical rate — a later change to the Finance rate never alters it.</div></div>
                 <div className="fg"><label className="field-label">Reference (optional)</label><input className="field" value={reference} onChange={(e) => setReference(e.target.value)} /></div>
               </div>
               <label className="field-label">Notes</label>

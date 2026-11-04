@@ -56,7 +56,7 @@ before(async () => {
     await prisma.session.create({ data: { token: tokens[key], userId: u.id, expiresAt: new Date(Date.now() + 3_600_000) } });
     return u.id;
   };
-  userId = await mk("admin", [["inventory", "view"], ["inventory", "edit"], ["inventory", "approve"], ["suppliers", "view"], ["suppliers", "create"], ["suppliers", "edit"], ["suppliers", "approve"], ["expense-management", "view"], ["expense-management", "create"], ["expense-management", "edit"], ["expense-management", "approve"], ["reports", "view"]]);
+  userId = await mk("admin", [["inventory", "view"], ["inventory", "edit"], ["inventory", "approve"], ["inventory", "delete"], ["suppliers", "view"], ["suppliers", "create"], ["suppliers", "edit"], ["suppliers", "approve"], ["expense-management", "view"], ["expense-management", "create"], ["expense-management", "edit"], ["expense-management", "approve"], ["reports", "view"]]);
   noPermId = await mk("none", [["suppliers", "view"]]);
   declarerId = (await prisma.declarer.create({ data: { name: `${tag} decl` } })).id;
   driverId = (await prisma.driver.create({ data: { name: `${tag} drv`, driverNo: `T-${Date.now()}` } })).id;
@@ -181,7 +181,7 @@ describe("one workflow, every subsystem", () => {
     for (const id of [gen.id, set.id]) assert.equal((await A().approveCompanyExpense(id)).ok, true);
     assert.equal(await audits("CompanyExpense", "approve"), a0 + 2, "both approvals audited");
     s = await snap();
-    // General Report Expenses = +40 (general, USD) − 5,000 ÷ 2,500 (settlement at ITS stored rate) = +38 USD; never re-converted at today's rate
+    // General Report Expenses = the Expense Report's final balance at each record's OWN stored rate (2026-11-04): +40 USD general, −5,000 CDF settlement ÷ ITS 2,500 = −2 → +38 USD; never re-converted at today's rate
     assert.ok(Math.abs(s.genExpenses - base.genExpenses - 38) < 0.01, `General Report Expenses delta ${s.genExpenses - base.genExpenses}`);
     assert.deepEqual(s.catTotals, [{ currency: "CDF", amount: -5_000 }, { currency: "USD", amount: 40 }], "Manage Categories: the Reports' direction, per currency");
     assert.equal(s.cashUsd - base.cashUsd, -40, "the general expense is a cash outflow"); assert.equal(s.cashCdf, base.cashCdf, "the settlement has NO cash effect");

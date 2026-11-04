@@ -20,7 +20,7 @@ import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSumm
 import { getReportTable, parseReportFilters } from "../lib/reports";
 import { missingRateNote, unconvertedEntries, describeGeneralReportScope, UNCONVERTED_REASON_TEXT } from "../lib/generalReportPeriod";
 import { parseBusinessDate } from "../lib/businessDate";
-import { fmtUsdCell } from "../lib/format";
+import { fmtUsdCell, roundCents } from "../lib/format";
 import { acquireExchangeRateLock, releaseExchangeRateLock, disconnectExchangeRateLock } from "./exchangeRateLock";
 import { assertEventually } from "./assertEventually";
 
@@ -128,7 +128,7 @@ describe("1c. the heading", () => {
     assert.equal(missingRateNote([{ label: "Cash", cdf: 0, reason: "current" }]), null);
     const entries = unconvertedEntries({ unconvertedCdf: { suppliers: 1, branches: 2, customers: 3, declarers: 4, centralStock: 5, declarerStock: 6, expenses: 7, cash: 8, transport: 9 } });
     assert.deepEqual(entries.map((e) => e.label), ["Suppliers", "Branches", "Customers", "Declarers", "Central Stock", "Declarer Stock", "Expenses", "Cash", "Transport"]);
-    assert.deepEqual(entries.map((e) => e.reason), ["stored", "stored", "stored", "stored", "current", "current", "current", "current", "current"]);
+    assert.deepEqual(entries.map((e) => e.reason), ["stored", "stored", "stored", "stored", "current", "current", "stored", "stored", "stored"]); // Expenses / Transport (2026-11-04): valued at the rate stored on each record, so what is left out has no STORED rate
     const scope = describeGeneralReportScope({ from: "2026-09-28", to: "2026-09-28" }, "01 Oct 2026", entries);
     assert.equal(scope.periodText, "28 Sep 2026", "2026-10-01 simplification: the heading is period-only; the note stays available on the scope object");
     assert.ok(scope.rateNote && !scope.periodText.includes(" — "));
@@ -326,7 +326,7 @@ describe("5/7/8. General Report — every balance row reconciles, and its unconv
       }
     }); }); });
   });
-  test("display-only: generating the report moves no cash and no balance; the Variance row is the plain sum of the nine USD figures", async (t) => {
+  test("display-only: generating the report moves no cash and no balance; the Variance row is the sum of the nine USD figures AS DISPLAYED (each to the cent, 2026-11-04)", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     await withCustomer(async (cid) => {
       const cash0 = await getAvailableCash(await getOverallCashCollected());
@@ -336,7 +336,7 @@ describe("5/7/8. General Report — every balance row reconciles, and its unconv
         const summary = await getManagementSummary(undefined, f.from && f.to ? { from: f.from, to: f.to } : undefined);
         const usd = await getGeneralReportUsd(summary, { range: f.from && f.to ? { from: f.from, to: f.to } : undefined, branchIds: undefined });
         const nine = [usd.suppliers, usd.branches, usd.customers, usd.declarers, usd.centralStock, usd.declarerStock, usd.expenses, usd.cash, usd.transport];
-        assert.equal(table.totals?.[1], fmtUsdCell(nine.reduce((a, b) => a + b, 0)));
+        assert.equal(table.totals?.[1], fmtUsdCell(roundCents(nine.reduce((a, b) => a + roundCents(b), 0))));
       }
       assert.deepEqual(await getAvailableCash(await getOverallCashCollected()), cash0);
       const after = (await getCustomersWithBalances()).find((c) => c.id === cid)!;

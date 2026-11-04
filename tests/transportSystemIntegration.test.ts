@@ -13,7 +13,7 @@ import path from "node:path";
 import { prisma } from "../lib/db";
 import {
   getTransportPayableRows, getTransportOpeningBalances, foldTransportTotals, flattenTransportPaymentHistory,
-  getTransportBalance, buildTransporterStatement,
+  getTransportBalance, getTransportOutstandingHistorical, buildTransporterStatement,
 } from "../lib/transport";
 import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
 import { getDashboardOverview } from "../lib/dashboardOverview";
@@ -126,9 +126,11 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
           const usd = await getGeneralReportUsd(summary);
           const balance = await getTransportBalance();
           assert.deepEqual([summary.transport.cdf, summary.transport.usd], [balance.cdf, balance.usd], "GENERAL REPORT: ManagementSummary.transport === getTransportBalance, never re-derived");
-          const rate = await getCurrentExchangeRate();
-          const expectedTransportUsd = balance.usd + (convertOneWay(balance.cdf, "CDF", rate?.rate ?? null) ?? 0);
-          assert.ok(Math.abs(usd.transport - expectedTransportUsd) < 0.01, "GENERAL REPORT: Transport USD uses the same current-rate conversion as Cash/Expenses");
+          // 2026-11-04: valued at the rates stored on each obligation's own source (never the current rate); the CDF side reconciles with getTransportBalance.
+          const historical = await getTransportOutstandingHistorical();
+          assert.ok(Math.abs(usd.transport - historical.usdEquivalent) < 0.01, "GENERAL REPORT: Transport USD = the historical valuation of the same Outstanding");
+          assert.ok(Math.abs(historical.outstanding.CDF + balance.cdf) < 1e-6 && Math.abs(historical.outstanding.USD + balance.usd) < 1e-6, "GENERAL REPORT: the same Outstanding as getTransportBalance (liability sign)");
+          assert.ok(Math.abs(historical.convertedCdf + historical.unconvertedCdf - historical.outstanding.CDF) < 1e-6, "GENERAL REPORT: converted + unconverted CDF = the Outstanding CDF");
           const generalTable = await getReportTable("general", {});
           const transportRow = generalTable.rows.find((r) => r[0] === "Transport")!;
           assert.ok(transportRow, "GENERAL REPORT: a 'Transport' row exists");

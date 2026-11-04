@@ -55,6 +55,10 @@ export function fmtReportCell(n: number): string {
 // fmtReportCell (infers 0-vs-2 decimals from the number and carries no currency symbol, for
 // reports whose column currency isn't independently known at render time) and from money()
 // (drops decimals for a whole USD amount). Display-only: never touches the underlying value.
+// A USD amount to the cent, exactly as fmtUsdCell shows it — so a total of rounded rows equals the sum of what the page displays (never -0).
+export function roundCents(n: number): number {
+  return Math.round(n * 100) / 100 + 0;
+}
 export function fmtUsdCell(n: number): string {
   const v = "$" + fmt(Math.abs(n), 2);
   return n < 0 ? `(${v})` : v;

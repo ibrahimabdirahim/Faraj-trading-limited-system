@@ -6,7 +6,9 @@ import { cache } from "react";
 import { prisma } from "./db";
 import { startOfToday, addDays, getApprovedCompanyExpensesTotal, trailingWeekRange, bucketByDay } from "./metrics";
 import { getConfiguredTimezone } from "./timezone";
-import { fmtDateInput } from "./format";
+import { fmtDateInput, companyExpenseNumber } from "./format";
+import { parseBusinessDate } from "./businessDate";
+import { resolveRate, getActiveFinanceRate, emptyRateUsage, tallyRate, type RateUsage } from "./rateResolution";
 
 export type ExpenseCategoryRow = {
   id: string; name: string; code: string | null; description: string;
@@ -42,6 +44,11 @@ export type ExpenseBalanceEffect = "increase" | "decrease";
 export const EXPENSE_BALANCE_EFFECTS: readonly ExpenseBalanceEffect[] = ["increase", "decrease"];
 export function expenseBalanceEffect(e: { amount: number; balanceEffect?: string | null }): number {
   return e.balanceEffect === "decrease" ? -e.amount : e.amount;
+}
+// The REPORTS' direction (settlementSubtracts): an Expense Settlement always subtracts; a General Expense keeps the direction it was recorded with.
+// THE one definition — getExpenseCategoryBalances (the Expense Report's balances) and the General Report's rate breakdown both read it.
+export function expenseReportEffect(e: { amount: number; balanceEffect?: string | null; affectsBranchBalance: boolean }): number {
+  return e.affectsBranchBalance ? -e.amount : expenseBalanceEffect(e);
 }
 
 // The "Balance" column of Expenses → Manage Categories (2026-10-29, replacing the bill count): each category's TOTAL balance, one
@@ -314,7 +321,7 @@ export async function getExpenseCategoryBalances(
     });
   }
   // Eligible history before the period (rollForward only): folded into the OPENING, never into the period — each expense is in exactly one of the two.
-  const effectOf = (e: { amount: number; balanceEffect: string; affectsBranchBalance: boolean }) => (filters.settlementSubtracts && e.affectsBranchBalance ? -e.amount : expenseBalanceEffect(e));
+  const effectOf = (e: { amount: number; balanceEffect: string; affectsBranchBalance: boolean }) => (filters.settlementSubtracts ? expenseReportEffect(e) : expenseBalanceEffect(e));
   for (const e of earlier) {
     const key = keyOf(e.categoryId, e.branchId, e.currency);
     const effect = effectOf(e);
@@ -339,4 +346,59 @@ export async function getExpenseCategoryBalances(
     });
   }
   return [...byKey.values()].sort((a, b) => a.categoryName.localeCompare(b.categoryName) || a.branchName.localeCompare(b.branchName) || a.currency.localeCompare(b.currency));
+}
+
+// The Expense Report's FINAL TOTAL (Ending Balance, per currency) — the bottom row of Expenses → Reports → Expense Report → All Categories, which
+// sums getExpenseCategoryBalances over exactly these options (the Reports' direction rule + roll-forward: stored opening + every approved expense
+// through the period's last day). The General Report reads THIS, so its Expenses row cannot differ from that report. `asOf` is an inclusive business
+// date; the start of the books is the period start because roll-forward makes the Ending Balance independent of it. Signs are kept.
+export async function getExpenseReportEndingBalances(asOf: string, branchIds?: string[]): Promise<{ CDF: number; USD: number }> {
+  const rows = await getExpenseCategoryBalances(parseBusinessDate("1970-01-01"), addDays(parseBusinessDate(asOf), 1), { branchIds, settlementSubtracts: true, rollForward: true });
+  const total = { CDF: 0, USD: 0 };
+  for (const r of rows) total[r.currency] += r.endingBalance;
+  return total;
+}
+
+// The USD equivalent of that same Ending Balance (2026-11-04, central rate resolution — lib/rateResolution.ts). USD stays USD. Every CDF movement is valued at
+//   1. the rate saved on ITS OWN expense (CompanyExpense.exchangeRate — captured when the expense / settlement was created, never recomputed), else
+//   2. (an Expense Opening Balance stores no rate and has no source transaction) the ACTIVE Finance rate — a FALLBACK, identified as such in `fallback`, else
+//   3. nothing: left unconverted, excluded from the USD figure and listed in `missing` (only possible when no Finance rate is set at all).
+// Signed by the Reports' direction rule (expenseReportEffect), so a settlement / Decrease subtracts. balance.CDF = convertedCdf + unconvertedCdf always. Read-only.
+export type ExpenseHistoricalBreakdown = {
+  balance: { CDF: number; USD: number };
+  usdEquivalent: number; convertedCdf: number; unconvertedCdf: number;
+  // CDF with no rate at ANY level — excluded from usdEquivalent.
+  missing: { kind: "opening" | "expense"; ref: string; cdf: number; reason: string }[];
+  // CDF valued at the ACTIVE Finance rate because the record has no rate of its own (counted in usdEquivalent).
+  fallback: { kind: "opening" | "expense"; ref: string; cdf: number; usd: number }[];
+  financeRate: number | null; rateUsage: RateUsage;
+};
+export async function getExpenseEndingBalanceBreakdown(asOf: string, branchIds?: string[]): Promise<ExpenseHistoricalBreakdown> {
+  const branchFilter = branchIds ? { branchId: { in: branchIds } } : {};
+  const [openings, expenses, financeRate] = await Promise.all([
+    prisma.expenseOpeningBalance.findMany({ where: branchFilter, include: { category: true, branch: true } }),
+    prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: addDays(parseBusinessDate(asOf), 1) }, ...branchFilter }, select: { seq: true, amount: true, currency: true, exchangeRate: true, balanceEffect: true, affectsBranchBalance: true, description: true } }),
+    getActiveFinanceRate(),
+  ]);
+  const balance = { CDF: 0, USD: 0 };
+  let convertedCdf = 0, converted = 0;
+  const missing: ExpenseHistoricalBreakdown["missing"] = [], fallback: ExpenseHistoricalBreakdown["fallback"] = [], rateUsage = emptyRateUsage();
+  const value = (kind: "opening" | "expense", ref: string, cdf: number, own: unknown, noneReason: string) => {
+    const r = resolveRate({ own, fallback: financeRate });
+    tallyRate(rateUsage, r.source, cdf);
+    if (!r.rate) { missing.push({ kind, ref, cdf, reason: noneReason }); return; }
+    const usd = cdf / r.rate; converted += usd; convertedCdf += cdf;
+    if (r.source === "finance-fallback") fallback.push({ kind, ref, cdf, usd });
+  };
+  for (const o of openings) {
+    balance[o.currency as "CDF" | "USD"] += o.amount;
+    if (o.currency === "CDF" && o.amount !== 0) value("opening", `Opening balance — ${o.category.name} · ${o.branch?.name ?? "Head Office"}`, o.amount, null, "an opening balance stores no rate and no Finance exchange rate is set");
+  }
+  for (const e of expenses) {
+    const effect = expenseReportEffect(e);
+    balance[e.currency as "CDF" | "USD"] += effect;
+    if (e.currency !== "CDF" || effect === 0) continue;
+    value("expense", companyExpenseNumber(e.seq), effect, e.exchangeRate, "this expense has no saved rate and no Finance exchange rate is set");
+  }
+  return { balance, usdEquivalent: balance.USD + converted, convertedCdf, unconvertedCdf: balance.CDF - convertedCdf, missing, fallback, financeRate, rateUsage };
 }

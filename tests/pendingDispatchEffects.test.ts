@@ -35,7 +35,7 @@ before(async () => {
   const role = await prisma.role.findUniqueOrThrow({ where: { key: "viewer" } });
   const u = await prisma.user.create({ data: { name: `${tag} u`, email: `${tag.replace(/[^a-z0-9]/gi, "")}@test.invalid`, passwordHash: await bcrypt.hash(PASSWORD, 4), roleId: role.id, allBranches: true } });
   userId = u.id;
-  for (const [module, action] of [["inventory", "view"], ["inventory", "edit"], ["inventory", "approve"], ["suppliers", "view"], ["suppliers", "create"], ["suppliers", "approve"], ["suppliers", "edit"]]) await prisma.userPermission.create({ data: { userId, module, action, allowed: true } });
+  for (const [module, action] of [["inventory", "view"], ["inventory", "edit"], ["inventory", "approve"], ["inventory", "delete"], ["suppliers", "view"], ["suppliers", "create"], ["suppliers", "approve"], ["suppliers", "edit"]]) await prisma.userPermission.create({ data: { userId, module, action, allowed: true } });
   token = `${tag}-tok`;
   await prisma.session.create({ data: { token, userId, expiresAt: new Date(Date.now() + 3_600_000) } });
   declarerId = (await prisma.declarer.create({ data: { name: `${tag} decl` } })).id;

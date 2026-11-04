@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction, getBranchGoodsBalanceForExpenseForm } from "@/app/actions";
+import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction, getBranchGoodsBalanceForExpenseForm, getActiveExchangeRateAction } from "@/app/actions";
 import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import type { CompanyExpenseType } from "@/app/actions";
 import AddExpenseCategoryDialog from "./AddExpenseCategoryDialog";
@@ -140,6 +140,17 @@ export default function NewExpenseForm({
     if (open) reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // New expense (either type): prefill Exchange Rate (FC per $1) from the ACTIVE Finance rate — a default only; the user may change it, and the rate that is saved is the one on
+  // the record at creation (editing the Finance rate later never touches a saved expense). An existing expense keeps ITS OWN rate (loaded below).
+  useEffect(() => {
+    if (!open || expenseId) return;
+    let cancelled = false;
+    getActiveExchangeRateAction()
+      .then((r) => { if (!cancelled && r.rate) setF((p) => (!p.exchangeRate ? { ...p, exchangeRate: String(r.rate) } : p)); })
+      .catch((err) => { if (isNextRedirectError(err)) throw err; });
+    return () => { cancelled = true; };
+  }, [open, expenseId]);
 
   useEffect(() => {
     if (!open || !expenseId) return;
@@ -354,7 +365,7 @@ export default function NewExpenseForm({
                         <div className="cur-input"><span className="pre">{sym}</span><input id="exp-amount" className="num" inputMode="decimal" value={f.amount} onChange={(e) => { set("amount", e.target.value); setError(null); }} placeholder="0" /></div></div>
                     </div>
                     <div className="field-row">
-                      <div className="fg"><label className="field-label" htmlFor="exp-rate">Exchange Rate (FC per $1){general ? " — optional" : ""}</label>
+                      <div className="fg"><label className="field-label" htmlFor="exp-rate">Exchange Rate (FC per $1){general ? " — defaults to the active Finance rate" : ""}</label>
                         <div className="cur-input"><span className="pre">FC/$</span><input id="exp-rate" className="num" inputMode="decimal" value={f.exchangeRate} onChange={(e) => { set("exchangeRate", e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
                       <div className="fg"><label className="field-label">Equivalent in {otherCurrency}</label>
                         <div className="field num" style={{ display: "flex", alignItems: "center", color: equivalent == null ? "var(--muted)" : undefined }} aria-live="polite">
