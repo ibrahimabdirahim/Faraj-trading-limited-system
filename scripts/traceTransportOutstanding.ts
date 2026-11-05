@@ -4,7 +4,7 @@
 // Usage (Render Shell):  npx tsx scripts/traceTransportOutstanding.ts        exit 0 = the pieces add up to the General Report figure, 1 = they do not (General Report ≠ sum of drivers)
 import { prisma } from "../lib/db";
 import { fmtUsdCell } from "../lib/format";
-import { getDrivers, getDriversOutstandingHistorical } from "../lib/drivers";
+import { getDrivers, getDriversOutstandingHistorical, generalReportTransportUsd } from "../lib/drivers";
 import { getActiveFinanceRate } from "../lib/rateResolution";
 import { getTransportPayableRows, getDriverOtherPayments, getTransportOpeningBalances, transportNumber, transportSourceRate } from "../lib/transport";
 
@@ -74,7 +74,8 @@ const cur = (n: number, c: string) => (c === "USD" ? `$${f(n, 2)}` : `${f(n)} FC
     const d = c === "USD" ? 2 : 0;
     console.log(`  ${c}: driver obligations ${f(sumBy(withDriver, c, "outstanding"), d)} + drivers' opening balances ${f(drvOpen2(c), d)} − approved Other ${f(oth(c), d)} = ${f(calc(c), d)}   |   Drivers List sum ${f(listSum(c), d)}   |   General Report basis ${f(hist.outstanding[c], d)}`);
   }
-  console.log(`  General Report Transport USD equivalent: ${fmtUsdCell(hist.usdEquivalent)}   |   unconverted CDF: ${f(hist.unconvertedCdf)}   |   valued at the Finance FALLBACK: ${hist.fallback.length ? hist.fallback.map((x) => `${x.ref} ${f(x.cdf)} FC`).join("; ") : "none"}   |   no rate at all: ${hist.missing.length ? hist.missing.map((x) => `${x.ref} ${f(x.cdf)} FC`).join("; ") : "none"}`);
+  console.log(`  Drivers' perspective USD equivalent (Drivers List sign: positive = Faraj owes the driver): ${fmtUsdCell(hist.usdEquivalent)}`);
+  console.log(`  GENERAL REPORT Transport (company perspective = −(sum of the drivers' balances); a driver credit / overpaid is POSITIVE): ${fmtUsdCell(generalReportTransportUsd(hist))}   |   unconverted CDF: ${f(hist.unconvertedCdf)}   |   valued at the Finance FALLBACK: ${hist.fallback.length ? hist.fallback.map((x) => `${x.ref} ${f(x.cdf)} FC`).join("; ") : "none"}   |   no rate at all: ${hist.missing.length ? hist.missing.map((x) => `${x.ref} ${f(x.cdf)} FC`).join("; ") : "none"}`);
   console.log(`  REPORTED SEPARATELY (NOT in the General Report Transport): approved obligations with NO driver: CDF ${f(sumBy(noDriver, "CDF", "outstanding"))} · USD ${f(sumBy(noDriver, "USD", "outstanding"), 2)} (${noDriver.filter((r) => r.outstanding !== 0).length} with a balance)   |   company Transport Opening Balance: CDF ${f(openings.filter((o) => o.currency === "CDF").reduce((a, o) => a + o.amount, 0))} · USD ${f(openings.filter((o) => o.currency === "USD").reduce((a, o) => a + o.amount, 0), 2)}`);
   for (const c of ["CDF", "USD"] as const) console.log(`  independent reconciliation difference (${c}): rows-recomputed ${f(calc(c), c === "USD" ? 2 : 0)} − General Report basis ${f(hist.outstanding[c], c === "USD" ? 2 : 0)} = ${f(calc(c) - hist.outstanding[c], c === "USD" ? 2 : 0)}   |   Drivers List sum − General Report basis = ${f(listSum(c) - hist.outstanding[c], c === "USD" ? 2 : 0)}`);
   const ok = (["CDF", "USD"] as const).every((c) => Math.abs(calc(c) - hist.outstanding[c]) < 0.005 && Math.abs(listSum(c) - hist.outstanding[c]) < 0.005);

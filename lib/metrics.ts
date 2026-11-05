@@ -13,6 +13,7 @@ import { fmt, fmtDateInput, endOfBusinessDate } from "./format";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, openingBalanceSign } from "./accountSigns";
 import { transportNumber, driverPaymentNumber } from "./transport";
+import { getActiveFinanceRate } from "./rateResolution";
 
 type PrismaOrTx = typeof prisma | Prisma.TransactionClient;
 
@@ -2402,44 +2403,51 @@ export async function getAvailableCash(overallCash?: { cashCdf: number; cashUsd:
   return { cdf, usd };
 }
 
-// Available Cash and how much of its CDF can be valued in USD on HISTORICAL terms (2026-11-04) — the ONE cash calculation behind both the Cash Report and the General
+// Available Cash and how much of its CDF can be valued in USD (2026-11-04, extended 2026-11-05) — the ONE cash calculation behind both the Cash Report and the General
 // Report's Cash row. It walks the SAME canonical ledger as getCashAtHand (same window, same approved / eligible rules, every movement exactly once), so `balance`
-// IS Available Cash and the Cash Report's "Cash at Hand". USD stays USD. Every CDF movement is converted at the rate stored on ITS OWN source record
-// (CashLedgerRow.rate) and the Opening Cash Balance at its own optional snapshot — never today's rate. CDF with no stored rate is NOT converted and NOT guessed: it is
-// listed in `missing` and summed in `unconvertedCdf`. balance.cdf = convertedCdf + unconvertedCdf always.
+// IS Available Cash and the Cash Report's "Cash at Hand". USD stays USD and is never converted. Every CDF movement is valued by the central rule (lib/rateResolution.ts):
+//   1. the rate stored on ITS OWN source record (CashLedgerRow.rate) / the Opening Cash Balance's own optional snapshot — never today's rate when one exists; else
+//   2. the ACTIVE Finance rate (`financeRate`) — a FALLBACK, listed in `fallback` (record by record), for a movement that stored no rate; else
+//   3. nothing: the movement is NOT converted and NOT guessed — listed in `missing` and summed in `unconvertedCdf`.
+// balance.cdf = convertedCdf + unconvertedCdf always.
 //
-// `generalReportUsd` is what the General Report shows for Cash: the full USD equivalent ONLY when every CDF unit is valued (nothing missing); otherwise the NATIVE USD
-// balance alone — never a partial conversion that values outflows but not inflows. `valuation` says which one applied. Read-only.
+// `generalReportUsd` is what the General Report shows for Cash = Native USD + every CDF movement ÷ its rate (usdEquivalent), so the CDF cash is no longer left out just because
+// some movements stored no rate of their own. Only when NO rate exists at any level for some movement (no Finance rate set) does it stay the NATIVE USD balance alone — never a
+// partial conversion that values outflows but not inflows — with the CDF named as unconverted. `valuation` says which applied. Read-only.
 export type CashHistoricalBreakdown = {
   balance: AvailableCash; usdEquivalent: number; convertedCdf: number; unconvertedCdf: number;
   missing: { type: string; description: string; date: string; cdf: number }[];
+  fallback: { type: string; description: string; date: string; cdf: number; usd: number }[]; financeRate: number | null;
   valuation: "full" | "native-usd"; generalReportUsd: number;
 };
 // The pure valuation: `ledger` is the canonical windowed ledger (its first row is the balance brought forward when `hasCarry`), `openingRate` the Opening Cash Balance's own
-// optional snapshot. Exported so the rule is testable on synthetic ledgers (complete / incomplete rate coverage) without a database.
-export function valueCashLedger(ledger: CashLedgerRow[], hasCarry: boolean, openingRate: number | null | undefined): CashHistoricalBreakdown {
+// optional snapshot, `financeRate` the active Finance rate (optional — omitted means no fallback). Exported so the rule is testable on synthetic ledgers without a database.
+export function valueCashLedger(ledger: CashLedgerRow[], hasCarry: boolean, openingRate: number | null | undefined, financeRate: number | null = null): CashHistoricalBreakdown {
   const last = ledger[ledger.length - 1];
   const balance = { cdf: last?.balanceCdf ?? 0, usd: last?.balanceUsd ?? 0 };
+  const ok = (r: number | null | undefined): r is number => !!r && r > 0 && Number.isFinite(r);
+  const fin = ok(financeRate) ? financeRate : null;
   let converted = 0, convertedCdf = 0;
-  const missing: CashHistoricalBreakdown["missing"] = [];
+  const missing: CashHistoricalBreakdown["missing"] = [], fallback: CashHistoricalBreakdown["fallback"] = [];
   for (const row of ledger) {
-    // The first row of a windowed ledger is the balance brought forward = the stored Opening Cash Balance, valued only by ITS OWN optional snapshot.
+    // The first row of a windowed ledger is the balance brought forward = the stored Opening Cash Balance, valued only by ITS OWN optional snapshot (else the Finance fallback).
     const isCarry = hasCarry && row === ledger[0] && row.type === "Opening Balance";
     const net = isCarry ? row.balanceCdf : row.inCdf - row.outCdf;
     if (net === 0) continue;
-    const rate = isCarry ? openingRate : row.rate;
-    if (rate && rate > 0 && Number.isFinite(rate)) { converted += net / rate; convertedCdf += net; }
+    const own = isCarry ? openingRate : row.rate;
+    if (ok(own)) { converted += net / own; convertedCdf += net; }
+    else if (fin) { converted += net / fin; convertedCdf += net; fallback.push({ type: row.type, description: row.description, date: fmtDateInput(row.date), cdf: net, usd: net / fin }); }
     else missing.push({ type: row.type, description: row.description, date: fmtDateInput(row.date), cdf: net });
   }
   const usdEquivalent = balance.usd + converted;
   const full = missing.length === 0;
-  return { balance, usdEquivalent, convertedCdf, unconvertedCdf: balance.cdf - convertedCdf, missing, valuation: full ? "full" : "native-usd", generalReportUsd: (full ? usdEquivalent : balance.usd) + 0 };
+  return { balance, usdEquivalent, convertedCdf, unconvertedCdf: balance.cdf - convertedCdf, missing, fallback, financeRate: fin, valuation: full ? "full" : "native-usd", generalReportUsd: (full ? usdEquivalent : balance.usd) + 0 };
 }
 
 export async function getCashHistorical(): Promise<CashHistoricalBreakdown> {
-  const [window, opening] = await Promise.all([getCanonicalCashWindow(), getOpeningCashBalance()]);
+  const [window, opening, financeRate] = await Promise.all([getCanonicalCashWindow(), getOpeningCashBalance(), getActiveFinanceRate()]);
   const ledger = await getCashLedger({ from: window.from ?? undefined, to: window.to });
-  return valueCashLedger(ledger, !!window.from, opening?.exchangeRate);
+  return valueCashLedger(ledger, !!window.from, opening?.exchangeRate, financeRate);
 }
 
 // `branchId` narrows to one branch (branchRunningBalanceBefore below); omitted, this sums approved

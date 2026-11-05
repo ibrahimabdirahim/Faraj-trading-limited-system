@@ -152,7 +152,7 @@ describe("General Report → Transport at the rate stored on each obligation's s
     // 2026-11-05 owner rule: the General Report Transport is the SUM OF THE DRIVERS' balances. These obligations hang on driverless dispatches (no Managed Driver), so they are
     // part of the All Transport total above but are reported SEPARATELY, not added to the General Report.
     const dh = await getDriversOutstandingHistorical();
-    assert.equal(cell, fmtUsdCell(dh.usdEquivalent), "the General Report cell is the sum of the drivers' balances");
+    assert.equal(cell, fmtUsdCell(-dh.usdEquivalent), "the General Report cell is −(the sum of the drivers' balances): company perspective");
     assert.ok(dh.separate.unassigned.CDF >= 188_000 + 240_000 && dh.separate.unassigned.USD >= 40, "driverless obligations are listed separately, not silently added");
   });
 
@@ -225,7 +225,7 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     for (const [slug, value] of [["outstanding-balance", usd.suppliers], ["branch-settlement", usd.branches], ["customer-balance", usd.customers], ["declarer-balance", usd.declarers]] as const) {
       const d = await getReportTable(slug, {}); near(value, parseReportMoney(d.totals![d.columns.findIndex((c) => c.includes("USD"))])!, slug);
     }
-    near(usd.expenses, (await getGeneralReportExpenses({})).usd); near(usd.transport, (await getDriversOutstandingHistorical()).usdEquivalent);
+    near(usd.expenses, (await getGeneralReportExpenses({})).usd); near(usd.transport, -(await getDriversOutstandingHistorical()).usdEquivalent);
   });
 
   test("6 changing the current company rate changes none of the party rows (Suppliers / Branches / Customers / Declarers — stored per-transaction rates); Expenses / Transport move only by their labelled fallback", async (t) => {

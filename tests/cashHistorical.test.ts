@@ -51,17 +51,16 @@ describe("Cash at historical rates", () => {
     assert.equal(h.unconvertedCdf, b.unconvertedCdf, "everything here had a rate");
   });
 
-  test("7/13 a CDF movement with no stored rate is listed, left out of the USD figure, and never silently dropped", async (t) => {
+  test("7/13 a CDF movement with no stored rate is valued at the active Finance rate, LABELLED as a fallback (never today's rate over a stored one, never silently dropped)", async (t) => {
     if (!ready) return t.skip(skip);
     await setCurrentRate(2_800);
     const b = await getCashHistorical();
     await expense("no-rate", { currency: "CDF", amount: 7_000, rate: null });
     const h = await getCashHistorical();
-    near(h.usdEquivalent, b.usdEquivalent, "not valued at the current 2,800"); assert.equal(h.unconvertedCdf - b.unconvertedCdf, -7_000);
+    near(h.usdEquivalent - b.usdEquivalent, -7_000 / 2_800, "the rate-less outflow is valued at the active Finance rate 2,800 = −2.50"); assert.equal(h.unconvertedCdf, b.unconvertedCdf, "nothing became unconverted");
     assert.equal(h.balance.cdf - b.balance.cdf, -7_000, "the CDF is still in the balance");
-    const row = h.missing.find((m) => m.description.includes("Company Expense") && m.cdf === -7_000);
-    assert.ok(row, "listed with its description and signed amount");
-    near(h.missing.reduce((a, m) => a + m.cdf, 0), h.unconvertedCdf, "Σ listed = unconverted total");
+    const row = h.fallback.find((m) => m.description.includes("Company Expense") && m.cdf === -7_000);
+    assert.ok(row, "listed as a FALLBACK with its description and signed amount"); near(row!.usd, -7_000 / 2_800); assert.equal(h.financeRate, 2_800);
     near(h.convertedCdf + h.unconvertedCdf, h.balance.cdf, "converted + unconverted = the CDF balance");
     assert.ok(Number.isFinite(h.usdEquivalent));
   });
@@ -85,14 +84,16 @@ describe("Cash at historical rates", () => {
     near(ledger.find((r) => r.outCdf === 235_000)!.rate!, 2_350, "recorded at its own rate");
   });
 
-  test("10 changing the CURRENT company rate does not change the historical cash", async (t) => {
+  test("10 changing the active Finance rate never changes a movement that stored its own rate — only the labelled fallbacks follow it", async (t) => {
     if (!ready) return t.skip(skip);
+    const own = (h: Awaited<ReturnType<typeof getCashHistorical>>) => h.usdEquivalent - h.fallback.reduce((a, f) => a + f.usd, 0);
     await setCurrentRate(2_100); const a = await getCashHistorical();
     await setCurrentRate(3_900); const b = await getCashHistorical();
-    assert.deepEqual(b, a);
+    near(own(b), own(a), "own-rated movements and USD are identical at 2,100 and 3,900"); assert.deepEqual(b.balance, a.balance); assert.deepEqual(b.missing, a.missing);
+    for (const f of b.fallback) near(f.usd, f.cdf / 3_900, "each fallback is valued at the active rate");
   });
 
-  test("11/12 General Report Cash = the native USD balance while any CDF is unvalued; the Cash Report shows USD and CDF separately and names the unconverted CDF; one table feeds every export", async (t) => {
+  test("11/12 General Report Cash = Native USD + the CDF ÷ its rate (own rate, else the labelled Finance fallback); the Cash Report still shows USD and CDF separately; one table feeds every export", async (t) => {
     if (!ready) return t.skip(skip);
     const h = await getCashHistorical(), av = await getAvailableCash();
     assert.deepEqual(h.balance, av, "closing = Available Cash");
@@ -100,11 +101,13 @@ describe("Cash at historical rates", () => {
     if (h.missing.length > 0) {
       assert.equal(h.valuation, "native-usd"); near(usd.cash, h.balance.usd, "General Cash = native USD, no partial conversion");
       near(usd.unconvertedCdf.cash, h.balance.cdf, "the whole CDF balance is outside the USD figure — reported, not zeroed");
-    } else near(usd.cash, h.usdEquivalent);
+    } else { near(usd.cash, h.usdEquivalent, "General Cash = USD + CDF converted"); assert.equal(usd.unconvertedCdf.cash, 0, "no CDF is left out"); }
     assert.equal((await getReportTable("general", {})).rows.find((r) => r[0] === "Cash")![1], fmtUsdCell(h.generalReportUsd));
     const cash = await getReportTable("cash", {});
     near(Number(cash.totals![6]), h.balance.usd, "Cash Report USD balance"); near(Number(cash.totals![7]), h.balance.cdf, "Cash Report CDF balance");
-    near(Number(cash.totals![6]), usd.cash, "General Report Cash = the Cash Report's USD balance (while CDF is unvalued)");
+    if (h.valuation === "native-usd") near(Number(cash.totals![6]), usd.cash, "no Finance rate at all: General Report Cash = the Cash Report's native USD balance");
+    else near(usd.cash, h.usdEquivalent, "General Report Cash = the Cash Report's USD balance + the converted CDF");
+    if (h.fallback.length > 0) assert.match(cash.subtitle!, /FALLBACK/, "the Cash Report names the movements valued at the Finance rate");
     assert.match(cash.subtitle!, /Balances: \$[\d,.]+ · [\d,]+ FC/);
     assert.match(cash.notes?.[0] ?? "", /^Balances: /, "the CSV (which has no heading) carries the same information as a Note row");
     if (h.missing.length > 0) assert.match(cash.subtitle!, /CDF without a historical exchange rate/);
@@ -113,17 +116,29 @@ describe("Cash at historical rates", () => {
     for (const r of ["csv", "excel", "pdf", "json"]) assert.match(src(`app/api/reports/[type]/${r}/route.ts`), /getReportTable/);
   });
 
-  test("5/6 Opening Cash Balance: with a recorded rate its CDF is valued at it; without one it stays visible CDF, identified as unconverted — today's rate never applied", async (t) => {
+  test("12 independent recomputation: General Report Cash = native USD (Available Cash) + Σ every CDF ledger movement ÷ (its own rate, else the active Finance rate) — and the Dashboard's native balances are untouched", async (t) => {
+    if (!ready) return t.skip(skip);
+    const w = await getCanonicalCashWindow(), ledger = await getCashLedger({ from: w.from ?? undefined, to: w.to }), av = await getAvailableCash();
+    const fin = (await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" } }))?.rate ?? null; const opening = await prisma.openingCashBalance.findFirst();
+    let indep = av.usd, unvalued = 0;
+    ledger.forEach((r, i) => { const carry = !!w.from && i === 0 && r.type === "Opening Balance"; const net = carry ? r.balanceCdf : r.inCdf - r.outCdf; if (net === 0) return; const own = carry ? opening?.exchangeRate : r.rate; const rate = own && own > 0 ? own : fin; if (rate && rate > 0) indep += net / rate; else unvalued += net; });
+    const h = await getCashHistorical(), usd = await getGeneralReportUsd(await getManagementSummary());
+    assert.deepEqual(h.balance, av, "Dashboard / Cash Report native balances are the same Available Cash");
+    if (unvalued === 0) near(usd.cash, indep, "General Report Cash = the independent recomputation"); else near(usd.cash, av.usd, "no rate anywhere for some CDF → native USD, CDF named as unconverted");
+  });
+
+  test("5/6 Opening Cash Balance: with a recorded rate its CDF is valued at it; without one at the labelled Finance fallback — never silently dropped", async (t) => {
     if (!ready) return t.skip(skip);
     if (await prisma.openingCashBalance.findFirst()) return t.skip("a real Opening Cash Balance exists in this database — not created again");
     await setCurrentRate(2_800);
     openingId = (await prisma.openingCashBalance.create({ data: { amountCdf: 5_000_000, amountUsd: 200, effectiveDate: ago(3), notes: tag } as never })).id;
     let h = await getCashHistorical();
-    assert.ok(h.missing.some((m) => m.type === "Opening Balance" && m.cdf === 5_000_000), "no rate → the opening CDF is listed in full as unconverted");
-    near(h.missing.reduce((a, m) => a + m.cdf, 0), h.unconvertedCdf); near(h.convertedCdf + h.unconvertedCdf, h.balance.cdf);
+    assert.ok(h.fallback.some((m) => m.type === "Opening Balance" && m.cdf === 5_000_000), "no snapshot → the opening CDF is valued at the active Finance rate and listed as a fallback");
+    assert.ok(!h.missing.some((m) => m.type === "Opening Balance"));
+    near(h.convertedCdf + h.unconvertedCdf, h.balance.cdf);
     await prisma.openingCashBalance.update({ where: { id: openingId }, data: { exchangeRate: 2_500 } });
     h = await getCashHistorical();
-    assert.ok(!h.missing.some((m) => m.type === "Opening Balance"), "with its own snapshot the opening is valued");
+    assert.ok(!h.missing.some((m) => m.type === "Opening Balance") && !h.fallback.some((m) => m.type === "Opening Balance"), "with its own snapshot the opening is valued at it, not at the fallback");
     const op = await prisma.openingCashBalance.findUniqueOrThrow({ where: { id: openingId } });
     assert.equal(op.amountCdf, 5_000_000); assert.equal(op.amountUsd, 200); assert.equal(op.exchangeRate, 2_500, "amount untouched, snapshot stored");
   });
@@ -134,6 +149,27 @@ describe("valueCashLedger — the rule itself", () => {
   const row = (o: Partial<CashLedgerRow> & { balanceCdf: number; balanceUsd: number }): CashLedgerRow => ({ date: new Date("2026-10-01T00:00:00Z"), type: "Revenue", description: "x", inCdf: 0, outCdf: 0, inUsd: 0, outUsd: 0, ...o });
   const carry = (cdf: number, usd: number) => row({ type: "Opening Balance", description: "BBF", balanceCdf: cdf, balanceUsd: usd });
 
+  // ---- 2026-11-05: General Report Cash = Native USD + CDF ÷ rate, hand-calculated ----
+  test("the owner's example: USD 1,000 + CDF 10,044,500 at the Finance rate 2,350 → 1,000 + 4,274.26 = 5,274.26 (CDF with no rate of its own is NOT left out)", () => {
+    const v = valueCashLedger([carry(10_044_500, 1_000)], true, null, 2_350);
+    near(v.generalReportUsd, 5_274.26, "5,274.26"); assert.equal(v.valuation, "full"); assert.equal(v.unconvertedCdf, 0); assert.equal(v.convertedCdf, 10_044_500);
+    assert.equal(v.fallback.length, 1, "named as a fallback"); near(v.fallback[0].usd, 10_044_500 / 2_350); assert.equal(v.missing.length, 0);
+    assert.deepEqual(v.balance, { cdf: 10_044_500, usd: 1_000 }, "the native balances (Dashboard / Cash Report) are unchanged");
+  });
+  test("CDF-only cash: 4,700,000 FC at 2,350 = 2,000.00 USD", () => { near(valueCashLedger([carry(4_700_000, 0)], true, null, 2_350).generalReportUsd, 2_000); });
+  test("zero balances: 0", () => { const v = valueCashLedger([carry(0, 0)], true, null, 2_350); assert.equal(v.generalReportUsd, 0); assert.equal(v.fallback.length, 0); });
+  test("negative balances are kept negative: USD −100, CDF −235,000 at 2,350 → −200", () => { near(valueCashLedger([carry(-235_000, -100)], true, null, 2_350).generalReportUsd, -200); });
+  test("an own stored rate always wins over the Finance rate; only the rate-less movement uses the fallback; no double conversion", () => {
+    const v = valueCashLedger([carry(0, 100), row({ inCdf: 230_000, rate: 2_300, balanceCdf: 230_000, balanceUsd: 100 }), row({ inCdf: 470_000, balanceCdf: 700_000, balanceUsd: 100 })], true, null, 2_350);
+    near(v.generalReportUsd, 100 + 230_000 / 2_300 + 470_000 / 2_350, "100 + 100 + 200 = 400"); assert.equal(v.fallback.length, 1); assert.equal(v.fallback[0].cdf, 470_000);
+    assert.equal(v.balance.usd, 100, "USD is never converted again");
+  });
+  test("opening balance: its own snapshot wins, else the Finance rate", () => {
+    near(valueCashLedger([carry(2_350_000, 0)], true, 2_000, 2_350).generalReportUsd, 1_175, "snapshot 2,000"); near(valueCashLedger([carry(2_350_000, 0)], true, null, 2_350).generalReportUsd, 1_000, "Finance fallback");
+  });
+  test("an invalid Finance rate (0, negative, NaN) is ignored: the CDF is named as unconverted, never guessed", () => {
+    for (const bad of [0, -1, NaN, Infinity]) { const v = valueCashLedger([carry(1_000_000, 50)], true, null, bad); assert.equal(v.valuation, "native-usd"); assert.equal(v.generalReportUsd, 50); assert.equal(v.unconvertedCdf, 1_000_000); assert.equal(v.fallback.length, 0); }
+  });
   test("USD-only: native, no conversion, fully valued", () => {
     const v = valueCashLedger([carry(0, 500), row({ inUsd: 100, balanceCdf: 0, balanceUsd: 600 })], true, null);
     assert.equal(v.valuation, "full"); assert.equal(v.generalReportUsd, 600); assert.equal(v.unconvertedCdf, 0);

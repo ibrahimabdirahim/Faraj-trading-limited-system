@@ -113,7 +113,8 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
   console.log(`  SEPARATE, NOT IN THE GENERAL REPORT — approved obligations with NO driver: USD ${f(un.usd)} · CDF ${f(un.cdf, 0)}${un.refs.length ? ` (${un.refs.join(", ")})` : ""}   |   company Transport Opening Balance: ${copen.map((o) => `${o.currency} ${f(o.amount, 0)}`).join(" · ") || "none"}`);
   console.log(`  valued at the Finance FALLBACK: ${tFallback.join("; ") || "none"}   |   NO RATE AT ALL (unconverted): ${tNone.join("; ") || "none"}`);
   console.log(`  excluded: ${pendingPayments} pending/unapproved payment(s), ${pendingOthers} unapproved Other payment(s), ${hiddenDispatch} obligation(s) of unapproved dispatches`);
-  console.log(`  FINAL OUTSTANDING (independent) USD equivalent: ${f(tEq)}   unconverted CDF: ${f(tUnconv, 0)}\n`);
+  console.log(`  FINAL (independent) USD equivalent in the DRIVERS' perspective (Drivers List sign: positive = Faraj owes the drivers): ${f(tEq)}   unconverted CDF: ${f(tUnconv, 0)}`);
+  console.log(`  GENERAL REPORT sign (company perspective = −(sum of the drivers' balances); a driver credit is positive): ${f(-tEq + 0)}\n`);
 
   // ================= DUPLICATE / MISSING RECORD CHECKS (read-only)
   console.log("=== DUPLICATE / MISSING RECORD CHECKS");
@@ -137,7 +138,7 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
   // ================= COMPARISON (app functions)
   if (!getReportTable) {
     console.log("=== RECONCILIATION (USD equivalent) — General Report vs Detailed Report SKIPPED: the report layer could not be loaded in this shell.");
-    console.log(`  Independent recomputation from the source rows — Expenses ${f(eEq)} | Transport ${f(tEq)} (compare these with View → General Report in the app).`);
+    console.log(`  Independent recomputation from the source rows — Expenses ${f(eEq)} | Transport ${f(-tEq + 0)} (General Report sign: −(sum of the drivers' balances); compare with View → General Report in the app).`);
     console.log("  Exit 4 = comparison not performed (a loading limitation, not a finding).");
     process.exit(4);
   }
@@ -148,11 +149,11 @@ const usdOfSub = (subtitle: string): number | null => { const m = /as on the Far
   const row = (name: string, detailed: number | null, gen: number, indep: number) => `${name.padEnd(28)} ${(detailed === null ? "n/a" : f(detailed)).padStart(14)} ${f(gen).padStart(14)} ${(detailed === null ? "n/a" : f(gen - detailed + 0)).padStart(12)} ${f(indep).padStart(16)} ${f(Math.abs(gen - indep) < 0.005 ? 0 : gen - indep).padStart(12)}`;
   console.log("=== RECONCILIATION (USD equivalent)");
   console.log(`${"".padEnd(28)} ${"Detailed Report".padStart(14)} ${"General Report".padStart(14)} ${"Difference".padStart(12)} ${"Independent".padStart(16)} ${"Gen − Indep".padStart(12)}`);
-  console.log(row("Expenses", dExp, gExp, eEq)); console.log(row("Transport", dTr, gTr, tEq));
+  console.log(row("Expenses", dExp, gExp, eEq)); console.log(row("Transport (company perspective)", dTr, gTr, -tEq + 0));
   console.log(`\nDetailed Expense Report ending balance (native): ${String(dExpT.totals![5])}   |   Detailed Transport Report Outstanding: USD ${dTrT.totals![dTrT.columns.indexOf("Outstanding USD")]} · CDF ${dTrT.totals![dTrT.columns.indexOf("Outstanding CDF")]}`);
   const rows = general.rows.map((r) => parseReportMoney(r[1] as string)!); const sum = Math.round(rows.reduce((a, b) => a + b, 0) * 100) / 100;
   console.log(`Variance shown ${general.totals![1]} | sum of the displayed rows ${fmtUsdCell(sum)}`);
-  const bad = [dExp === null ? 0 : Math.abs(gExp - dExp), Math.abs(gExp - eEq), dTr === null ? 0 : Math.abs(gTr - dTr), Math.abs(gTr - tEq), Math.abs(parseReportMoney(general.totals![1] as string)! - sum)].some((d) => d > 0.005);
+  const bad = [dExp === null ? 0 : Math.abs(gExp - dExp), Math.abs(gExp - eEq), dTr === null ? 0 : Math.abs(gTr - dTr), Math.abs(gTr + tEq), Math.abs(parseReportMoney(general.totals![1] as string)! - sum)].some((d) => d > 0.005);
   console.log(bad ? "\n✖ DIFFERENCE FOUND — see the rows above; nothing was changed." : "\n✔ Everything reconciles to the cent.");
   process.exit(bad ? 1 : 0);
 })();

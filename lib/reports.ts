@@ -15,7 +15,7 @@ import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, r
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
-import { getDriversOutstandingHistorical } from "./drivers";
+import { getDriversOutstandingHistorical, generalReportTransportUsd } from "./drivers";
 import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
 import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
 
@@ -1208,7 +1208,7 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   const noSource = transports.filter((t) => t.currency === "CDF" && t.outstanding !== 0 && !(t.sourceExchangeRate && t.sourceExchangeRate > 0));
   const refs = (rows: typeof noSource) => `${rows.slice(0, 8).map((t) => `${transportNumber(t.seq)} ${money(t.outstanding, "CDF")}`).join(", ")}${rows.length > 8 ? ` +${rows.length - 8} more` : ""}`;
   // Reconciliation line (2026-11-05): the USD figure the Faraj General Report shows for Transport, so View → General Report can be matched at a glance. Whole-company, default-window views only.
-  const reconcileNote = !scoped && !filters.currency && defaulted ? ` — USD equivalent of this Outstanding, as on the Faraj General Report: ${fmtUsdCell((await getDriversOutstandingHistorical()).usdEquivalent)} (the SUM of all drivers' final balances, as on the Drivers List; each CDF obligation at its source dispatch rate)` : "";
+  const reconcileNote = !scoped && !filters.currency && defaulted ? ` — USD equivalent of this Outstanding, as on the Faraj General Report: ${fmtUsdCell(generalReportTransportUsd(await getDriversOutstandingHistorical()))} (company perspective: the NEGATIVE of the sum of all drivers' balances as on the Drivers List, each CDF obligation at its source dispatch rate — negative = Faraj owes the drivers, positive = driver credit / overpaid)` : "";
   const noRateNote = reconcileNote + (noSource.length === 0 ? ""
     : financeRate ? ` — Valued at the active Finance rate ${money(financeRate, "CDF")} per $1 (FALLBACK — no saved rate on the source dispatch/purchase): ${refs(noSource)}`
     : ` — No exchange rate at all (kept in CDF, excluded from USD): ${refs(noSource)}`);
@@ -1775,12 +1775,17 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   let noRateNote = "";
   if (isCanonical) {
     const h = await getCashHistorical();
-    // The two balances side by side, never combined; the General Report's Cash row is the native USD one while any CDF cannot be valued from a stored rate.
+    // The two balances side by side, never combined; the General Report's Cash row is Native USD + the CDF ÷ its rate (own rate, else the labelled Finance fallback).
     noRateNote = ` — Balances: ${money(h.balance.usd, "USD")} · ${money(h.balance.cdf, "CDF")}`;
+    if (h.fallback.length > 0) {
+      const fg = new Map<string, { n: number; cdf: number }>();
+      for (const m of h.fallback) { const g = fg.get(m.type) ?? { n: 0, cdf: 0 }; g.n++; g.cdf += m.cdf; fg.set(m.type, g); }
+      noRateNote += ` — Valued at the active Finance rate ${money(h.financeRate ?? 0, "CDF")} per $1 (FALLBACK — these CDF movements stored no rate of their own): ${[...fg].map(([type, g]) => `${type} ×${g.n} ${money(g.cdf, "CDF")}`).join(", ")}`;
+    }
     if (h.missing.length > 0) {
       const groups = new Map<string, { n: number; cdf: number }>();
       for (const m of h.missing) { const g = groups.get(m.type) ?? { n: 0, cdf: 0 }; g.n++; g.cdf += m.cdf; groups.set(m.type, g); }
-      noRateNote += ` — CDF without a historical exchange rate, kept as CDF (net ${money(h.unconvertedCdf, "CDF")}); the General Report therefore shows the native USD balance only: ${[...groups].map(([type, g]) => `${type} ×${g.n} ${money(g.cdf, "CDF")}`).join(", ")}`;
+      noRateNote += ` — CDF without a historical exchange rate, kept as CDF (net ${money(h.unconvertedCdf, "CDF")}); no Finance rate is set either, so the General Report shows the native USD balance only: ${[...groups].map(([type, g]) => `${type} ×${g.n} ${money(g.cdf, "CDF")}`).join(", ")}`;
     }
   }
   const subtitle = isCanonical

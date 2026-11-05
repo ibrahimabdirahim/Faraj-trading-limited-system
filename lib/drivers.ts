@@ -178,3 +178,9 @@ export async function getDriversOutstandingHistorical(): Promise<DriversOutstand
     driverCount: drivers.length, driversWithBalance: withBalance, separate: { unassigned, companyOpening },
   };
 }
+
+// SIGN CONVENTION (owner rule 2026-11-05). The Drivers List is in the DRIVER's account perspective: positive = Faraj still owes the driver, negative = overpaid / driver credit. The Faraj General Report is in the
+// COMPANY's perspective, like Suppliers (assets positive, liabilities negative — which is also what makes its Variance a net position): General Report Transport = −(the sum of all drivers' signed balances), AFTER
+// each CDF amount has been valued at its rate. Not an absolute value — a driver credit of −240,000 FC becomes a positive amount, a driver Faraj owes becomes negative, and mixed drivers net. `+ 0` avoids a "-0".
+export const generalReportTransportUsd = (h: { usdEquivalent: number }): number => -h.usdEquivalent + 0;
+export const generalReportTransportUnconvertedCdf = (h: { unconvertedCdf: number }): number => -h.unconvertedCdf + 0;

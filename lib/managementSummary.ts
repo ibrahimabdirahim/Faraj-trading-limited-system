@@ -11,7 +11,7 @@ import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribu
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { convertOneWay } from "./currencySettlementMath";
 import { getTransportBalance, type TransportHistoricalBreakdown } from "./transport";
-import { getDriversOutstandingHistorical } from "./drivers";
+import { getDriversOutstandingHistorical, generalReportTransportUsd, generalReportTransportUnconvertedCdf } from "./drivers";
 import type { RateUsage } from "./rateResolution";
 import { getExpenseReportEndingBalances, getExpenseEndingBalanceBreakdown, type ExpenseHistoricalBreakdown } from "./expenses";
 import { getConfiguredTimezone } from "./timezone";
@@ -138,7 +138,7 @@ export type GeneralReportUsd = {
   suppliers: number; branches: number; customers: number; declarers: number;
   centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number; variance: number;
   // Expenses / Transport are valued at the rates stored on their own records (2026-11-04). What had no stored rate, record by record, so it can be audited.
-  rateBasis: { financeRate: number | null; expenses: { fallback: ExpenseHistoricalBreakdown["fallback"]; usage: RateUsage }; transport: { fallback: TransportHistoricalBreakdown["fallback"]; usage: RateUsage } };
+  rateBasis: { financeRate: number | null; expenses: { fallback: ExpenseHistoricalBreakdown["fallback"]; usage: RateUsage }; transport: { fallback: TransportHistoricalBreakdown["fallback"]; usage: RateUsage }; cash: { fallback: CashHistoricalBreakdown["fallback"] } };
   historicalMissing: { expenses: ExpenseHistoricalBreakdown["missing"]; transport: TransportHistoricalBreakdown["missing"]; cash: CashHistoricalBreakdown["missing"] };
   // 2026-10-01 accuracy audit — explicit handling of a MISSING current exchange rate. When no
   // ExchangeRate row exists, every "no historical basis → current rate" conversion (this function's
@@ -201,8 +201,9 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
   // Expenses: the Expense Report's final Ending Balances (getGeneralReportExpenses above), whether or not a scope is passed.
   const scopedExpenses = await getGeneralReportExpenses(scope ?? {});
   const expenses = scopedExpenses.usd;
-  // Cash (2026-11-04): getCashHistorical, lib/metrics.ts — the same calculation as the Cash Report. The NATIVE USD balance while any CDF cannot be valued from a stored historical
-  // rate (never a partial conversion, never today's rate); the full USD equivalent only once every CDF unit has one. The CDF stays in the Cash Report, identified as unconverted.
+  // Cash (2026-11-04, extended 2026-11-05): getCashHistorical, lib/metrics.ts — the same calculation as the Cash Report. Native USD + every CDF movement ÷ the rate stored on ITS OWN record;
+  // a movement with no rate of its own at the labelled active Finance fallback (the Dashboard keeps showing the native CDF and USD balances separately). Only when NO rate exists at any level does
+  // it stay the native USD balance, the CDF named as unconverted in the Cash Report — never a partial conversion, never today's rate over a stored one.
   const historicalCash = await getCashHistorical();
   const cash = historicalCash.generalReportUsd;
   // Transport has no per-transaction historical rate concept either (Transport.exchangeRate
@@ -213,7 +214,8 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
   // rate saved on its source Declarer Dispatch (never the current company rate); a driver opening / Other payment at the labelled Finance fallback; CDF with no rate is reported in
   // `unconvertedCdf`, not converted.
   const historicalTransport = await getDriversOutstandingHistorical();
-  const transport = historicalTransport.usdEquivalent + 0;
+  // Company perspective (owner rule 2026-11-05): −(the sum of the drivers' signed balances) — a driver credit is a positive amount, a driver Faraj owes is negative (see generalReportTransportUsd).
+  const transport = generalReportTransportUsd(historicalTransport);
   // With no current rate, a stock row's `.cdf` is exactly its CDF-native value (the USD→CDF side of
   // the fallback also converted nothing) and its `.usd` exactly its USD-native value — so `.cdf` IS
   // the amount the USD figure left out. Expenses/Cash/Transport's `.cdf` is their real CDF pool.
@@ -229,10 +231,10 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
     rateMissing,
     historicalMissing: { expenses: scopedExpenses.missing, transport: historicalTransport.missing, cash: historicalCash.missing },
     // Which records were valued at the ACTIVE Finance rate because they carry no rate of their own (identified, never silent) and how much CDF each rate level valued.
-    rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage } },
+    rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage }, cash: { fallback: historicalCash.fallback } },
     unconvertedCdf: {
       suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
-      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: historicalTransport.unconvertedCdf + 0,
+      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: generalReportTransportUnconvertedCdf(historicalTransport) + 0,
     },
   };
 }

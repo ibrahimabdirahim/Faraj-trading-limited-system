@@ -131,7 +131,7 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
           const historical = await getTransportOutstandingHistorical();
           // 2026-11-05 owner rule: the General Report Transport is the SUM OF THE DRIVERS' balances (Drivers List); the company opening and any no-driver obligation are reported separately.
           const driverSum = await getDriversOutstandingHistorical();
-          assert.ok(Math.abs(usd.transport - driverSum.usdEquivalent) < 0.01, "GENERAL REPORT: Transport USD = the sum of the drivers' final balances");
+          assert.ok(Math.abs(usd.transport + driverSum.usdEquivalent) < 0.01, "GENERAL REPORT: Transport USD = −(the sum of the drivers' final balances), company perspective");
           assert.ok(driverSum.separate.companyOpening.CDF >= 25_000, "the company Transport Opening Balance is reported separately, not added to the drivers' total");
           assert.ok(Math.abs(historical.outstanding.CDF + balance.cdf) < 1e-6 && Math.abs(historical.outstanding.USD + balance.usd) < 1e-6, "GENERAL REPORT: the same Outstanding as getTransportBalance (liability sign)");
           assert.ok(Math.abs(historical.convertedCdf + historical.unconvertedCdf - historical.outstanding.CDF) < 1e-6, "GENERAL REPORT: converted + unconverted CDF = the Outstanding CDF");
