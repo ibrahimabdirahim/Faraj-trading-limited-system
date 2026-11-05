@@ -13,7 +13,10 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 
-export default function EditProductForm({ product, categories, tz }: { product: ProductRow; categories: { id: string; name: string }[]; tz: string }) {
+// INDEPENDENT PRICING (2026-11-05): the price field belongs to ONE stock location, never both. Opened from a declarer's stock row it is that declarer's Declarer Stock price (`declarerPricing`);
+// everywhere else it is the Central Stock price. Each is its own price record (StockPriceChange.declarerId), so setting one never moves the other.
+export type DeclarerPricing = { declarerId: string; declarerName: string; unitCost: number; currency: "CDF" | "USD"; quantity: number };
+export default function EditProductForm({ product, categories, tz, declarerPricing = null }: { product: ProductRow; categories: { id: string; name: string }[]; tz: string; declarerPricing?: DeclarerPricing | null }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -27,7 +30,10 @@ export default function EditProductForm({ product, categories, tz }: { product: 
   // StockPriceChange row and audit entry as the Set New Price dialog. Product.baseCost is never
   // read or written here any more. Left unchanged = no price event, whatever else is edited.
   const v = product.valuation;
-  const currentPrice = v && (v.costed || v.available > 0) && v.unitCost > 0 ? v.unitCost : null;
+  const where = declarerPricing ? `Declarer Stock — ${declarerPricing.declarerName}` : "Central Stock";
+  const currentPrice = declarerPricing
+    ? (declarerPricing.quantity > 0 && declarerPricing.unitCost > 0 ? declarerPricing.unitCost : null)
+    : v && (v.costed || v.available > 0) && v.unitCost > 0 ? v.unitCost : null;
   const [f, setF] = useState({
     name: product.name,
     categoryId: product.categoryId ?? categories[0]?.id ?? "",
@@ -62,7 +68,7 @@ export default function EditProductForm({ product, categories, tz }: { product: 
         id: product.id, name: f.name.trim(), categoryId: f.categoryId, currency: f.currency, unit, barcode: f.barcode, status: f.status,
         openingQuantity: parseNum(f.openingQuantity),
         minimumStock: parseNum(f.minimumStock),
-        setNewPrice: priceChanged ? { unitCost: parseNum(typed), expectedUnitCost: currentPrice ?? 0 } : null,
+        setNewPrice: priceChanged ? { unitCost: parseNum(typed), expectedUnitCost: currentPrice ?? 0, declarerId: declarerPricing?.declarerId ?? null } : null,
       });
       if (res.ok) { setOpen(false); toast("Product updated", priceChanged ? `${f.name} · new price ${unitMoney(parseNum(typed), f.currency as "CDF" | "USD")}` : f.name); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
@@ -93,11 +99,15 @@ export default function EditProductForm({ product, categories, tz }: { product: 
               <div className="field-row"><div className="fg" style={{ flex: 2 }}><label className="field-label">Product name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} autoFocus /></div>
                 <div className="fg"><label className="field-label">Category</label><select className="field" value={f.categoryId} onChange={(e) => set("categoryId", e.target.value)}>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div></div>
               <div className="field-row">
-                <div className="fg"><label className="field-label" htmlFor="edit-product-set-new-price">Set New Price</label><div className="cur-input"><span className="pre">{f.currency === "USD" ? "$" : "FC"}</span><input id="edit-product-set-new-price" className="num" inputMode="decimal" value={f.price} onChange={(e) => { set("price", e.target.value); setError(null); }} placeholder={currentPrice != null ? "" : "No Central Stock price yet"} /></div>
+                <div className="fg"><label className="field-label" htmlFor="edit-product-set-new-price">Set New Price — {where}</label><div className="cur-input"><span className="pre">{f.currency === "USD" ? "$" : "FC"}</span><input id="edit-product-set-new-price" className="num" inputMode="decimal" value={f.price} onChange={(e) => { set("price", e.target.value); setError(null); }} placeholder={currentPrice != null ? "" : `No ${declarerPricing ? "Declarer Stock" : "Central Stock"} price yet`} /></div>
                   <div className="txf-help" style={{ marginTop: 4 }}>
-                    {currentPrice != null && v
-                      ? `Current Central Stock price: ${unitMoney(currentPrice, v.currency)} · ${fmt(v.available)} ${product.unit} on hand. Enter a different price to set a new one.`
-                      : "Central Stock carries no price for this product yet — a price can be set once it holds stock."}
+                    {declarerPricing
+                      ? (currentPrice != null
+                        ? `Current ${declarerPricing.declarerName} Declarer Stock price: ${unitMoney(currentPrice, declarerPricing.currency)} · ${fmt(declarerPricing.quantity)} ${product.unit} on hand. This changes ${declarerPricing.declarerName}'s Declarer Stock price only — Central Stock is not affected.`
+                        : `${declarerPricing.declarerName} holds no stock of this product — a Declarer Stock price can be set once it does. Central Stock is not affected.`)
+                      : currentPrice != null && v
+                        ? `Current Central Stock price: ${unitMoney(currentPrice, v.currency)} · ${fmt(v.available)} ${product.unit} on hand. Enter a different price to set a new one. This changes Central Stock only — Declarer Stock prices are not affected.`
+                        : "Central Stock carries no price for this product yet — a price can be set once it holds stock."}
                   </div></div>
                 <div className="fg" style={{ maxWidth: 110 }}><label className="field-label">Currency</label><select className="field" value={f.currency} onChange={(e) => set("currency", e.target.value)}><option>CDF</option><option>USD</option></select></div>
                 <div className="fg" style={{ maxWidth: 150 }}><label className="field-label">Unit of measure</label>

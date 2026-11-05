@@ -218,6 +218,48 @@ describe("Declarer Stock — Set New Price (real database)", () => {
   });
 });
 
+describe("independent pricing per location — Central Stock and Declarer Stock never share a mutable price (real database)", () => {
+  test("goods already dispatched from the declarer INTO Central: repricing the declarer leaves Central, the dispatch snapshot and the product master untouched — and the reverse", async (t) => {
+    if (!dbAvailable) return t.skip(skipReason);
+    const p = await product("indep"); await buy(p, 100, 2_000, "2026-09-10", true);                       // the declarer buys 100 @ 2,000
+    const disp = await prisma.declarerDispatch.create({ data: { declarerId, date: D("2026-09-12"), status: "approved", locked: true, lines: { create: [{ productId: p.id, quantity: 40, unitCost: 2_000, currency: "CDF" }] } } as never, include: { lines: true } });
+    try {
+      const snap = async () => ({ lines: await prisma.supplierPurchaseLine.findMany({ where: { productId: p.id }, orderBy: { id: "asc" } }), dline: await prisma.declarerDispatchLine.findMany({ where: { productId: p.id }, orderBy: { id: "asc" } }), product: await prisma.product.findUniqueOrThrow({ where: { id: p.id }, select: { baseCost: true, currency: true, name: true, unit: true } }) });
+      const before = await snap();
+      assert.deepEqual([(await centralRow(p.id)).unitCost, (await centralRow(p.id)).available, (await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.quantity], [2_000, 40, 2_000, 60], "Central holds the 40 dispatched @ 2,000; the declarer keeps 60 @ 2,000");
+      // 1. Edit the DECLARER price → only the declarer changes
+      assert.ok((await setPrice(p.id, 3_000, 2_000, true)).ok);
+      assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.stockValue], [3_000, 60 * 3_000], "declarer repriced, its own value");
+      assert.deepEqual([(await centralRow(p.id)).unitCost, (await centralRow(p.id)).stockValue], [2_000, 40 * 2_000], "Central price and value UNCHANGED");
+      // 2. Edit the CENTRAL price → only Central changes
+      assert.ok((await setPrice(p.id, 2_400, 2_000)).ok);
+      assert.deepEqual([(await centralRow(p.id)).unitCost, (await centralRow(p.id)).stockValue], [2_400, 40 * 2_400]);
+      assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.stockValue], [3_000, 60 * 3_000], "declarer price and value UNCHANGED by the Central edit");
+      // 3. The two locations now hold DIFFERENT prices for the same product; the product identity is one row
+      assert.notEqual((await centralRow(p.id)).unitCost, (await declarerRow(p.id))!.unitCost);
+      assert.equal(await prisma.product.count({ where: { name: p.name } }), 1, "one product identity shared by both locations");
+      // 4. Location-specific price records: exactly one per edit, each tagged with ITS location
+      const events = await prisma.stockPriceChange.findMany({ where: { productId: p.id }, orderBy: { createdAt: "asc" } });
+      assert.deepEqual(events.map((e) => [e.declarerId, e.unitCost]), [[declarerId, 3_000], [null, 2_400]], "declarer edit tagged with the declarer; Central edit has no declarer");
+      // 5. History untouched: purchases, the dispatch snapshot (the cost Central received the goods at) and the product master price
+      const after = await snap();
+      assert.deepEqual(after, before, "no purchase line, dispatch line or Product.baseCost was rewritten by either edit");
+      assert.equal(after.dline[0].unitCost, 2_000, "the dispatch still carries the cost it left the declarer at");
+    } finally { await prisma.declarerDispatch.delete({ where: { id: disp.id } }); }
+  });
+
+  test("server-side the location is part of the request: a declarer-scoped save can only ever write that declarer's event; an unknown declarer is refused; Central needs no declarer", async (t) => {
+    if (!dbAvailable) return t.skip(skipReason);
+    const p = await product("indep-guard"); await buy(p, 10, 1_000, "2026-09-10", true); await buy(p, 10, 5_000, "2026-09-11");
+    const bad = await recordStockPriceChange({ productId: p.id, declarerId: "no-such-declarer", unitCost: 1_500, expectedUnitCost: 1_000 }, userId ?? "");
+    assert.ok(!bad.ok && /Declarer not found/.test(bad.error), JSON.stringify(bad));
+    assert.equal(await prisma.stockPriceChange.count({ where: { productId: p.id } }), 0, "a refused request writes nothing in either location");
+    assert.ok((await setPrice(p.id, 1_500, 1_000, true)).ok);
+    assert.deepEqual((await prisma.stockPriceChange.findMany({ where: { productId: p.id } })).map((e) => e.declarerId), [declarerId], "only the declarer's event exists; Central has none");
+    assert.equal((await centralRow(p.id)).unitCost, 5_000, "Central is still its own purchase price");
+  });
+});
+
 describe("historical data and accounting safety (real database)", () => {
   test("nothing pre-existing changed: purchases, dispatches, movement count, every other product's base cost, and no price change was created for any other product; supplier and customer balances are unaffected by price changes", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);

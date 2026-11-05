@@ -95,7 +95,7 @@ export default function DeclarerStockGroupModal({
                       <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
                         {canSetPrice && r.quantity > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
-                        {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
+                        {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} declarerPricing={{ declarerId: group.declarerId, declarerName: group.declarerName, unitCost: r.unitCost, currency: r.currency as "CDF" | "USD", quantity: r.quantity }} />}
                       </td>
                     </tr>
                   );

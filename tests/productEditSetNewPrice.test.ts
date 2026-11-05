@@ -26,28 +26,36 @@ const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 describe("wiring (source) — one canonical price operation behind Edit Product", () => {
   const actions = code("app/actions.ts"), form = code("components/products/EditProductForm.tsx");
   test("the field is 'Set New Price', seeded from the current Central price (never Product.baseCost), with the same client validation as the dialog", () => {
-    assert.match(read("components/products/EditProductForm.tsx"), /<label className="field-label" htmlFor="edit-product-set-new-price">Set New Price<\/label>/);
+    assert.match(read("components/products/EditProductForm.tsx"), /<label className="field-label" htmlFor="edit-product-set-new-price">Set New Price — \{where\}<\/label>/, "the label names the stock location being priced");
     assert.doesNotMatch(form, /Base cost \(Head Office\)/, "the old label is gone from the rendered form (it survives only in a comment)");
-    assert.match(form, /const currentPrice = v && \(v\.costed \|\| v\.available > 0\) && v\.unitCost > 0 \? v\.unitCost : null;/);
+    assert.match(form, /: v && \(v\.costed \|\| v\.available > 0\) && v\.unitCost > 0 \? v\.unitCost : null;/, "without a declarer the seed is the Central price, exactly as before");
     assert.match(form, /price: currentPrice != null \? String\(currentPrice\) : "",/);
     assert.doesNotMatch(form, /baseCost/, "the form never reads or sends Product.baseCost");
     assert.match(form, /const priceChanged = typed !== "" && parseNum\(typed\) !== \(currentPrice \?\? 0\);/);
     assert.match(form, /validateNewUnitCost\(parseNum\(typed\)\)/);
-    assert.match(form, /setNewPrice: priceChanged \? \{ unitCost: parseNum\(typed\), expectedUnitCost: currentPrice \?\? 0 \} : null,/);
+    assert.match(form, /setNewPrice: priceChanged \? \{ unitCost: parseNum\(typed\), expectedUnitCost: currentPrice \?\? 0, declarerId: declarerPricing\?\.declarerId \?\? null \} : null,/);
     assert.match(form, /Current Central Stock price: \$\{unitMoney\(currentPrice, v\.currency\)\}/);
     assert.match(form, /Save the currency change first, then set the new price in that currency\./, "a currency change and a price change are never combined");
   });
   test("updateProduct: price first through setStockPrice (nothing saved when it is refused), no Product.baseCost write, no second audit, metadata still saved", () => {
     const b = fnBody(actions, "updateProduct");
-    assert.match(b, /if \(input\.setNewPrice\) \{[\s\S]*?const priced = await setStockPrice\(\{ productId: input\.id, declarerId: null, unitCost: input\.setNewPrice\.unitCost, expectedUnitCost: input\.setNewPrice\.expectedUnitCost, notes: "Set from Edit Product" \}\);\s*if \(!priced\.ok\) return priced;\s*\}/);
+    assert.match(b, /if \(input\.setNewPrice\) \{[\s\S]*?const priced = await setStockPrice\(\{ productId: input\.id, declarerId: input\.setNewPrice\.declarerId \|\| null, unitCost: input\.setNewPrice\.unitCost, expectedUnitCost: input\.setNewPrice\.expectedUnitCost, notes: "Set from Edit Product" \}\);\s*if \(!priced\.ok\) return priced;\s*\}/);
     assert.ok(b.indexOf("await setStockPrice(") < b.indexOf("await prisma.product.update("), "the price operation runs before the metadata write");
     assert.match(b, /hasPermission\(user\.id, "inventory", "edit"\)/, "the same permission the Set New Price dialog needs");
     assert.match(b, /Save the currency change first/);
     assert.doesNotMatch(b.slice(b.indexOf("await prisma.product.update(")), /baseCost/, "Product.baseCost is not written");
     assert.doesNotMatch(b, /stockPriceChange\.create|stockMovement|audit\([^)]*"StockPriceChange"/, "no second writer, no movement, no second audit from here");
     assert.equal((b.match(/audit\(/g) ?? []).length, 1, "exactly the existing Product audit entry");
-    assert.match(actions, /export type ProductUpdateInput = Omit<ProductInput, "baseCost"> & \{[\s\S]*setNewPrice\?: \{ unitCost: number; expectedUnitCost: number \} \| null;/);
+    assert.match(actions, /export type ProductUpdateInput = Omit<ProductInput, "baseCost"> & \{[\s\S]*setNewPrice\?: \{ unitCost: number; expectedUnitCost: number; declarerId\?: string \| null \} \| null;/);
     assert.match(fnBody(actions, "createProduct"), /baseCost: input\.baseCost/, "new products still take a catalog base cost (the fallback for opening / costless stock)");
+  });
+  test("INDEPENDENT PRICING (2026-11-05): the form prices ONE location — a declarer's row prices that declarer's Declarer Stock (never Central); every other mount prices Central; the dialog title names the stock", () => {
+    assert.match(form, /declarerPricing/); assert.match(form, /Current \$\{declarerPricing\.declarerName\} Declarer Stock price/); assert.match(form, /Central Stock is not affected/); assert.match(form, /Declarer Stock prices are not affected/);
+    const modal = code("components/inventory/DeclarerStockGroupModal.tsx");
+    assert.match(modal, /<EditProductForm product=\{product\} categories=\{categories\} tz=\{tz\} declarerPricing=\{\{ declarerId: group\.declarerId, declarerName: group\.declarerName, unitCost: r\.unitCost, currency: r\.currency as "CDF" \| "USD", quantity: r\.quantity \}\} \/>/, "a declarer's row passes THAT declarer's price");
+    for (const f of ["components/inventory/WarehouseStockTable.tsx", "components/products/ProductsTable.tsx"]) assert.doesNotMatch(code(f), /declarerPricing/, `${f}: Central context — no declarer pricing`);
+    assert.match(code("components/inventory/SetStockPriceModal.tsx"), /Set New Price — Declarer Stock/); assert.match(code("components/inventory/SetStockPriceModal.tsx"), /Set New Price — Central Stock/);
+    assert.match(fnBody(actions, "updateProduct"), /declarerId: input\.setNewPrice\.declarerId \|\| null/, "the location comes from the request, never defaulted to Central when a declarer is named");
   });
   test("the Set New Price dialog is still there and shares the same operation", () => {
     assert.match(code("components/inventory/SetStockPriceModal.tsx"), /setStockPrice\(\{ productId, declarerId: scope === "declarer" \? declarerId : null, unitCost: next, expectedUnitCost: currentUnitCost, notes \}\)/);

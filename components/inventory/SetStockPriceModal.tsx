@@ -48,7 +48,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" style={{ maxWidth: 460 }}>
-        <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>Set New Price</h3>
+        <div className="modal-head"><Icon name="coins" size={20} stroke={2} /><h3>{scope === "declarer" ? "Set New Price — Declarer Stock" : "Set New Price — Central Stock"}</h3>
           <button type="button" className="close" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button></div>
         <div className="modal-body">
           <div className="review-block">

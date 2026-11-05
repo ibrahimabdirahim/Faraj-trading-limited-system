@@ -636,7 +636,9 @@ export type ProductUpdateInput = Omit<ProductInput, "baseCost"> & {
   // ONE canonical operation (setStockPrice → lib/stockPriceChange.ts): same lock, stale check,
   // validation, StockPriceChange row and audit entry as the Set New Price dialog. Omitted when the
   // field was left as it was, so a name/category/barcode edit never touches the price.
-  setNewPrice?: { unitCost: number; expectedUnitCost: number } | null;
+  // `declarerId` (2026-11-05, independent pricing): WHICH stock the price is for — null/omitted = Central Stock, a declarer id = THAT declarer's Declarer Stock only. The two locations keep separate price
+  // events (StockPriceChange.declarerId), so a save here can only ever write the one location named.
+  setNewPrice?: { unitCost: number; expectedUnitCost: number; declarerId?: string | null } | null;
 };
 
 // Edits an existing product in place — never creates a new catalogue entry. Tracks who made
@@ -660,8 +662,8 @@ export async function updateProduct(input: ProductUpdateInput) {
   // change and a price change are refused in the same save: change the currency first.
   if (input.setNewPrice) {
     if ((input.currency || "CDF") !== existing.currency) return { ok: false, error: "Save the currency change first, then set the new price in that currency." };
-    if (!(await hasPermission(user.id, "inventory", "edit"))) return { ok: false, error: "Setting a Central Stock price needs the Inventory edit permission." };
-    const priced = await setStockPrice({ productId: input.id, declarerId: null, unitCost: input.setNewPrice.unitCost, expectedUnitCost: input.setNewPrice.expectedUnitCost, notes: "Set from Edit Product" });
+    if (!(await hasPermission(user.id, "inventory", "edit"))) return { ok: false, error: `Setting a ${input.setNewPrice.declarerId ? "Declarer Stock" : "Central Stock"} price needs the Inventory edit permission.` };
+    const priced = await setStockPrice({ productId: input.id, declarerId: input.setNewPrice.declarerId || null, unitCost: input.setNewPrice.unitCost, expectedUnitCost: input.setNewPrice.expectedUnitCost, notes: "Set from Edit Product" });
     if (!priced.ok) return priced;
   }
   let categoryId = input.categoryId || null;
