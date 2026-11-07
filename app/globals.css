@@ -470,6 +470,30 @@ tbody tr:hover td{background:var(--surface-2)}
 .modal-lg .modal-head,.modal-lg .modal-foot{flex:none}
 .modal-lg .modal-body{flex:1;min-height:0;overflow-y:auto}
 @media (max-width:1000px){.modal-lg{max-width:94vw}}
+/* Declarer Stock "View All" (DeclarerStockGroupModal) — a large, viewport-bound table window (opt-in: .overlay-stock + .modal-stock; nothing else uses them).
+   ~95% of the width (capped at 1400px) and up to 85% of the height, centred and never larger than the viewport. The header stays put, the modal-body is a flex column,
+   and ONLY .stock-scroll scrolls: its header row sticks to the top and the TOTAL row sticks to the bottom, so both stay visible however many products there are.
+   Product names wrap (never clipped); numbers keep one line and align right; the actions cell never wraps. On a phone the window fills the screen and the table scrolls sideways
+   inside .stock-scroll (header, total and actions stay reachable). */
+.overlay-stock{padding:2.5vh 2.5vw;align-items:center;overflow:hidden}
+.modal-stock{width:95vw;max-width:1400px;max-height:min(85vh,calc(100dvh - 24px));display:flex;flex-direction:column}
+.modal-stock .modal-head,.modal-stock .modal-foot{flex:none}
+.modal-stock .modal-body{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;overflow:hidden;padding:14px 22px}
+.modal-stock .stock-tools{flex:none;display:flex;justify-content:flex-end}
+.stock-scroll{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;border:1px solid var(--border);border-radius:10px}
+.stock-scroll table{min-width:900px;font-size:13.5px}
+.stock-scroll thead th{position:sticky;top:0;z-index:2;background:var(--surface-2);box-shadow:0 1px 0 var(--border)}
+.stock-scroll tfoot td{position:sticky;bottom:0;z-index:2;background:color-mix(in srgb,var(--brand) 12%,var(--surface));box-shadow:0 -1px 0 var(--border);white-space:nowrap}
+.stock-scroll td.t-name{white-space:normal;min-width:200px;max-width:420px;overflow-wrap:anywhere;font-weight:600}
+.stock-scroll td.num,.stock-scroll th.num{white-space:nowrap}
+.stock-scroll td.stock-actions{white-space:nowrap;width:1%}
+.stock-scroll .stock-actions-inner{display:flex;justify-content:flex-end;align-items:center;gap:4px}
+@media (max-width:640px){
+  .modal-stock{width:100%;max-height:calc(100dvh - 16px)}
+  .modal-stock .modal-body{padding:10px 12px}
+  .stock-scroll table{min-width:760px}
+}
+
 @media (max-width:640px){.overlay-lg{padding:16px 12px;align-items:flex-start}.modal-lg{max-height:calc(100vh - 32px)}}
 /* ============ FULL-SCREEN FORM WORKSPACE (2026-09-24) ============
    The design-system variant for every SUBSTANTIAL form/workflow (create/edit forms, wizards,

@@ -156,7 +156,8 @@ describe("wiring (source)", () => {
     assert.match(table, /stockValue: \(r: StockRow\) => centralLandedValue\(r, currency\) \?\? undefined/); assert.match(table, /not valued in \{currency\}/);
     assert.match(table, /<SearchInput value=\{q\} onChange=\{setQ\}/); assert.match(table, /<StatusBadge status=\{product\.status\}/);
     for (const s of ["View stock details", "Set New Price", "<EditProductForm", "<DeleteProductButton", "<SetStockPriceModal", "<ProductDetailModal"]) assert.ok(table.includes(s), s);
-    assert.match(table, /const rows = useMemo\(\(\) => \{\s*const all = stockByWarehouse\[warehouseId\] \?\? \[\];\s*return q \? all\.filter/, "the row set never depends on the currency");
+    assert.match(table, /const rows = useMemo\(\(\) => \{[^}]*return filterCentralRows\(stockByWarehouse\[warehouseId\] \?\? \[\], q\);\s*\}, \[stockByWarehouse, warehouseId, q\]\);/, "the row set never depends on the currency (search only, via the one shared predicate)");
+    assert.match(code("lib/inventoryExport.ts"), /export function filterCentralRows[\s\S]*?rows\.filter\(\(r\) => r\.productName\.toLowerCase\(\)\.includes\(q\)\)/);
     assert.doesNotMatch(code("lib/centralStockDisplay.ts"), /prisma|getCurrentExchangeRate|fetch\(|rate\b.*\*|\/ *rate/);
   });
 });

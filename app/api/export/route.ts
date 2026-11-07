@@ -52,6 +52,9 @@ export type ExportPayload = {
   // When true, the LAST row in `rows` (e.g. "ALL BRANCHES TOTAL") is drawn bold with a shaded
   // background, matching the on-screen totals-row convention (report-totals-row) — PDF and Excel.
   boldLastRow?: boolean;
+  // OPT-IN (Inventory downloads): lines written above the CSV table (title, location, currency, generated-at, totals) — a CSV has no subtitle, so
+  // without this the file would lose that context. Omitted = byte-identical CSV to before for every other caller.
+  csvHeaderLines?: string[];
 };
 
 // Neutralizes CSV/formula injection (CWE-1236) — a cell whose text starts with =, +, -, or @ is
@@ -64,9 +67,10 @@ function csvField(val: string | number): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function buildCsv(columns: string[], rows: (string | number)[][]): string {
+function buildCsv(columns: string[], rows: (string | number)[][], headerLines?: string[]): string {
   const plainColumns = columns.map((c) => c.replace(/\n/g, " "));
-  const lines = [plainColumns.map(csvField).join(","), ...rows.map((r) => r.map(csvField).join(","))];
+  const preamble = headerLines && headerLines.length > 0 ? [...headerLines.map((l) => csvField(String(l))), ""] : [];
+  const lines = [...preamble, plainColumns.map(csvField).join(","), ...rows.map((r) => r.map(csvField).join(","))];
   return lines.join("\r\n") + "\r\n";
 }
 
@@ -175,7 +179,7 @@ export async function POST(req: Request) {
   await audit(user.id, "export", "Table", `Exported "${body.title || filename}" as ${format.toUpperCase()} (${rows.length} rows)`);
 
   if (format === "csv") {
-    return new NextResponse(buildCsv(columns, rows), {
+    return new NextResponse(buildCsv(columns, rows, Array.isArray(body.csvHeaderLines) ? body.csvHeaderLines.slice(0, 20) : undefined), {
       headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${filename}.csv"` },
     });
   }

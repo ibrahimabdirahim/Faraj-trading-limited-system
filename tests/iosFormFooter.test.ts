@@ -225,7 +225,7 @@ describe("plain dialogs: every shell shares the one .overlay implementation the 
       if (!/className="modal(?: modal-lg)?"/.test(src) || !/className="modal-body"/.test(src)) offenders.push(`${path.relative(path.join(__dirname, ".."), f)}: no .modal/.modal-body`);
       if (/className="(overlay|modal|modal modal-lg)"[^>]*style=\{\{[^}]*(height|top|bottom|position|inset)/.test(src)) offenders.push(`${path.relative(path.join(__dirname, ".."), f)}: inline viewport sizing on the shell`);
     }
-    assert.equal(shells, 50, "plain .overlay shells (update deliberately when a dialog is added/removed) — 47 since 2026-10-19 (DeleteProductButton); 49 since 2026-10-30 (CategoriesTable: Category Details + Activate/Deactivate confirmation); 50 since 2026-11-02 (DeclarerStockAdjustmentForm)");
+    assert.equal(shells, 49, "plain .overlay shells (update deliberately when a dialog is added/removed) — 47 since 2026-10-19 (DeleteProductButton); 49 since 2026-10-30 (CategoriesTable: Category Details + Activate/Deactivate confirmation); 50 since 2026-11-02 (DeclarerStockAdjustmentForm); 49 since 2026-11-07 (DeclarerStockGroupModal moved to the opt-in large .overlay-stock window)");
     assert.deepEqual(offenders, []);
     // The phone dialog rule (tests/mobileFormFooter.test.ts pins its body) is what makes every one of them a
     // head/body/foot column no taller than the overlay — which the keyboard vars now shrink.

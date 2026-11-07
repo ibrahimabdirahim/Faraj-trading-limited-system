@@ -1,9 +1,12 @@
 "use client";
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fmt, money, unitMoney } from "@/lib/format";
 import { valuationCell, rateGapLabel, rateGapExplanation } from "@/lib/declarerStockCost";
+import { declarerRowValueIn } from "@/lib/inventoryExport";
+import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
+import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -43,6 +46,12 @@ export default function DeclarerStockGroupModal({
   group: DeclarerStockGroup; currency?: CurrencyCode; productCatalog: ProductRow[]; categories: Option[]; canEdit: boolean; canSetPrice?: boolean; onClose: () => void; tz: string;
 }) {
   const [viewingProductId, setViewingProductId] = useState<string | null>(null);
+  // The page behind must not scroll while this window is open (same approach as shared/Modal.tsx).
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, []);
   const [pricing, setPricing] = useState<Row | null>(null);
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(group.rows, SORTERS[currency]);
@@ -51,29 +60,26 @@ export default function DeclarerStockGroupModal({
   // lib/declarerStockCost.ts landedCostInOtherCurrency), "—" when any of those lines has no usable
   // recorded rate; a zero pool is 0 in any currency. Never the company's current rate.
   const rowCell = (r: Row): { text: string; converted: boolean; missing: boolean; estimated?: boolean } => {
-    const pool: CurrencyCode = r.currency === "USD" ? "USD" : "CDF";
-    if (pool === currency) return { text: money(r.stockValue, currency), converted: false, missing: false };
-    if (r.stockValue === 0) return { text: money(0, currency), converted: false, missing: false };
-    const v = r.valueAtPurchaseRates[currency];
-    if (v == null) {
-      // Owner decision 2026-10-20: no recorded rate → the same amount at the CURRENT COMPANY RATE, marked as such.
-      const e = r.valueAtCompanyRate[currency];
-      if (e != null && Number.isFinite(e)) return { text: money(e, currency), converted: false, missing: false, estimated: true };
-      return { text: "—", converted: false, missing: true };
-    }
-    return { text: money(v, currency), converted: true, missing: false };
+    // The rule itself lives in lib/inventoryExport.ts (declarerRowValueIn) so this dialog and the Download export share ONE copy.
+    const v = declarerRowValueIn(r, currency);
+    if (v.value == null) return { text: "—", converted: false, missing: true };
+    return { text: money(v.value, currency), converted: v.basis === "converted", missing: false, ...(v.basis === "company-rate" ? { estimated: true } : {}) };
   };
   const totalCell = valuationCell(group.valueIn[currency], money);
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const productById = new Map(productCatalog.map((p) => [p.id, p]));
 
   return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal modal-lg" style={{ maxWidth: 820 }}>
+    <div className="overlay overlay-stock" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal modal-lg modal-stock" role="dialog" aria-modal="true" aria-label={`Declarer: ${group.declarerName}`}>
         <div className="modal-head"><Icon name="file" size={20} stroke={2} /><h3>Declarer: {group.declarerName}</h3>
           <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
-        <div className="modal-body" style={{ maxHeight: "70vh", overflowY: "auto" }}>
-          <div className="table-wrap">
+        <div className="modal-body">
+          {/* Download — the COMPLETE stock of this ONE declarer in the selected currency, built on the server from the same canonical rows as this table (never just what is scrolled into view). */}
+          <div className="stock-tools">
+            <InventoryDownloadMenu menuLabel="Download Inventory" scopes={[{ id: "all", label: `All stock — ${group.declarerName} (${currency})`, fetchSheet: () => getDeclarerStockExport({ declarerId: group.declarerId, currency }) }]} />
+          </div>
+          <div className="stock-scroll">
             <table>
               <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h("Unit Cost", "unitCost", "num")}{h(`Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
               <tbody>
@@ -92,11 +98,13 @@ export default function DeclarerStockGroupModal({
                         </td>
                       ); })()}
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
-                      <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
+                      <td className="stock-actions"><div className="stock-actions-inner">
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
                         {canSetPrice && r.quantity > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
                         {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} declarerPricing={{ declarerId: group.declarerId, declarerName: group.declarerName, unitCost: r.unitCost, currency: r.currency as "CDF" | "USD", quantity: r.quantity }} />}
-                      </td>
+                        {/* Download THIS product only (this declarer's own row — its own unit cost), in the currency selected on the card. Download All stays above the table. */}
+                        <InventoryDownloadMenu variant="icon" scopes={[{ id: r.productId, label: `${r.productName} — ${group.declarerName} (${currency})`, fetchSheet: () => getDeclarerStockExport({ declarerId: group.declarerId, currency, productId: r.productId }) }]} />
+                      </div></td>
                     </tr>
                   );
                 })}

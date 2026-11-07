@@ -13,6 +13,9 @@ import type { ProductRow } from "@/components/products/ProductsTable";
 import CurrencySelect from "@/components/shared/CurrencySelect";
 import type { CurrencyCode } from "@/lib/currencyOptions";
 import { centralLandedValue, centralTotal } from "@/lib/centralStockDisplay";
+import { filterCentralRows } from "@/lib/inventoryExport";
+import InventoryDownloadMenu, { type DownloadScope } from "@/components/inventory/InventoryDownloadMenu";
+import { getCentralStockExport } from "@/app/actions";
 import { fmt, money } from "@/lib/format";
 import { useSortableRows } from "@/lib/useSortableRows";
 
@@ -68,8 +71,8 @@ export default function WarehouseStockTable({
   const productById = useMemo(() => new Map(productCatalog.map((p) => [p.id, p])), [productCatalog]);
 
   const rows = useMemo(() => {
-    const all = stockByWarehouse[warehouseId] ?? [];
-    return q ? all.filter((r) => r.productName.toLowerCase().includes(q.toLowerCase())) : all;
+    // The same predicate the Download export applies (lib/inventoryExport.ts filterCentralRows).
+    return filterCentralRows(stockByWarehouse[warehouseId] ?? [], q);
   }, [stockByWarehouse, warehouseId, q]);
 
   // Same header-click sort toggle every other table in this app uses (SuppliersTable's own
@@ -89,6 +92,11 @@ export default function WarehouseStockTable({
   // The summary total = the Landed Stock Value column summed in the SAME currency; products with no recorded historical rate are left out and counted.
   const { total, unvalued } = useMemo(() => centralTotal(rows, currency), [rows, currency]);
 
+  const downloadScopes: DownloadScope[] = [
+    ...(q.trim() ? [{ id: "filtered", label: `Filtered results — “${q.trim()}” (${rows.length})`, fetchSheet: () => getCentralStockExport({ currency, search: q }) }] : []),
+    { id: "all", label: `All Central Stock (${currency})`, fetchSheet: () => getCentralStockExport({ currency }) },
+  ];
+
   if (warehouses.length === 0) {
     return <EmptyState icon="inventory" title="No Central Stock location configured" description="Create a branch with Type: Warehouse in Settings → Branches first." />;
   }
@@ -103,6 +111,8 @@ export default function WarehouseStockTable({
       </div>
       <div style={{ display: "flex", gap: 10, padding: "0 18px 12px", flexWrap: "wrap", alignItems: "center" }}>
         <SearchInput value={q} onChange={setQ} placeholder="Search product…" width={220} />
+        {/* Download: the COMPLETE Central Stock in the selected currency, built on the server; with a search active, the filtered list is offered as well — each option says which it is. */}
+        <InventoryDownloadMenu menuLabel="Download" scopes={downloadScopes} />
         <div style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)" }}>
           Total ({currency}): <b style={{ color: "var(--text)" }}>{money(total, currency)}</b>{unvalued > 0 && <> · <span title={`${unvalued} product${unvalued === 1 ? "" : "s"} with no recorded historical exchange rate into ${currency} — shown as "—" and not counted`}>{unvalued} of {rows.length} not valued in {currency}</span></>}
         </div>
@@ -135,6 +145,8 @@ export default function WarehouseStockTable({
                       {product && <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewing(product)}><Icon name="eye" size={15} /></button>}
                       {canSetPrice && product && r.available > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
                       {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} />}
+                      {/* Download THIS product only (its Central Stock figures, never a declarer's), in the selected currency. Download All stays beside the search box. */}
+                      <InventoryDownloadMenu variant="icon" scopes={[{ id: r.productId, label: `${r.productName} — Central Stock (${currency})`, fetchSheet: () => getCentralStockExport({ currency, productId: r.productId }) }]} />
                       {canDelete && product && <DeleteProductButton product={{ id: product.id, name: product.name, status: product.status }} canMarkInactive={canEdit} />}
                     </td>
                   </tr>

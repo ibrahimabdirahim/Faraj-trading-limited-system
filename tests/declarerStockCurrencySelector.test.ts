@@ -125,7 +125,9 @@ describe("known-value cases — rows as the reader produces them", () => {
     const table = code("components/inventory/DeclarerStockTable.tsx"), modal = code("components/inventory/DeclarerStockGroupModal.tsx");
     assert.match(table, /valuationCell\(g\.valueIn\[currency\], money\)/); assert.match(modal, /const totalCell = valuationCell\(group\.valueIn\[currency\], money\);/);
     // the recorded purchase-rate value always wins; only when it is null does the row fall back to the current company rate, marked "estimated"
-    assert.match(modal, /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) \{[\s\S]*?const e = r\.valueAtCompanyRate\[currency\];\s*if \(e != null && Number\.isFinite\(e\)\) return \{ text: money\(e, currency\), converted: false, missing: false, estimated: true \};\s*return \{ text: "—", converted: false, missing: true \};\s*\}\s*return \{ text: money\(v, currency\), converted: true, missing: false \};/);
+    // the rule now lives ONCE in lib/inventoryExport.ts (declarerRowValueIn), shared by this dialog and the Download export (2026-11-07) — same logic, same order of precedence
+    assert.match(code("lib/inventoryExport.ts"), /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) \{[\s\S]*?const e = r\.valueAtCompanyRate\[currency\];\s*if \(e != null && Number\.isFinite\(e\)\) return \{ value: e, basis: "company-rate" \};\s*return \{ value: null, basis: "missing" \};\s*\}\s*return \{ value: v, basis: "converted" \};/);
+    assert.match(modal, /const v = declarerRowValueIn\(r, currency\);/); assert.match(modal, /basis === "company-rate" \? \{ estimated: true \}/);
     assert.match(modal, /at company rate/); assert.match(table, /at company rate/);
     assert.doesNotMatch(modal, /rateAvailable|stockValueCdf : r\.stockValueUsd/);
     assert.doesNotMatch(modal, /reduce\(\(a, r\) => a \+ r\.stockValue/, "the dialog never re-sums rows itself");

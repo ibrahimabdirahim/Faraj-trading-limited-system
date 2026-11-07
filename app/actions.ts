@@ -25,9 +25,12 @@ import {
 import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/txRetry";
 import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues, isBranchManagerRole } from "@/lib/branchPriceLock";
 import { checkDeclarerStockReduction } from "@/lib/distribution";
+import { buildDeclarerStockExport, buildCentralStockExport } from "@/lib/inventoryExport";
+import { isCurrencyCode } from "@/lib/currencyOptions";
+import { declarerValuationIn } from "@/lib/declarerStockCost";
 import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
-import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap } from "@/lib/declarers";
+import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, getWarehouseStockRowsForWarehouses, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer } from "@/lib/declarers";
 import { declarerAdjustmentError, signedAdjustmentQuantity } from "@/lib/declarerStockAdjustment";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -43,7 +46,7 @@ import {
   getRequiresActionItems, getRecentNotificationTypeCounts,
 } from "@/lib/notifications";
 import { declarerDispatchNumber, fmt, fmtDate, fmtDateInput, fmtQty, money, unitMoney, paymentNumber, companyExpenseNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, declarerStockAdjustmentNumber, branchToBranchNumber, branchGoodsSettlementNumber, reportNumber, parseBusinessDate, warehouseDisplayName } from "@/lib/format";
-import { getConfiguredTimezone, formatLocalDate, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow, startOfDayInZone, endOfDayInZone, civilTimeInZone, businessDateOfInstant } from "@/lib/timezone";
+import { getConfiguredTimezone, formatLocalDate, formatLocalTime, formatLocalDateTime, parseZonedDateTime, formatLocalDateStamp, businessDayEndNow, startOfDayInZone, endOfDayInZone, civilTimeInZone, businessDateOfInstant } from "@/lib/timezone";
 import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type OperationStat } from "@/lib/perfMonitor";
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
@@ -9463,6 +9466,58 @@ export async function getAuditLogFilterOptions() {
     prisma.auditLog.findMany({ distinct: ["entity"], select: { entity: true }, orderBy: { entity: "asc" } }),
   ]);
   return { actions: actions.map((a) => a.action), entities: entities.map((e) => e.entity).filter(Boolean) };
+}
+
+// ---- Inventory downloads (Declarer Stock "View All" + Central Stock) ----
+// Server-side so authorization and the figures never depend on the browser: each action re-checks "inventory: view" (the same grant that opens the Inventory page), validates the
+// location (an unknown declarer is refused; one declarer's call can only ever return that declarer's own rows — it reads that ONE group), reads the SAME canonical loaders the on-screen
+// tables render (getDeclarerStockByDeclarer / getWarehouseStockRowsForWarehouses) and hands them to the pure builders in lib/inventoryExport.ts. Read-only — nothing is written here;
+// the file itself is produced (and its export audited) by the shared /api/export route.
+export type InventoryExportResult = { ok: true; sheet: import("@/lib/inventoryExport").InventoryExportSheet } | { ok: false; error: string };
+
+async function inventoryGeneratedAt(): Promise<string> {
+  const tz = await getConfiguredTimezone();
+  const now = new Date();
+  return `${formatLocalDate(now, tz)} ${formatLocalTime(now, tz, { withZone: true })}`;
+}
+
+export async function getDeclarerStockExport(input: { declarerId: string; currency: string; search?: string; productId?: string }): Promise<InventoryExportResult> {
+  await requirePermission("inventory", "view");
+  if (!isCurrencyCode(input?.currency)) return { ok: false, error: "Choose CDF or USD." };
+  const declarerId = typeof input.declarerId === "string" ? input.declarerId : "";
+  const declarer = declarerId ? await prisma.declarer.findUnique({ where: { id: declarerId }, select: { id: true, name: true } }) : null;
+  if (!declarer) return { ok: false, error: "That declarer was not found." };
+  const groups = await getDeclarerStockByDeclarer();
+  // A declarer with nothing on hand has no group (it is omitted by the loader) — exported as an honest empty report, never another declarer's rows.
+  const group = groups.find((g) => g.declarerId === declarer.id) ?? {
+    declarerId: declarer.id, declarerName: declarer.name, rows: [], totalQuantity: 0, totalValueByCurrency: new Map<string, number>(),
+    valueIn: { CDF: declarerValuationIn([], "CDF"), USD: declarerValuationIn([], "USD") },
+  };
+  // ONE product (a row's own Download button): it must be a real product AND currently in THIS declarer's stock — never another declarer's, never Central's.
+  const productId = typeof input.productId === "string" && input.productId ? input.productId : undefined;
+  if (productId && !group.rows.some((r) => r.productId === productId)) {
+    const exists = await prisma.product.findUnique({ where: { id: productId }, select: { id: true } });
+    return { ok: false, error: exists ? `That product is not in ${declarer.name}'s stock.` : "That product was not found." };
+  }
+  const generatedAt = await inventoryGeneratedAt();
+  return { ok: true, sheet: buildDeclarerStockExport({ group, currency: input.currency, generatedAt, search: input.search, productId }) };
+}
+
+export async function getCentralStockExport(input: { currency: string; search?: string; productId?: string }): Promise<InventoryExportResult> {
+  await requirePermission("inventory", "view");
+  if (!isCurrencyCode(input?.currency)) return { ok: false, error: "Choose CDF or USD." };
+  const central = await getCentralBranch();
+  if (!central) return { ok: false, error: "No Central Stock location is configured." };
+  const [stockMap, products] = await Promise.all([
+    getWarehouseStockRowsForWarehouses([central.id]),
+    prisma.product.findMany({ select: { id: true, status: true, category: { select: { name: true } } } }),
+  ]);
+  const meta = new Map(products.map((p) => [p.id, p]));
+  const rows = (stockMap.get(central.id) ?? []).map((r) => ({ ...r, category: meta.get(r.productId)?.category?.name ?? null, status: meta.get(r.productId)?.status ?? "Active" }));
+  const productId = typeof input.productId === "string" && input.productId ? input.productId : undefined;
+  if (productId && !rows.some((r) => r.productId === productId)) return { ok: false, error: "That product was not found in Central Stock." };
+  const generatedAt = await inventoryGeneratedAt();
+  return { ok: true, sheet: buildCentralStockExport({ rows, currency: input.currency, generatedAt, search: typeof input.search === "string" ? input.search : undefined, productId }) };
 }
 
 // ---- Statement of Account (Supplier Statement / Branch Statement) ----

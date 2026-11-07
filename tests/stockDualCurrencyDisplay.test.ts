@@ -136,7 +136,8 @@ describe("UI — Central Stock / Branch Stock / Declarer Stock tables now render
     // …and since the same day's owner rule ("purchase-rate valuation"), the other-currency figure is the
     // row's valueAtPurchaseRates (each pool line at ITS recorded purchase rate — lib/declarerStockCost.ts),
     // not stockValueCdf/stockValueUsd, which keep their company-rate convention for the reports.
-    assert.match(declarerGroupModalSrc, /const v = r\.valueAtPurchaseRates\[currency\];/);
+    assert.match(fs.readFileSync(path.join(__dirname, "../lib/inventoryExport.ts"), "utf8"), /const v = r\.valueAtPurchaseRates\[currency\];/); // the shared per-row rule (2026-11-07)
+    assert.match(declarerGroupModalSrc, /declarerRowValueIn\(r, currency\)/);
     assert.match(declarerGroupModalSrc, /stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.CDF/); assert.match(declarerGroupModalSrc, /stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.USD/);
     assert.doesNotMatch(declarerGroupModalSrc, /fmt\(r\.stockValueUsd, 2\)|r\.stockValueCdf : r\.stockValueUsd/);
   });
