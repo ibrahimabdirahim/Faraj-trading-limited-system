@@ -48,7 +48,7 @@ describe("S7 — Central product modal", () => {
 describe("S8 — Central product ledger", () => {
   test("columns exist and sort", () => {
     const m = read("components/products/ProductDetailModal.tsx");
-    for (const c of ["Stock Source / Received From", "Quantity Received", "Dispatched Quantity", "Balance Remaining"]) assert.match(m, new RegExp(c.replace("/", "\\/")));
+    for (const c of ["Movement / Source", "Received", "Dispatched", "Balance", "Value", "Reference / Details", "Recorded By"]) assert.match(m, new RegExp(`"${c.replace("/", "\\/")}"`));
   });
 
   test("opening + direct purchase + declarer transfer + adjustment + sale; voided / pending / unapproved never count; final balance == Central quantity", async (t) => {
@@ -66,10 +66,10 @@ describe("S8 — Central product ledger", () => {
 
     const items = (await getProductTransactionHistoryPage(p.id, 0, 100)).items;
     const led = items.filter((r) => r.balance != null).reverse(); // newest-first display → oldest-first ledger; the Opening Quantity is always the oldest
-    assert.deepEqual(led.map((r) => [r.label.split(" (")[0], r.quantity, r.balance]), [["Opening Quantity", 10, 10], ["Direct Purchase", 100, 110], ["Declarer Dispatch", 30, 140], ["Stock Adjustment", -5, 135], ["Customer Sale", -20, 115]]);
-    assert.equal(led.find((r) => r.label.startsWith("Direct"))!.source, `Direct Purchase — ${tag} supplier`);
-    assert.equal(led.find((r) => r.label.startsWith("Declarer"))!.source, `Declarer Transfer — ${tag} declarer`); assert.equal(led[0].source, "Opening Stock"); assert.equal(led.find((r) => r.label === "Stock Adjustment")!.source, "Stock Adjustment");
-    assert.equal(led.find((r) => r.label.startsWith("Direct"))!.received, 100); assert.equal(led.find((r) => r.label.startsWith("Customer"))!.received, null);
+    assert.deepEqual(led.map((r) => [r.label.split(" (")[0], r.quantity, r.balance]), [["Opening Quantity", 10, 10], ["Supplier Purchase", 100, 110], ["Declarer Dispatch", 30, 140], ["Stock Adjustment", -5, 135], ["Customer Sale", -20, 115]]);
+    assert.equal(led.find((r) => r.label.startsWith("Supplier Purchase"))!.source, `Supplier Purchase — ${tag} supplier`);
+    assert.equal(led.find((r) => r.label.startsWith("Declarer"))!.source, `Declarer Transfer — ${tag} declarer`); assert.equal(led[0].source, "Opening Stock — Opening Quantity"); assert.equal(led.find((r) => r.label === "Stock Adjustment")!.source, `Stock Adjustment — ${tag}`);
+    assert.equal(led.find((r) => r.label.startsWith("Supplier Purchase"))!.received, 100); assert.equal(led.find((r) => r.label.startsWith("Customer"))!.received, null);
     const sale = led.find((r) => r.label.startsWith("Customer"))!; assert.deepEqual([sale.dispatched, sale.source], [20, `Customer Sale — ${tag} customer`], "an issue shows the dispatched quantity and where it went"); assert.equal(led.find((r) => r.label === "Stock Adjustment")!.dispatched, 5);
     const maps = await getWarehouseStockMaps([central!.id]);
     const current = centralStockQuantity(maps.get(central!.id)!, p);
@@ -100,10 +100,10 @@ describe("S8 — Central product ledger", () => {
     await prisma.branchGoodsSettlement.create({ data: { branchId: branch.id, centralBranchId: central!.id, date: D("2026-11-07"), currency: "CDF", totalValue: 50, status: "approved", goodsAccounted: true, notes: tag, lines: { create: [{ productId: p.id, productName: p.name, quantity: 10, unitCost: 5, lineTotal: 50 }] } } as never });
     await disp("approved", 20, "2026-11-09");
     const all = (await getProductTransactionHistoryPage(p.id, 0, 50)).items; const pending = all.find((r) => r.quantity === -7)!;
-    assert.ok(/submitted \(not counted\)/.test(pending.label) && pending.balance == null && pending.received == null, "the unapproved dispatch is listed, labelled 'not counted', with no balance");
+    assert.ok(/submitted — not counted\)/.test(pending.label) && pending.balance == null && pending.received == null, "the unapproved dispatch is listed, labelled 'not counted', with no balance");
     const items = all.filter((r) => r.balance != null).reverse();
     assert.deepEqual(items.map((r) => [r.received ?? 0, r.dispatched ?? 0, r.balance]), [[0, 0, 0], [100, 0, 100], [50, 0, 150], [0, 40, 110], [10, 0, 120], [0, 20, 100]], "opening 0, then the five movements");
-    assert.deepEqual(items.map((r) => r.source), ["Opening Stock", `Direct Purchase — ${tag} supplier`, `Declarer Transfer — ${tag} declarer`, `Dispatch — ${branch.name}`, `Branch Return — ${branch.name}`, `Dispatch — ${branch.name}`]);
+    assert.deepEqual(items.map((r) => r.source), ["Opening Stock — Opening Quantity", `Supplier Purchase — ${tag} supplier`, `Declarer Transfer — ${tag} declarer`, `Goods Dispatched — ${branch.name}`, `Branch Return — ${branch.name}`, `Goods Dispatched — ${branch.name}`]);
     assert.equal(items[items.length - 1].balance, centralStockQuantity((await getWarehouseStockMaps([central!.id])).get(central!.id)!, { id: p.id, openingQuantity: 0 }), "latest balance = current Central quantity");
   });
 

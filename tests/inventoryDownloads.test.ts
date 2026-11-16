@@ -98,7 +98,7 @@ describe("Declarer Stock download — the complete stock of ONE declarer", () =>
   test("1 Declarer A: only A's two products, 7 columns, declarer-specific unit cost and stock value, a totals row last", async (t) => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declExport(dA, "CDF"));
-    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Purchase Unit Price", "Landed Unit Cost", "Stock Value (CDF)", "Status"], "2026-11-16: the supplier's Purchase Unit Price and the Landed Unit Cost are separate columns");
+    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Purchase Unit Price (CDF)", "Landed Unit Cost (CDF)", "Stock Value (CDF)", "Status"], "2026-11-16: the supplier's Purchase Unit Price and the Landed Unit Cost are separate columns (2026-11-17: each in the SELECTED currency, named in the header)");
     assert.deepEqual(productNames(s).sort(), [names.declOnly, names.shared].sort(), "exactly A's products");
     const shared = s.rows.find((r) => r[0] === names.shared)!;
     assert.deepEqual([shared[2], shared[3], shared[4], shared[5], shared[6], shared[7]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"], "A's own 1,200 (no fee here, so purchase = landed) — never Central's 1,000");
@@ -216,7 +216,7 @@ describe("real files through /api/export (Excel / CSV / PDF) and Print", () => {
     const lines = (await res.text()).trim().split("\r\n");
     assert.equal(lines[0], `Declarer Stock — ${tag} Declarer A`);
     assert.ok(lines.some((l) => l.includes("Currency: CDF")) && lines.some((l) => l.includes("Generated: ")));
-    const headerAt = lines.indexOf("Product,Category,Quantity,Unit,Purchase Unit Price,Landed Unit Cost,Stock Value (CDF),Status");
+    const headerAt = lines.indexOf("Product,Category,Quantity,Unit,Purchase Unit Price (CDF),Landed Unit Cost (CDF),Stock Value (CDF),Status");
     assert.ok(headerAt > 0, "column header row present");
     assert.equal(lines.length - headerAt - 1, s.rows.length, "every data row + the totals row");
     assert.ok(lines[lines.length - 1].startsWith("TOTAL"));

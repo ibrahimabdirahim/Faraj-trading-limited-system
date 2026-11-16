@@ -318,8 +318,9 @@ describe("source inspection — one canonical source; `-> product.baseCost` can 
       assert.doesNotMatch(code(f), /declarerUnitCost\([^)]*baseCost/, `${f}: the base cost is never handed to the unit-cost seam`);
       assert.doesNotMatch(code(f), /name === "AFRICA"|28_?8[58]\d/, `${f}: no product-specific price`);
     }
-    assert.match(code("components/inventory/DeclarerStockGroupModal.tsx"), /declarerUnitCostLabel\(r\)/);
-    assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerUnitCostLabel\(detail\)/);
+    // 2026-11-17: the unit columns follow the selected display currency (declarerLandedCostIn / declarerPurchasePriceIn, lib/inventoryExport.ts) — still read from the FIFO layers
+    assert.match(code("components/inventory/DeclarerStockGroupModal.tsx"), /declarerLandedCostIn\(r, currency\)/);
+    assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerUnitCostLabel\(detail\)/); assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerLandedCostIn\(detail, currency\)/);
     assert.doesNotMatch(code("components/inventory/DeclarerStockDetailModal.tsx") + code("components/suppliers/DeclarerDetailModal.tsx"), /Product Base Cost\)/, "no screen labels the unit cost as the Product Base Cost");
     // Product Base Cost is only ever written by the product form's actions; Central Stock costing untouched.
     assert.deepEqual(all.filter((f) => /baseCost: input\.baseCost/.test(code(f))), ["app/actions.ts"]);

@@ -1246,23 +1246,23 @@ export async function getProductTransactionHistoryPage(productId: string, offset
   const UNKNOWN = "Unknown Source";
   const isCentral = (branchId: string | null) => !!centralId && branchId === centralId;
   const tag = (id: string, delta: number, label: string) => { const r = rows.find((x) => x.id === id); if (r) { r.centralDelta = delta; r.source = label; } };
-  tag("opening", product.openingQuantity, "Opening Stock");
+  tag("opening", product.openingQuantity, "Opening Stock — Opening Quantity");
   for (const r of receipts) if (isCentral(r.branchId) && (r.goodsReceiptId == null || r.goodsReceipt?.status === "approved")) tag(r.id, r.quantity, `Goods Received — ${r.supplier?.trim() || UNKNOWN}`);
   for (const m of movements) {
     if (!isCentral(m.branchId)) continue;
-    if (m.type === "adjustment") tag(m.id, m.quantity, "Stock Adjustment");
-    else if (m.type === "dispatch" && m.dispatchId && m.dispatch?.status === "approved") tag(m.id, m.quantity, `Dispatch${m.toName ? ` — ${warehouseDisplayName(m.toName)}` : ""}`);
+    if (m.type === "adjustment") tag(m.id, m.quantity, `Stock Adjustment${m.note?.trim() ? ` — ${m.note.trim()}` : ""}`);
+    else if (m.type === "dispatch" && m.dispatchId && m.dispatch?.status === "approved") tag(m.id, m.quantity, `Goods Dispatched${m.toName ? ` — ${warehouseDisplayName(m.toName)}` : ""}`);
   }
   // Records that exist but do NOT move Central Stock yet (pending / unapproved) stay visible, plainly labelled, with no balance.
-  for (const r of receipts) if (r.goodsReceiptId != null && r.goodsReceipt?.status !== "approved") { const x = rows.find((y) => y.id === r.id); if (x) x.label = `${x.label} — ${r.goodsReceipt?.status ?? "pending"} (not counted)`; }
-  for (const m of movements) if (m.type === "dispatch" && m.dispatchId && m.dispatch?.status !== "approved") { const x = rows.find((y) => y.id === m.id); if (x) x.label = `${x.label} — ${m.dispatch?.status ?? "pending"} (not counted)`; }
+  for (const r of receipts) if (r.goodsReceiptId != null && r.goodsReceipt?.status !== "approved") { const x = rows.find((y) => y.id === r.id); if (x) x.label = `${x.label} (${r.goodsReceipt?.status ?? "pending"} — not counted)`; }
+  for (const m of movements) if (m.type === "dispatch" && m.dispatchId && m.dispatch?.status !== "approved") { const x = rows.find((y) => y.id === m.id); if (x) x.label = `${x.label}${m.toName ? ` — ${warehouseDisplayName(m.toName)}` : ""} (${m.dispatch?.status ?? "pending"} — not counted)`; }
   for (const l of settlementLines) tag(`settlement-in-${l.id}`, l.quantity, `Branch Return — ${l.settlement.branch.name}`);
   for (const l of supplierSettlementLines) tag(`supplier-settlement-out-${l.id}`, -l.quantity, `Supplier Settlement — ${l.settlement.supplier.name}`);
   const centralName = warehouseDisplayName(centralBranchRow?.name ?? "Central Stock", "warehouse");
   for (const l of purchaseLines) rows.push({
-    id: `purchase-in-${l.id}`, date: l.purchase.date, label: "Direct Purchase (supplier → Central Stock)", branchName: centralName, quantity: l.quantity,
+    id: `purchase-in-${l.id}`, date: l.purchase.date, label: "Supplier Purchase (supplier → Central Stock)", branchName: centralName, quantity: l.quantity,
     value: l.unitCost * l.quantity, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate ?? null, reference: l.purchase.supplier.name, notes: l.purchase.notes,
-    recordedByName: l.purchase.createdBy?.name ?? null, centralDelta: l.quantity, source: `Direct Purchase — ${l.purchase.supplier.name}`,
+    recordedByName: l.purchase.createdBy?.name ?? null, centralDelta: l.quantity, source: `Supplier Purchase — ${l.purchase.supplier.name}`,
   });
   for (const l of declarerLines) rows.push({
     id: `declarer-in-${l.id}`, date: l.dispatch.date, label: "Declarer Dispatch (Declarer → Central Stock)", branchName: centralName, quantity: l.quantity,

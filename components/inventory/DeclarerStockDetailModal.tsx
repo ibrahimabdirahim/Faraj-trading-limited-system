@@ -5,7 +5,8 @@ import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
 import { getDeclarerProductStockDetailAction } from "@/app/actions";
 import type { DeclarerProductStockDetail } from "@/lib/declarers";
-import { declarerUnitCostLabel, declarerLayerExtraLabel } from "@/lib/inventoryExport";
+import { declarerUnitCostLabel, declarerLayerExtraLabel, declarerLayersValueIn, declarerPurchasePriceIn, declarerLandedCostIn, declarerExtraIn } from "@/lib/inventoryExport";
+import type { CurrencyCode } from "@/lib/currencyOptions";
 
 // The audit-trail drill-down behind ONE Declarer's ONE product row on the Inventory page's
 // Declarer Stock section (2026-09-14 "Declarer Stock — complete fix", §10) — "Opening Stock +
@@ -15,7 +16,8 @@ import { declarerUnitCostLabel, declarerLayerExtraLabel } from "@/lib/inventoryE
 // overloading that one component with a third, declarer-scoped mode — the data and the question
 // being answered ("where did THIS declarer's THIS product quantity come from?") are both
 // genuinely different from "what's this product's Central/Branch Stock position?".
-export default function DeclarerStockDetailModal({ declarerId, productId, onClose }: { declarerId: string; productId: string; onClose: () => void }) {
+// `currency` (2026-11-17): the display currency selected on the Declarer Stock card — the summary lines show it, exactly like the View All row this was opened from; the layer table below keeps each batch's ORIGINAL recorded amounts and currency.
+export default function DeclarerStockDetailModal({ declarerId, productId, onClose, currency }: { declarerId: string; productId: string; onClose: () => void; currency?: CurrencyCode }) {
   const [detail, setDetail] = useState<DeclarerProductStockDetail | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -51,13 +53,13 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                   <span className="rv num" style={{ fontWeight: 700, color: detail.quantity < 0 ? "var(--crit)" : undefined }}>{fmt(detail.quantity)} {detail.unit}</span>
                 </div>
                 {/* Unit Cost (FIFO, 2026-11-16) = the cost of the units still on hand, from their REMAINING purchase layers (lib/declarerFifo.ts) — several layers: a labelled weighted equivalent. Stock Value = the sum of what is left in each layer, each in its own currency. */}
-                {(() => { const l = declarerUnitCostLabel(detail); return (
-                  <div className="review-line"><span className="rl">Landed Unit Cost (FIFO — remaining layers only)</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : l.text}{l.note && <span className="t-sub" style={{ display: "block", fontSize: 11 }}>{l.note}</span>}</span></div>
+                {(() => { const l = currency ? declarerLandedCostIn(detail, currency) : declarerUnitCostLabel(detail); return (
+                  <div className="review-line"><span className="rl">Landed Unit Cost (FIFO — remaining layers only){currency ? ` — ${currency}` : ""}</span><span className="rv num" data-col="detail-landed">{detail.unitCostSource === "no-purchase-history" ? "—" : l.text}{l.note && <span className="t-sub" style={{ display: "block", fontSize: 11 }}>{l.note}</span>}</span></div>
                 ); })()}
-                <div className="review-line"><span className="rl">Purchase Unit Price (supplier price only)</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : declarerUnitCostLabel(detail).purchase}</span></div>
-                <div className="review-line"><span className="rl">Declaration Fee per Unit</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : declarerLayerExtraLabel(detail, "declarationFee")}</span></div>
-                <div className="review-line"><span className="rl">Transport per Unit</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : declarerLayerExtraLabel(detail, "transportCost")}</span></div>
-                <div className="review-line"><span className="rl">Stock Value</span><span className="rv num" style={{ fontWeight: 700 }}>{detail.mixedCurrency ? [...new Set(detail.layers.filter((l) => l.remaining > 0 && l.costKnown).map((l) => l.currency))].map((c) => money(detail.layers.filter((l) => l.remaining > 0 && l.costKnown && l.currency === c).reduce((a, l) => a + l.valueRemaining, 0), cur(c))).join(" + ") : money(detail.stockValue, cur(detail.currency))}</span></div>
+                <div className="review-line"><span className="rl">Purchase Unit Price (supplier price only){currency ? ` — ${currency}` : ""}</span><span className="rv num" data-col="detail-purchase">{detail.unitCostSource === "no-purchase-history" ? "—" : currency ? declarerPurchasePriceIn(detail, currency).text : declarerUnitCostLabel(detail).purchase}</span></div>
+                <div className="review-line"><span className="rl">Declaration Fee per Unit{currency ? ` — ${currency}` : ""}</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : currency ? declarerExtraIn(detail, "declarationFee", currency) : declarerLayerExtraLabel(detail, "declarationFee")}</span></div>
+                <div className="review-line"><span className="rl">Transport per Unit{currency ? ` — ${currency}` : ""}</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : currency ? declarerExtraIn(detail, "transportCost", currency) : declarerLayerExtraLabel(detail, "transportCost")}</span></div>
+                <div className="review-line"><span className="rl">Stock Value{currency ? ` — ${currency}` : ""}</span><span className="rv num" style={{ fontWeight: 700 }} data-col="detail-value">{currency ? (() => { const v = declarerLayersValueIn(detail, currency); return v == null ? "—" : money(v, currency); })() : (detail.mixedCurrency ? [...new Set(detail.layers.filter((l) => l.remaining > 0 && l.costKnown).map((l) => l.currency))].map((c) => money(detail.layers.filter((l) => l.remaining > 0 && l.costKnown && l.currency === c).reduce((a, l) => a + l.valueRemaining, 0), cur(c))).join(" + ") : money(detail.stockValue, cur(detail.currency)))}</span></div>
                 {detail.priceSet && <div className="review-line"><span className="rl">Price recorded {detail.priceSet.date}</span><span className="rv t-sub">reference only — does not change any batch cost</span></div>}
               </div>
 

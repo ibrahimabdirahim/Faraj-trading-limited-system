@@ -101,8 +101,8 @@ describe("Purchase Unit Price vs Landed Unit Cost — the africa / ubunto exampl
     const g = await group(jose);
     for (const currency of ["CDF", "USD"] as const) {
       const html = screen(g, currency); const sheet = buildDeclarerStockExport({ group: g, currency, generatedAt: "now" });
-      const cols = sheet.columns; const pi = cols.indexOf("Purchase Unit Price"), li = cols.indexOf("Landed Unit Cost"); assert.ok(pi > 0 && li === pi + 1, "two separate, adjacent export columns");
-      assert.match(html, /Purchase Unit Price[\s\S]*?<\/th>[\s\S]*Landed Unit Cost/);
+      const cols = sheet.columns; const pi = cols.findIndex((c) => c.startsWith("Purchase Unit Price")), li = cols.findIndex((c) => c.startsWith("Landed Unit Cost")); assert.ok(pi > 0 && li === pi + 1, "two separate, adjacent export columns");
+      assert.match(html, /Purchase Unit Price \([A-Z]{3}\)[\s\S]*?<\/th>[\s\S]*Landed Unit Cost/);
       for (const r of g.rows) { const exp = sheet.rows.find((x) => x[0] === r.productName)!; assert.equal(cell(html, "purchase-unit-price", r.productName), String(exp[pi]), `${r.productName} purchase (${currency})`); assert.equal(cell(html, "landed-unit-cost", r.productName).split(" ")[0], String(exp[li]).split(" ")[0], `${r.productName} landed (${currency})`); }
     }
   });
@@ -110,7 +110,7 @@ describe("Purchase Unit Price vs Landed Unit Cost — the africa / ubunto exampl
   test("9 source pins: View All has the two columns (the price is visible text, not only a tooltip); the dispatch form shows the purchase price of the layers a line draws; costing code untouched", async () => {
     const fs = await import("node:fs"); const read = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
     const modal = read("components/inventory/DeclarerStockGroupModal.tsx");
-    assert.match(modal, /h\("Purchase Unit Price", "purchase", "num"\)/); assert.match(modal, /data-col="purchase-unit-price">\{declarerUnitCostLabel\(r\)\.purchase\}<\/td>/);
+    assert.match(modal, /h\(`Purchase Unit Price \(\$\{currency\}\)`, "purchase", "num"\)/); assert.match(modal, /data-col="purchase-unit-price">\{declarerPurchasePriceIn\(r, currency\)\.text\}<\/td>/);
     assert.match(read("components/suppliers/DeclarerDispatchForm.tsx"), /Purchase price \{c\.purchaseLabel\}/);
     assert.match(read("lib/inventoryExport.ts"), /g\.lo = Math\.min\(g\.lo, p\); g\.hi = Math\.max\(g\.hi, p\)/);
   });

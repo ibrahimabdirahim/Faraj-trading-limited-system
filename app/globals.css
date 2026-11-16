@@ -3167,3 +3167,9 @@ table.txf-table.txf-table-sm{min-width:640px}
 .fai-soon-muted{color:var(--muted);font-size:13px}
 @media (prefers-reduced-motion:reduce){.fai-soon,.fai-soon-ring,.fai-soon-badge i{animation:none}}
 @media (max-width:480px){.fai-soon-art{width:88px;height:88px}.fai-soon-core{width:62px;height:62px}.fai-soon-title{font-size:19px}}
+
+/* Central Stock movement ledger (product detail modal, 2026-11-17): compact eight-column table with a sticky header inside its own scroll area. */
+.ledger-wrap{max-height:min(420px,52vh);overflow:auto}
+.ledger-wrap thead th{position:sticky;top:0;z-index:2;background:var(--surface-2);box-shadow:0 1px 0 var(--border)}
+.ledger-table th,.ledger-table td{padding:9px 10px}
+.ledger-table td.num,.ledger-table th.num{text-align:right;font-variant-numeric:tabular-nums}

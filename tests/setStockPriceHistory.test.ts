@@ -155,7 +155,9 @@ describe("wiring (source) — presentation only", () => {
     assert.match(dist, /quantity: 0, value: null, currency: cur, exchangeRate: c\.exchangeRate,/);
     assert.doesNotMatch(dist.slice(dist.indexOf("export async function getProductTransactionHistoryPage")), /convertOneWay|Math\.abs|\.create\(|\.update\(/);
     const modal = code("components/products/ProductDetailModal.tsx");
-    assert.match(modal, /row\.priceChange \? <span className="t-sub">\{fmt\(row\.priceChange\.quantity\)\} on hand<\/span> : fmt\(row\.quantity\)/);
+    // 2026-11-17 ledger redesign: the units-on-hand now travel in Reference / Details (the row.reference text above), and the movement reads "Set New Price — Price Updated"; no Qty column remains.
+    assert.match(modal, /ledgerDetails\(row\)/); assert.match(modal, /ledgerMovement\(row\)/); assert.doesNotMatch(modal, /h\("Qty"/);
+    assert.match(code("lib/centralLedgerDisplay.ts"), /Set New Price — Price Updated/);
     assert.match(modal, /unitMoney\(row\.priceChange\.previousUnitCost, row\.priceChange\.currency as "CDF" \| "USD"\)\} → <b>\{unitMoney\(row\.priceChange\.unitCost, row\.priceChange\.currency as "CDF" \| "USD"\)\}<\/b>/);
     assert.doesNotMatch(read("app/actions.ts"), /audit\([^)]*"StockPriceChange"[\s\S]*audit\([^)]*"StockPriceChange"/, "still exactly one audit call for a price change");
     assert.equal(fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /stock_price/i.test(d)).length, 1, "no new migration beyond the one that created the table");

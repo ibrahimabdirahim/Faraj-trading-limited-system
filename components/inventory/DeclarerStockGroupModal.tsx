@@ -4,7 +4,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
 import { fmt, money } from "@/lib/format";
 import { valuationCell, rateGapLabel, rateGapExplanation } from "@/lib/declarerStockCost";
-import { declarerRowValueIn, declarerUnitCostLabel, declarerLayersTooltip } from "@/lib/inventoryExport";
+import { declarerRowValueIn, declarerPurchasePriceIn, declarerLandedCostIn, declarerLayersTooltip } from "@/lib/inventoryExport";
 import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
 import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
@@ -81,9 +81,10 @@ export default function DeclarerStockGroupModal({
           <div className="stock-tools">
             <InventoryDownloadMenu menuLabel="Download Inventory" scopes={[{ id: "all", label: `All stock — ${group.declarerName} (${currency})`, fetchSheet: () => getDeclarerStockExport({ declarerId: group.declarerId, currency }) }]} />
           </div>
+          {group.rows.some((r) => r.layers.some((l) => l.remaining > 0 && l.currency !== currency)) && <div className="t-sub" data-testid="unit-price-conversion-note" style={{ margin: "0 0 8px", fontSize: 12 }}>Purchase Unit Price and Landed Unit Cost are shown in {currency}. Batches bought in the other currency are converted at each batch&apos;s own saved exchange rate; the recorded amounts are unchanged (hover a row or open View for the original prices).</div>}
           <div className="stock-scroll">
             <table>
-              <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h("Purchase Unit Price", "purchase", "num")}{h("Landed Unit Cost", "unitCost", "num")}{h(`Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
+              <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h(`Purchase Unit Price (${currency})`, "purchase", "num")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h(`Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
               <tbody>
                 {sorted.map((r) => {
                   const product = productById.get(r.productId);
@@ -93,8 +94,8 @@ export default function DeclarerStockGroupModal({
                       <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                       <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
                       {/* Declarer Unit Cost (FIFO, 2026-11-16) = the cost of the units still on hand, from their remaining purchase layers (lib/declarerFifo.ts) — server value; several layers show as a labelled weighted equivalent. */}
-                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="purchase-unit-price">{declarerUnitCostLabel(r).purchase}</td>
-                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="landed-unit-cost">{(() => { const l = declarerUnitCostLabel(r); return <>{l.text}{l.note && <div className="txf-cell-note">{l.note}</div>}</>; })()}{r.priceSet && <div className="txf-cell-note">Price recorded {r.priceSet.date} (reference only)</div>}</td>
+                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="purchase-unit-price">{declarerPurchasePriceIn(r, currency).text}</td>
+                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="landed-unit-cost">{(() => { const l = declarerLandedCostIn(r, currency); return (() => { const note = l.note?.split(" · ").filter((x) => !/^converted at/.test(x)).join(" · "); return <>{l.text}{note && <div className="txf-cell-note">{note}</div>}</>; })(); })()}{r.priceSet && <div className="txf-cell-note">Price recorded {r.priceSet.date} (reference only)</div>}</td>
                       {(() => { const c = rowCell(r); return (
                         <td className="num" style={{ fontWeight: 640 }} title={c.estimated ? `${money(r.stockValue, r.currency as CurrencyCode)} at the current company exchange rate — ${rateGapExplanation(r.rateGap)}` : c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — it can't be expressed in ${currency}: ${rateGapExplanation(r.rateGap)}` : undefined}>
                           {c.text}{c.estimated && <span className="valuation-note">estimated</span>}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
@@ -123,7 +124,7 @@ export default function DeclarerStockGroupModal({
         <div className="modal-foot"><button className="btn btn-primary" onClick={onClose}>Close</button></div>
       </div>
       {viewingProductId && (
-        <DeclarerStockDetailModal key={viewingProductId} declarerId={group.declarerId} productId={viewingProductId} onClose={() => setViewingProductId(null)} />
+        <DeclarerStockDetailModal key={viewingProductId} declarerId={group.declarerId} productId={viewingProductId} currency={currency} onClose={() => setViewingProductId(null)} />
       )}
       {pricing && (
         <SetStockPriceModal scope="declarer" declarerId={group.declarerId} declarerName={group.declarerName} productId={pricing.productId} productName={pricing.productName} unit={pricing.unit}

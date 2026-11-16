@@ -7,7 +7,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getDeclarerStockRows, getDeclarerStockByDeclarer, getAllDeclarerStockRows, getDeclarerProductStockDetail, getDeclarerStockOptions } from "../lib/declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
-import { buildDeclarerStockExport, declarerRowValueIn, declarerUnitCostLabel } from "../lib/inventoryExport";
+import { buildDeclarerStockExport, declarerRowValueIn, declarerUnitCostLabel, declarerLandedCostIn, declarerPurchasePriceIn } from "../lib/inventoryExport";
 import { replayFifo, fifoLineCost, previewFifoDraws } from "../lib/declarerFifo";
 import { fmtDateInput } from "../lib/format";
 import { money } from "../lib/format";
@@ -228,7 +228,7 @@ describe("one valuation everywhere — screens, downloads, General Report", () =
       const sheet = buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now" });
       assert.equal(sheet.totalValue, g.valueIn[cur].total, `${cur}: the download total is the screen total`);
       assert.equal(sheet.totalQuantity, g.totalQuantity);
-      g.rows.forEach((r, i) => { assert.equal(sheet.rows[i][6], money(declarerRowValueIn(r, cur).value!, cur), `${cur}: row ${r.productName} value`); assert.ok(String(sheet.rows[i][5]).startsWith(declarerUnitCostLabel(r).text), "the landed unit-cost wording is the screen's"); assert.equal(sheet.rows[i][4], declarerUnitCostLabel(r).purchase, "the purchase-price wording is the screen's"); });
+      g.rows.forEach((r, i) => { assert.equal(sheet.rows[i][6], money(declarerRowValueIn(r, cur).value!, cur), `${cur}: row ${r.productName} value`); assert.ok(String(sheet.rows[i][5]).startsWith(declarerLandedCostIn(r, cur).text), "the landed unit-cost wording is the screen's (selected currency)"); assert.equal(sheet.rows[i][4], declarerPurchasePriceIn(r, cur).text, "the purchase-price wording is the screen's (selected currency)"); });
     }
     assert.equal(g.rows.find((r) => r.productId === p2.id)!.unitCost, 30, "the dispatched $10 batch no longer influences the USD product");
   });
