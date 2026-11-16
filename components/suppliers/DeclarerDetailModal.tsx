@@ -1,4 +1,5 @@
 "use client";
+import { declarerUnitCostLabel } from "@/lib/inventoryExport";
 import { useEffect, useState } from "react";
 import Icon from "@/components/shared/Icon";
 import { getDeclarerDetailAction } from "@/app/actions";
@@ -143,11 +144,11 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                           2026-09-14 fix, extended 2026-09-28 to include transport) — shown
                           explicitly, never silently collapsed into a single figure that could be
                           mistaken for the declaration fee alone. supplierPrice/declarationFee/
-                          transportCost are the quantity-weighted average across every purchase
-                          that makes up this declarer's current stock of this product — see
+                          transportCost are the quantity-weighted figures of the cost layers still LEFT
+                          (FIFO, 2026-11-16) for this declarer's stock of this product — see
                           getDeclarerStockRows' own comment (lib/declarers.ts). */}
                       <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                        Unit Cost (Avg Landed Purchase Cost): {unitMoney(r.unitCost, r.currency as "CDF" | "USD")}/unit = Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit + Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit{r.transportCost > 0 && <> + Transport Cost: {unitMoney(r.transportCost, r.landedCurrency as "CDF" | "USD")}/unit</>}
+                        Unit Cost (FIFO — remaining layers): {declarerUnitCostLabel(r).text}/unit{r.mixedCurrency ? <> — stock bought in more than one currency, each layer keeps its own currency and saved rate</> : <> = Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit + Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit{r.transportCost > 0 && <> + Transport Cost: {unitMoney(r.transportCost, r.landedCurrency as "CDF" | "USD")}/unit</>}</>}{declarerUnitCostLabel(r).note ? ` · ${declarerUnitCostLabel(r).note}` : ""}
                       </div>
                     </div>
                   ))}

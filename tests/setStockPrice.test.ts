@@ -179,7 +179,7 @@ describe("Central Stock — Set New Price (real database)", () => {
 });
 
 describe("Declarer Stock — Set New Price (real database)", () => {
-  test("the pool restarts at the new price: 100 @ 2,100 landed (2,000 + 100 fee) → set 2,500 → unit cost 2,500, value 250,000; a later purchase averages in (100 @ 1,500 → 2,000); the dispatch snapshot is the new landed cost", async (t) => {
+  test("2026-11-16 FIFO: a declarer Set New Price is a REFERENCE record — the batch cost and the stock value do not change; a later purchase is its own layer: 100 @ 2,100 landed (2,000 + 100 fee) → set 2,500 → still 2,100 / 210,000; + 100 @ 1,500 → (210,000 + 150,000) / 200 = 1,800", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const p = await product("decl-a"); await buy(p, 100, 2_000, "2026-09-10", true, 100);
     const before = (await declarerRow(p.id))!; assert.deepEqual([before.quantity, before.unitCost, before.landedCost, before.currency, before.priceSet], [100, 2_100, 2_100, "CDF", null]);
@@ -187,12 +187,12 @@ describe("Declarer Stock — Set New Price (real database)", () => {
     assert.ok(r.ok, JSON.stringify(r)); if (!r.ok) return;
     assert.deepEqual([r.previousUnitCost, r.unitCost, r.quantity, r.declarerName], [2_100, 2_500, 100, `${tag} declarer`]);
     const after = (await declarerRow(p.id))!;
-    assert.deepEqual([after.quantity, after.unitCost, after.landedCost, after.stockValue, after.priceSet?.unitCost, after.priceSet?.quantity], [100, 2_500, 2_500, 250_000, 2_500, 100]);
+    assert.deepEqual([after.quantity, after.unitCost, after.landedCost, after.stockValue, after.priceSet?.unitCost, after.priceSet?.quantity], [100, 2_100, 2_100, 210_000, 2_500, 100], "the price is recorded and shown as a reference; the historical cost and value are untouched");
     const detail = (await getDeclarerProductStockDetail(declarerId, p.id))!;
-    assert.deepEqual([detail.unitCost, detail.priceSet?.unitCost, detail.purchases.length], [2_500, 2_500, 1], "the detail keeps listing every purchase; the summary is the repriced figure");
+    assert.deepEqual([detail.unitCost, detail.priceSet?.unitCost, detail.purchases.length, detail.layers.length], [2_100, 2_500, 1, 1], "the detail keeps listing every purchase and layer; the summary is the unchanged layer cost");
     const today = (await prisma.stockPriceChange.findFirstOrThrow({ where: { productId: p.id, declarerId } })).date;
     await prisma.supplierPurchase.create({ data: { supplierId, declarerId, date: new Date(today.getTime() + 86_400_000), currency: "CDF", totalAmount: 150_000, notes: tag, lines: { create: [{ productId: p.id, productName: p.name, quantity: 100, unitCost: 1_500, declarationFee: 0, lineTotal: 150_000 }] } } as never });
-    const blended = (await declarerRow(p.id))!; assert.deepEqual([blended.quantity, blended.unitCost], [200, 2_000], "(100 × 2,500 + 100 × 1,500) / 200");
+    const blended = (await declarerRow(p.id))!; assert.deepEqual([blended.quantity, blended.unitCost, blended.stockValue, blended.layers.length], [200, 1_800, 360_000, 2], "two layers, each at its own purchase cost (the 2,500 reference price takes no part)");
     assert.equal((await prisma.supplierPurchaseLine.findFirstOrThrow({ where: { productId: p.id, unitCost: 2_000 } })).declarationFee, 100, "the earlier purchase line is untouched");
   });
   test("Central Stock is NOT touched by a declarer price change, and a Central change does not touch the declarer pool — separate pools, separate currency rules", async (t) => {
@@ -200,16 +200,16 @@ describe("Declarer Stock — Set New Price (real database)", () => {
     const p = await product("decl-b"); await buy(p, 50, 1_000, "2026-09-10", true); await buy(p, 50, 4_000, "2026-09-11");
     assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await centralRow(p.id)).unitCost], [1_000, 4_000]);
     assert.ok((await setPrice(p.id, 1_200, 1_000, true)).ok);
-    assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await centralRow(p.id)).unitCost], [1_200, 4_000]);
+    assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await centralRow(p.id)).unitCost], [1_000, 4_000], "a declarer price is a reference record: the declarer batch cost is unchanged and Central is untouched");
     assert.ok((await setPrice(p.id, 3_500, 4_000)).ok);
-    assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await centralRow(p.id)).unitCost], [1_200, 3_500]);
+    assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await centralRow(p.id)).unitCost], [1_000, 3_500], "a Central price still reprices Central — and leaves the declarer's batch cost alone");
     assert.equal(await prisma.stockPriceChange.count({ where: { productId: p.id } }), 2);
   });
   test("a stale declarer dialog is refused; nothing on hand (a product the declarer does not hold, or a deficit) is refused — no price over invented stock", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const p = await product("decl-c"); await buy(p, 10, 1_000, "2026-09-10", true);
     assert.ok((await setPrice(p.id, 1_100, 1_000, true)).ok);
-    const stale = await setPrice(p.id, 1_300, 1_000, true); assert.ok(!stale.ok && stale.error === STALE_PRICE_ERROR);
+    const stale = await setPrice(p.id, 1_300, 900, true); assert.ok(!stale.ok && stale.error === STALE_PRICE_ERROR, "a dialog opened on a cost that is no longer the layer cost is refused (the layer cost itself is not moved by the first save)");
     const none = await product("decl-none");
     const r = await setPrice(none.id, 500, 0, true); assert.ok(!r.ok && r.error === NOTHING_ON_HAND_ERROR, JSON.stringify(r));
     const empty = await product("central-empty");
@@ -229,12 +229,12 @@ describe("independent pricing per location — Central Stock and Declarer Stock 
       assert.deepEqual([(await centralRow(p.id)).unitCost, (await centralRow(p.id)).available, (await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.quantity], [2_000, 40, 2_000, 60], "Central holds the 40 dispatched @ 2,000; the declarer keeps 60 @ 2,000");
       // 1. Edit the DECLARER price → only the declarer changes
       assert.ok((await setPrice(p.id, 3_000, 2_000, true)).ok);
-      assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.stockValue], [3_000, 60 * 3_000], "declarer repriced, its own value");
+      assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.stockValue], [2_000, 60 * 2_000], "FIFO: the declarer price is a reference record — the remaining 60 keep their purchase cost and value");
       assert.deepEqual([(await centralRow(p.id)).unitCost, (await centralRow(p.id)).stockValue], [2_000, 40 * 2_000], "Central price and value UNCHANGED");
       // 2. Edit the CENTRAL price → only Central changes
       assert.ok((await setPrice(p.id, 2_400, 2_000)).ok);
       assert.deepEqual([(await centralRow(p.id)).unitCost, (await centralRow(p.id)).stockValue], [2_400, 40 * 2_400]);
-      assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.stockValue], [3_000, 60 * 3_000], "declarer price and value UNCHANGED by the Central edit");
+      assert.deepEqual([(await declarerRow(p.id))!.unitCost, (await declarerRow(p.id))!.stockValue], [2_000, 60 * 2_000], "declarer cost and value UNCHANGED by the Central edit");
       // 3. The two locations now hold DIFFERENT prices for the same product; the product identity is one row
       assert.notEqual((await centralRow(p.id)).unitCost, (await declarerRow(p.id))!.unitCost);
       assert.equal(await prisma.product.count({ where: { name: p.name } }), 1, "one product identity shared by both locations");
@@ -289,16 +289,16 @@ describe("wiring (source)", () => {
     assert.match(writer, /currency: now\.currency/, "the currency is the pool's own, never the client's");
     assert.doesNotMatch(writer, /baseCost|Math\.abs\(now|unitPrice/, "never Product.baseCost, never a selling price");
   });
-  test("readers: Central emits the reprice from the one event loader (declarerId null) and the engine handles it once; the declarer pool restarts at the latest change; nothing else reads the table", () => {
+  test("readers: Central emits the reprice from the one event loader (declarerId null) and the engine handles it once; a declarer price record is display-only (no restart); nothing else reads the table", () => {
     const dist = code("lib/distribution.ts"), eng = code("lib/stockCosting.ts"), decl = code("lib/declarers.ts");
     assert.match(dist, /prisma\.stockPriceChange\.findMany\(\{\s*where: \{ declarerId: null \}/);
     assert.match(dist, /quantity: 0, reprice: costFrom\(c\.unitCost, c\.currency, productCurrency, c\.exchangeRate \?\? undefined\), source: "set new price"/);
     assert.match(eng, /if \(e\.reprice\) \{[\s\S]*s\.unitCost = e\.reprice;[\s\S]*continue;\s*\}\s*if \(!e\.quantity\) continue;/);
     assert.equal((eng.match(/e\.reprice/g) ?? []).length >= 2, true);
     assert.match(decl, /prisma\.stockPriceChange\.findMany\(\{ where: \{ declarerId \}, orderBy: \[\{ date: "desc" \}, \{ createdAt: "desc" \}\]/);
-    assert.match(decl, /for \(const c of latestChange\.values\(\)\) push\(c\.productId, \{ quantity: c\.quantity, unitCost: c\.unitCost, declarationFee: 0, transportCost: 0, currency: c\.currency, exchangeRate: c\.exchangeRate, source: "priceChange" \}\);/);
-    assert.match(decl, /if \(!afterChange\(l\.productId, l\.purchase\.date, l\.purchase\.createdAt\)\) continue;/);
-    assert.doesNotMatch(code("lib/declarerStockCost.ts") + code("lib/centralStockPrice.ts"), /stockPriceChange|reprice/, "the two pure formulas are untouched");
+    assert.doesNotMatch(decl, /afterChange\(|source: "priceChange" \}\);/, "2026-11-16 FIFO: a declarer price record is loaded for DISPLAY only — no restart line is pushed into any cost pool");
+    assert.match(decl, /replayFifo\(v\.inflows, v\.outflows\)/);
+    assert.doesNotMatch(code("lib/declarerStockCost.ts") + code("lib/centralStockPrice.ts") + code("lib/declarerFifo.ts"), /stockPriceChange|reprice/, "the pure formulas and the FIFO engine never see a price record");
     const others = ["lib/metrics.ts", "lib/customers.ts", "lib/expenses.ts", "lib/reports.ts", "lib/branchStockValuation.ts"].map(code).join("\n");
     assert.doesNotMatch(others, /stockPriceChange/, "no balance, cash or branch-stock reader touches price changes");
   });

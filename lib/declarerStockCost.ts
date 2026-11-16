@@ -56,7 +56,9 @@
 // "use client" screens, scripts and tests can import it.
 import { convertOneWay } from "./currencySettlementMath";
 
-export type DeclarerUnitCostSource = "average-landed-purchase-cost" | "no-purchase-history";
+// "fifo-remaining-layers" (2026-11-16): the unit cost of a Declarer Stock row is now the weighted equivalent of the cost layers that are actually LEFT (lib/declarerFifo.ts). The
+// "average-landed-purchase-cost" rule below is kept ONLY as the dry-run reconciliation's "before" figure (scripts/declarerFifoDryRun.ts) and for the product-currency fallback — no screen reads it any more.
+export type DeclarerUnitCostSource = "average-landed-purchase-cost" | "fifo-remaining-layers" | "no-purchase-history";
 // transportCost is OPTIONAL (undefined/missing treated as 0) so every existing caller/line that
 // predates transport-aware landed cost — including every purchase that never recorded transport —
 // needs no change and keeps computing exactly the same landedCost as before.
@@ -192,10 +194,12 @@ export type CurrencyValuation = {
   // Which kinds of record lack a rate in the unavailable rows (empty when complete) — presentation only.
   missingSources: RateGapSource[];
 };
-export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null>; valueAtCompanyRate?: Record<DisplayCurrency, number | null>; rateGap?: RateGapSource[] };
+// `slices` (2026-11-16 FIFO): a row whose remaining cost layers are in MORE THAN ONE currency is valued slice by slice — one slice per currency, each exact in its own currency and converted only
+// through its own layers' saved rates. A row without slices is its own single slice (every pre-FIFO caller and test).
+export type ValuedRow = { stockValue: number; currency: string; valueAtPurchaseRates: Record<DisplayCurrency, number | null>; valueAtCompanyRate?: Record<DisplayCurrency, number | null>; rateGap?: RateGapSource[]; slices?: ValuedRow[] };
 export function declarerValuationIn(rows: ValuedRow[], currency: DisplayCurrency): CurrencyValuation {
   let native = 0, converted = 0, estimated = 0, estimatedRows = 0, nativeRows = 0, convertedRows = 0, unconvertibleRows = 0; const missingSources = new Set<RateGapSource>();
-  for (const r of rows) {
+  for (const r of rows.flatMap((x) => (x.slices && x.slices.length > 0 ? x.slices : [x]))) {
     const from: DisplayCurrency = r.currency === "USD" ? "USD" : "CDF";
     if (from === currency) { native += r.stockValue; nativeRows++; continue; }
     if (r.stockValue === 0) { convertedRows++; continue; } // zero is zero in any currency — no rate needed

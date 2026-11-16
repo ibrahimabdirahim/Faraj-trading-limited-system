@@ -8,6 +8,8 @@
 // Landed Purchase Cost 28,880 FC. The Declarer Unit Cost must be 28,880 FC, so 3,576 Piece are
 // worth 3,576 × 28,880 = 103,274,880 FC. The three values stay independent: Product Base Cost
 // (product form), Central Stock Price (lib/centralStockPrice.ts), Declarer Unit Cost (this rule).
+import { declarerRowValueIn } from "../lib/inventoryExport";
+import { previewFifoDraws, fifoLineCost } from "../lib/declarerFifo";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -151,7 +153,8 @@ describe("three independent costing concepts — Product Base Cost, Declarer Uni
       assert.equal(cr.available, 150);
       assert.equal(cr.unitCost, (100 * 30_000 + 50 * 28_880) / 150, "Central Stock Price = (available value + new value) / (available qty + new qty) = 29,626.666…");
       assert.notEqual(cr.unitCost, 28_880); assert.notEqual(cr.unitCost, 28_854);
-      assert.deepEqual([dr.quantity, dr.unitCost], [3_526, 28_880], "the declarer's remaining stock keeps its own average");
+      // FIFO (2026-11-16): the 50 dispatched left from the OLDEST layer (1,788 @ 28,380 landed), so what remains is 1,738 @ 28,380 + 1,788 @ 29,380 — not the 28,880 average of everything ever bought.
+      assert.deepEqual([dr.quantity, dr.unitCost], [3_526, (1_738 * 28_380 + 1_788 * 29_380) / 3_526], "the declarer's remaining stock is valued from the layers that are left");
       assert.equal((await prisma.product.findUnique({ where: { id: africa } }))!.baseCost, 28_854, "6: nothing stored changed");
     } finally { await w.cleanup(); }
   });
@@ -220,7 +223,7 @@ describe("real database — AFRICA-shaped data, many products, many declarers, e
       const rate = (await getCurrentExchangeRate())?.rate ?? null;
       const rows = await getDeclarerStockRows(prince);
       const row = rows.find((r) => r.productId === africa)!;
-      assert.deepEqual([row.quantity, row.unitCost, row.currency, row.unitCostSource], [3_576, 28_880, "CDF", "average-landed-purchase-cost"]);
+      assert.deepEqual([row.quantity, row.unitCost, row.currency, row.unitCostSource], [3_576, 28_880, "CDF", "fifo-remaining-layers"]);
       assert.equal(row.stockValue, 103_274_880, "3,576 × 28,880");
       assert.equal(row.stockValueCdf, 103_274_880);
       assert.equal(row.stockValueUsd, declarerStockValue(3_576, row, rate).usd);
@@ -241,19 +244,23 @@ describe("real database — AFRICA-shaped data, many products, many declarers, e
       const all = (await getAllDeclarerStockRows()).rows.find((r) => r.productId === africa)!;
       const report = await getReportTable("declarer-stock", {});
       const reportRow = report.rows.find((r) => String(r[0]).includes("Prince") && String(r[0]).includes("AFRICA"))!;
-      assert.deepEqual([group.unitCost, detail.unitCost, detail.unitCostSource], [28_880, 28_880, "average-landed-purchase-cost"], "Inventory pop-up + product detail (the API action)");
+      assert.deepEqual([group.unitCost, detail.unitCost, detail.unitCostSource], [28_880, 28_880, "fifo-remaining-layers"], "Inventory pop-up + product detail (the API action)");
       assert.deepEqual([group.stockValueCdf, detail.stockValue, Number(reportRow[2])], [103_274_880, 103_274_880, 103_274_880], "group modal, detail, Declarer Stock report (and its CSV/Excel/PDF)");
       assert.equal(all.quantity, 4_076);
       assert.equal(all.stockValue, 103_274_880 + 500 * 26_400, "company-wide: each declarer at its own average");
       assert.ok(Math.abs(all.unitCost - all.stockValue / 4_076) < 1e-9, "company-wide unit cost = blended value ÷ quantity");
       const option = (await getDeclarerStockOptions(prince)).find((o) => o.productId === africa)!;
-      assert.deepEqual([option.landedCost, option.currency], [28_880, "CDF"], "the dispatch form snapshots the same figure");
+      // FIFO (2026-11-16): the dispatch form prices the units it ACTUALLY sends — the oldest layer first — instead of one figure for the product.
+      assert.deepEqual([option.landedCost, option.currency, option.layers.map((l) => [l.remaining, l.landedUnitCost])], [28_380, "CDF", [[1_788, 28_380], [1_788, 29_380]]], "the next unit to leave costs 28,380; the layers behind it are listed");
+      const sent = (qty: number) => { const c = fifoLineCost(previewFifoDraws(option.layers, [qty])[0].draws, null); assert.ok(c.ok); return c.ok ? c.unitCost : NaN; };
+      assert.equal(sent(100), 28_380, "100 units come entirely from the oldest layer"); assert.equal(sent(2_000), (1_788 * 28_380 + 212 * 29_380) / 2_000, "2,000 units span both layers at their own costs");
       const audit = (await auditDeclarerUnitCosts()).rows.find((r) => r.productId === africa && r.declarer.includes("Prince"))!;
       assert.deepEqual([audit.quantity, audit.baseCost, audit.landedCost, audit.unitCost, audit.previousUnitCost, audit.differenceBaseVsUnit, audit.stockValue, audit.currency, audit.source],
-        [3_576, 28_854, 28_880, 28_880, 28_854, -26, 103_274_880, "CDF", "average-landed-purchase-cost"], "the audit lists base cost, average landed cost, unit cost, difference, value, currency, source");
+        [3_576, 28_854, 28_880, 28_880, 28_854, -26, 103_274_880, "CDF", "fifo-remaining-layers"], "the audit lists base cost, average landed cost, unit cost, difference, value, currency, source");
       // Dashboard / General Report declarer-stock value moved by exactly the new valuation.
       const dashAfter = (await getManagementSummary()).declarerStock;
-      const expectedCdf = [...rows, secondRow].reduce((a, r) => a + r.stockValueCdf, 0);
+      // 2026-11-17: the report value is the Inventory valuation (saved rates), no longer the company-rate stockValueCdf.
+      const expectedCdf = [...rows, secondRow].reduce((a, r) => a + (declarerRowValueIn(r, "CDF").value ?? 0), 0);
       assert.ok(Math.abs(dashAfter.cdf - dashBefore.cdf - expectedCdf) < 1e-3);
 
       // TEST 10: nothing stored was touched — purchase rows, fees, rates and the base cost are as entered.
@@ -299,17 +306,20 @@ describe("source inspection — one canonical source; `-> product.baseCost` can 
   test("the unit cost is produced ONLY by lib/declarerStockCost.ts from the average landed cost; lib/declarers.ts never reads a base cost", () => {
     const walk = (dir: string, out: string[] = []) => { for (const e of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) { const rel = `${dir}/${e.name}`; if (e.isDirectory()) walk(rel, out); else if (/\.(ts|tsx)$/.test(e.name)) out.push(rel); } return out; };
     const all = [...walk("lib"), ...walk("app"), ...walk("components"), ...walk("scripts")];
-    assert.deepEqual(all.filter((f) => /declarerUnitCost\(/.test(code(f))).sort(), ["lib/declarerStockCost.ts", "lib/declarers.ts"]);
+    // FIFO (2026-11-16): Declarer Stock rows are built from the remaining cost layers (lib/declarerFifo.ts); the old pooled average survives only as the dry-run "before" figure, never in lib/declarers.ts.
+    // (the read-only dry-run and reconciliation scripts reproduce the OLD rule as their "before" figure — they are not screens and write nothing)
+    assert.deepEqual(all.filter((f) => /declarerUnitCost\(/.test(code(f))).sort(), ["lib/declarerStockCost.ts", "scripts/declarerFifoDryRun.ts", "scripts/declarerFifoReconcile.ts"]);
     const declarers = code("lib/declarers.ts");
     assert.doesNotMatch(declarers, /baseCost/, "lib/declarers.ts does not read Product.baseCost anywhere");
-    assert.match(declarers, /const landed = getDeclarerAverageLandedPurchaseCost\(linesByProduct\.get\(productId\) \?\? \[\], p\?\.currency \?\? "CDF"\);\n\s+const cost = declarerUnitCost\(landed\);/);
+    assert.match(declarers, /declarerStockRowFromFifo\(productId, productById\.get\(productId\), replayFifo\(v\.inflows, v\.outflows\)/);
+    assert.doesNotMatch(declarers, /getDeclarerAverageLandedPurchaseCost\(linesByProduct/, "no pooled average is built any more");
     assert.doesNotMatch(declarers, /stockValue: quantity \* landedCost|landedValueCdf|avgLandedUnitCost/, "no second valuation");
     for (const f of all) {
       assert.doesNotMatch(code(f), /declarerUnitCost\([^)]*baseCost/, `${f}: the base cost is never handed to the unit-cost seam`);
       assert.doesNotMatch(code(f), /name === "AFRICA"|28_?8[58]\d/, `${f}: no product-specific price`);
     }
-    assert.match(code("components/inventory/DeclarerStockGroupModal.tsx"), /unitMoney\(r\.unitCost, r\.currency/);
-    assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /unitMoney\(detail\.unitCost, cur\(detail\.currency\)\)/);
+    assert.match(code("components/inventory/DeclarerStockGroupModal.tsx"), /declarerUnitCostLabel\(r\)/);
+    assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerUnitCostLabel\(detail\)/);
     assert.doesNotMatch(code("components/inventory/DeclarerStockDetailModal.tsx") + code("components/suppliers/DeclarerDetailModal.tsx"), /Product Base Cost\)/, "no screen labels the unit cost as the Product Base Cost");
     // Product Base Cost is only ever written by the product form's actions; Central Stock costing untouched.
     assert.deepEqual(all.filter((f) => /baseCost: input\.baseCost/.test(code(f))), ["app/actions.ts"]);

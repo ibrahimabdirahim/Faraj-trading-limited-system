@@ -1103,6 +1103,15 @@ export type ProductTransactionRow = {
   branchName: string | null; quantity: number;
   value: number | null; currency: string | null; exchangeRate: number | null;
   reference: string; notes: string; recordedByName: string | null;
+  // CENTRAL STOCK LEDGER (2026-11-17). Only rows that actually change Central Stock carry these
+  // (a pending / cancelled / voided record, a branch-only movement and a price event do not):
+  // `source` = who the stock came from (supplier, declarer, branch, "Unknown Source") — null on an
+  // issue; `received` = units added to Central (null on an issue); `balance` = Central quantity
+  // right after this row, chronological from the Opening Quantity, so the newest row's balance is
+  // exactly centralStockQuantity(). Display only — derived from the same sources as
+  // getWarehouseStockMaps, never a second stock figure.
+  // `source` is the full label ("Direct Purchase — Supplier A", "Declarer Transfer — JEFF", "Branch Return — Branch 1", "Opening Stock", "Stock Adjustment", "Dispatch — …"); `received` / `dispatched` are the units added to / taken out of Central (null otherwise).
+  source?: string | null; received?: number | null; dispatched?: number | null; balance?: number | null; centralDelta?: number;
   // Set New Price (2026-10-07): a VALUATION event, not a movement — `quantity` is 0 (nothing moved)
   // and `priceChange` carries the event itself (previous → new unit price in the pool's own stored
   // currency, the units on hand it applied to). Read from the existing StockPriceChange row; never
@@ -1119,15 +1128,17 @@ export type ProductTransactionRow = {
 const SOURCE_CAP = 2000;
 
 export async function getProductTransactionHistoryPage(productId: string, offset: number, pageSize: number): Promise<{ items: ProductTransactionRow[]; hasMore: boolean }> {
-  const [product, receipts, movements, settlementLines, supplierSettlementLines, priceChanges] = await Promise.all([
+  const centralBranchRow = await getCentralBranch();
+  const centralId = centralBranchRow?.id ?? null;
+  const [product, receipts, movements, settlementLines, supplierSettlementLines, priceChanges, purchaseLines, declarerLines, saleLines, distributionLines] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { name: true, openingQuantity: true, createdAt: true } }),
     prisma.stockReceipt.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { status: true, createdBy: { select: { name: true } } } }, report: { select: { createdBy: { select: { name: true } } } } },
     }),
     prisma.stockMovement.findMany({
       where: { productId }, take: SOURCE_CAP, orderBy: { date: "desc" },
-      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { createdBy: { select: { name: true } } } } },
+      include: { branch: { select: { name: true, type: true } }, goodsReceipt: { select: { createdBy: { select: { name: true } } } }, dispatch: { select: { status: true, createdBy: { select: { name: true } } } } },
     }),
     // The Central Stock side of an APPROVED goods return (Central quantity is read from these lines
     // — see branchSettlementIn in getWarehouseStockMaps) so the product's history shows the inflow,
@@ -1150,6 +1161,23 @@ export async function getProductTransactionHistoryPage(productId: string, offset
       where: { productId }, take: SOURCE_CAP, orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       select: { id: true, date: true, unitCost: true, previousUnitCost: true, currency: true, exchangeRate: true, quantity: true, notes: true, declarerId: true, declarer: { select: { name: true } }, createdBy: { select: { name: true } } },
     }),
+    // Central Stock ledger sources not shown before (each mirrors its bucket in getWarehouseStockMaps exactly).
+    prisma.supplierPurchaseLine.findMany({
+      where: { productId, purchase: { voidedAt: null, goodsReceiptId: null, declarerId: null } }, take: SOURCE_CAP,
+      select: { id: true, quantity: true, unitCost: true, purchase: { select: { id: true, date: true, currency: true, exchangeRate: true, notes: true, supplier: { select: { name: true } }, createdBy: { select: { name: true } } } } },
+    }),
+    prisma.declarerDispatchLine.findMany({
+      where: { productId, dispatch: { status: "approved" } }, take: SOURCE_CAP,
+      select: { id: true, quantity: true, dispatch: { select: { seq: true, date: true, notes: true, declarer: { select: { name: true } }, createdBy: { select: { name: true } } } } },
+    }),
+    prisma.customerSaleLine.findMany({
+      where: { productId, sale: { voidedAt: null, stockAccounted: true } }, take: SOURCE_CAP,
+      select: { id: true, quantity: true, sale: { select: { seq: true, date: true, customer: { select: { name: true } }, createdBy: { select: { name: true } } } } },
+    }),
+    centralId ? prisma.distributionLine.findMany({
+      where: { productId, distribution: { warehouseBranchId: centralId, status: { in: ["approved", "completed"] } } }, take: SOURCE_CAP,
+      select: { id: true, quantitySent: true, distribution: { select: { seq: true, date: true, note: true, createdBy: { select: { name: true } } } } },
+    }) : Promise.resolve([]),
   ]);
   if (!product) return { items: [], hasMore: false };
 
@@ -1212,7 +1240,55 @@ export async function getProductTransactionHistoryPage(productId: string, offset
       priceChange: { previousUnitCost: c.previousUnitCost, unitCost: c.unitCost, currency: c.currency, quantity: c.quantity, pool: c.declarerId ? "declarer" : "central" },
     });
   }
-  rows.sort((a, b) => b.date.getTime() - a.date.getTime());
+  // ---- Central Stock ledger (2026-11-17): one centralDelta per row that really moves Central ----
+  // Same inclusion gates as getWarehouseStockMaps; anything else (pending / voided / branch-only /
+  // price event) keeps no delta and therefore no balance.
+  const UNKNOWN = "Unknown Source";
+  const isCentral = (branchId: string | null) => !!centralId && branchId === centralId;
+  const tag = (id: string, delta: number, label: string) => { const r = rows.find((x) => x.id === id); if (r) { r.centralDelta = delta; r.source = label; } };
+  tag("opening", product.openingQuantity, "Opening Stock");
+  for (const r of receipts) if (isCentral(r.branchId) && (r.goodsReceiptId == null || r.goodsReceipt?.status === "approved")) tag(r.id, r.quantity, `Goods Received — ${r.supplier?.trim() || UNKNOWN}`);
+  for (const m of movements) {
+    if (!isCentral(m.branchId)) continue;
+    if (m.type === "adjustment") tag(m.id, m.quantity, "Stock Adjustment");
+    else if (m.type === "dispatch" && m.dispatchId && m.dispatch?.status === "approved") tag(m.id, m.quantity, `Dispatch${m.toName ? ` — ${warehouseDisplayName(m.toName)}` : ""}`);
+  }
+  // Records that exist but do NOT move Central Stock yet (pending / unapproved) stay visible, plainly labelled, with no balance.
+  for (const r of receipts) if (r.goodsReceiptId != null && r.goodsReceipt?.status !== "approved") { const x = rows.find((y) => y.id === r.id); if (x) x.label = `${x.label} — ${r.goodsReceipt?.status ?? "pending"} (not counted)`; }
+  for (const m of movements) if (m.type === "dispatch" && m.dispatchId && m.dispatch?.status !== "approved") { const x = rows.find((y) => y.id === m.id); if (x) x.label = `${x.label} — ${m.dispatch?.status ?? "pending"} (not counted)`; }
+  for (const l of settlementLines) tag(`settlement-in-${l.id}`, l.quantity, `Branch Return — ${l.settlement.branch.name}`);
+  for (const l of supplierSettlementLines) tag(`supplier-settlement-out-${l.id}`, -l.quantity, `Supplier Settlement — ${l.settlement.supplier.name}`);
+  const centralName = warehouseDisplayName(centralBranchRow?.name ?? "Central Stock", "warehouse");
+  for (const l of purchaseLines) rows.push({
+    id: `purchase-in-${l.id}`, date: l.purchase.date, label: "Direct Purchase (supplier → Central Stock)", branchName: centralName, quantity: l.quantity,
+    value: l.unitCost * l.quantity, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate ?? null, reference: l.purchase.supplier.name, notes: l.purchase.notes,
+    recordedByName: l.purchase.createdBy?.name ?? null, centralDelta: l.quantity, source: `Direct Purchase — ${l.purchase.supplier.name}`,
+  });
+  for (const l of declarerLines) rows.push({
+    id: `declarer-in-${l.id}`, date: l.dispatch.date, label: "Declarer Dispatch (Declarer → Central Stock)", branchName: centralName, quantity: l.quantity,
+    value: null, currency: null, exchangeRate: null, reference: `DD-${l.dispatch.seq} · ${l.dispatch.declarer.name}`, notes: l.dispatch.notes,
+    recordedByName: l.dispatch.createdBy?.name ?? null, centralDelta: l.quantity, source: `Declarer Transfer — ${l.dispatch.declarer.name}`,
+  });
+  for (const l of saleLines) rows.push({
+    id: `sale-out-${l.id}`, date: l.sale.date, label: "Customer Sale (Central Stock out)", branchName: centralName, quantity: -l.quantity,
+    value: null, currency: null, exchangeRate: null, reference: `Sale ${l.sale.seq} · ${l.sale.customer.name}`, notes: "",
+    recordedByName: l.sale.createdBy?.name ?? null, centralDelta: -l.quantity, source: `Customer Sale — ${l.sale.customer.name}`,
+  });
+  for (const l of distributionLines) rows.push({
+    id: `distribution-out-${l.id}`, date: l.distribution.date, label: "Product Distribution (Central Stock out)", branchName: centralName, quantity: -l.quantitySent,
+    value: null, currency: null, exchangeRate: null, reference: `Distribution ${l.distribution.seq}`, notes: l.distribution.note,
+    recordedByName: l.distribution.createdBy?.name ?? null, centralDelta: -l.quantitySent, source: "Distribution",
+  });
+  // Chronological running balance: Opening Quantity first, then by date; on the same instant
+  // receipts before issues, ties by id — deterministic, so a reload never reorders a balance.
+  const ledger = rows.filter((r) => r.centralDelta !== undefined).sort((a, b) => (a.id === "opening" ? -1 : b.id === "opening" ? 1 : 0) || a.date.getTime() - b.date.getTime() || (b.centralDelta! > 0 ? 1 : 0) - (a.centralDelta! > 0 ? 1 : 0) || (a.id < b.id ? -1 : 1));
+  let running = 0;
+  for (const r of ledger) { running += r.centralDelta!; r.balance = Math.round(running * 1e9) / 1e9; r.received = r.centralDelta! > 0 ? r.centralDelta! : null; r.dispatched = r.centralDelta! < 0 ? -r.centralDelta! : null; }
+  // Newest first for display; same-instant rows keep their ledger order reversed so the top row's balance is the current figure.
+  const order = new Map(ledger.map((r, i) => [r.id, i]));
+  // The Opening Quantity is the starting figure (never a dated event), so it always sits at the bottom of the newest-first list.
+  const when = (r: ProductTransactionRow) => (r.id === "opening" ? -Infinity : r.date.getTime());
+  rows.sort((a, b) => (when(b) === when(a) ? 0 : when(b) > when(a) ? 1 : -1) || (order.get(b.id) ?? -1) - (order.get(a.id) ?? -1));
 
   const page = rows.slice(offset, offset + pageSize);
   return { items: page, hasMore: offset + pageSize < rows.length };
@@ -1231,8 +1307,6 @@ export async function getProductStockStats(productId: string, shared?: { warehou
   // `warehouses` here is always getWarehouseBranches()' result — every row is a
   // Branch.type==="warehouse" record by construction (that's its own WHERE clause), so the
   // display name is unconditionally "Central Stock" — no type re-check needed.
-  const warehouseBreakdown = warehouses.map((w) => ({ branchId: w.id, branchName: warehouseDisplayName(w.name, "warehouse"), available: warehouseMaps.get(w.id)?.get(productId) ?? 0 }));
-
   const [product, approvedBranchReceipts, directBranchReceipts, adjustments, dispatchesIn, settlementsOut, movementCount, branches] = await Promise.all([
     prisma.product.findUnique({ where: { id: productId }, select: { openingQuantity: true, minimumStock: true } }),
     // Same approved-only rule as getBranchStockRowsForBranches/getWarehouseStockMaps — a
@@ -1260,7 +1334,10 @@ export async function getProductStockStats(productId: string, shared?: { warehou
   const openingQuantity = product?.openingQuantity ?? 0;
   // Opening Quantity is a product-level addition, never per-warehouse — see this type's own
   // comment on openingQuantity above.
-  const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0) + openingQuantity;
+  // 2026-11-17: the Opening Quantity belongs to the ONE Central Branch (the first active warehouse — the same branch getCentralBranch / centralStockQuantity use), so the breakdown line, the
+  // total and the history ledger's latest balance are the same figure: movements + opening. With no warehouse configured the opening still counts in the total, as before.
+  const warehouseBreakdown = warehouses.map((w, i) => ({ branchId: w.id, branchName: warehouseDisplayName(w.name, "warehouse"), available: (warehouseMaps.get(w.id)?.get(productId) ?? 0) + (i === 0 ? openingQuantity : 0) }));
+  const totalWarehouseQty = warehouseBreakdown.reduce((a, w) => a + w.available, 0) + (warehouses.length === 0 ? openingQuantity : 0);
 
   // `branches` here is every Branch (warehouse-type included) with no `type` selected — reusing
   // the warehouse id set already fetched above (rather than adding `type` to this query) to decide

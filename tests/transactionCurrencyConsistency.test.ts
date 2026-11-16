@@ -100,17 +100,17 @@ describe("wiring (source) — the forms, the exports, and what must NOT have cha
     const f = code("components/suppliers/DeclarerDispatchForm.tsx");
     assert.match(f, /<th className="num" style=\{\{ width: 110 \}\}>Price \(\{S\}\)<\/th>/); assert.match(f, /Value \(\{S\}\)<\/th>/); assert.match(f, /Total \(\{S\}\)<\/th>/);
     assert.doesNotMatch(f, /Value FC|Value \$/, "no per-currency value columns in a one-currency transaction");
-    assert.match(f, /const shown = dispatchLineInCurrency\(\{ landedCost: opt\?\.landedCost \?\? 0, currency: cur, quantity: qty, transport, transportCurrency: tCur \}, tCur, rate\);/);
+    assert.match(f, /const shown = dispatchLineInCurrency\(\{ landedCost: unit, currency: cur, quantity: qty, transport, transportCurrency: tCur \}, tCur, rate\);/);
     assert.match(f, /c\.opt && c\.shown\.price != null \? unitMoney\(c\.shown\.price, tCur\) : "—"/, "the Price cell is in the selected currency, or withheld");
     assert.doesNotMatch(f, />\{c\.opt \? unitMoney\(c\.opt\.landedCost, c\.cur\) : "—"\}/, "the landed cost is never printed as the active price");
-    assert.match(f, /Declarer Unit Cost \(source\): \$\{unitMoney\(c\.opt\.landedCost, c\.cur\)\}/, "…but stays available, labelled as source, in the tooltip");
+    assert.match(f, /Declarer Unit Cost \(source\): \$\{unitMoney\(c\.unit, c\.cur\)\}/, "…but stays available, labelled as source, in the tooltip (the FIFO cost of the units this line takes — 2026-11-16)");
     assert.match(f, /summary\.goods != null \? money\(summary\.goods, tCur\) : "—"/, "Total Amount (goods) in the selected currency only");
     assert.match(f, /summary\.grandTotal != null \? money\(summary\.grandTotal, tCur\) : "—"/);
     assert.doesNotMatch(f, /goodsByCurrency/, "no per-currency goods buckets in the summary");
     assert.doesNotMatch(f, /Math\.abs/);
     // What is SAVED is unchanged: the server still derives each line's landed cost and currency itself.
     const actions = code("app/actions.ts");
-    assert.match(actions, /return \{ productId: l\.productId, quantity: l\.quantity, unitCost: opt\?\.landedCost \?\? 0, currency: opt\?\.currency \?\? "USD", transportCost: resolveLineTransportAmount\(l\) \};/, "resolveDeclarerDispatchLineCosts: stored cost + currency come from Declarer Stock, never the client");
+    assert.match(actions, /out\.push\(\{ productId: l\.productId, quantity: l\.quantity, unitCost: cost\.unitCost, currency: cost\.currency \|\| opt\?\.currency \|\| "USD", transportCost: resolveLineTransportAmount\(l\) \}\);/, "resolveDeclarerDispatchLineCosts: stored cost + currency come from the server's own FIFO layers (2026-11-16), never the client");
     assert.match(f, /transport: canRecordTransport \? \{ transporterName: transportDraft\.transporterName\.trim\(\), currency: txCurrency \} : undefined,/, "the selected currency is what the server receives for the transaction's own obligation");
   });
   test("Goods Dispatch (also Branch Manager Receive Goods) and Goods Settlement: a product saved in the other currency is expressed at the form rate on pick; switching currency re-expresses typed values", () => {

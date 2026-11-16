@@ -30,7 +30,7 @@ import { getManagementSummary } from "../lib/managementSummary";
 import { getReportTable } from "../lib/reports";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
 import { acquireExchangeRateLock, releaseExchangeRateLock, disconnectExchangeRateLock } from "./exchangeRateLock";
-import { getDeclarerStockRows, getAllDeclarerStockRows } from "../lib/declarers";
+import { getDeclarerStockRows, getDeclarerStockByDeclarer } from "../lib/declarers";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -208,11 +208,12 @@ describe("Declarer Stock — FC-only / USD-only / mixed-currency (3 tests, §21)
     }
   });
 
-  test("mixed-currency: company-wide declarerStock.cdf/.usd (getAllDeclarerStockRows) are the exact sum of every per-declarer row's own stockValueCdf/stockValueUsd", async (t) => {
+  test("mixed-currency: company-wide declarerStock.cdf/.usd (2026-11-17) are the exact sum of every COMPLETE declarer's Inventory valuation (valueIn) — the same figure as Inventory and the Declarer Stock Report", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const [summary, all] = await Promise.all([getManagementSummary(), getAllDeclarerStockRows()]);
-    assert.ok(Math.abs(summary.declarerStock.cdf - all.totalValueCdf) < 0.01, "declarerStock.cdf must equal getAllDeclarerStockRows().totalValueCdf exactly");
-    assert.ok(Math.abs(summary.declarerStock.usd - all.totalValueUsd) < 0.01, "declarerStock.usd must equal getAllDeclarerStockRows().totalValueUsd exactly");
+    const [summary, groups] = await Promise.all([getManagementSummary(), getDeclarerStockByDeclarer()]);
+    const inv = (c: "USD" | "CDF") => groups.filter((g) => g.valueIn[c].complete).reduce((a, g) => a + g.valueIn[c].total, 0);
+    assert.ok(Math.abs(summary.declarerStock.cdf - inv("CDF")) < 0.01, "declarerStock.cdf must equal the Inventory CDF total exactly");
+    assert.ok(Math.abs(summary.declarerStock.usd - inv("USD")) < 0.01, "declarerStock.usd must equal the Inventory USD total exactly");
   });
 });
 
@@ -479,12 +480,14 @@ describe("Consistency — General Report agrees with Central Stock Report and De
     assert.ok(Math.abs((totalsRow[1] as number) - parseFmtCell(String(usdRow[1]))) < 0.01, "Central Stock Report's USD total must equal General Report's Central Stock row");
   });
 
-  test("General Report's Declarer Stock row equals Declarer Stock Report's own USD Total row", async (t) => {
+  test("Declarer Stock Report total, General Report row and Inventory Declarer Stock total are the same figure (2026-11-17, per currency)", async (t) => {
     if (!dbAvailable) { t.skip(dbSkipReason); return; }
-    const [general, declarer] = await Promise.all([getReportTable("general", {}), getReportTable("declarer-stock", {})]);
+    const [general, declarer, groups] = await Promise.all([getReportTable("general", {}), getReportTable("declarer-stock", {}), getDeclarerStockByDeclarer()]);
+    const inv = (c: "USD" | "CDF") => groups.filter((g) => g.valueIn[c].complete).reduce((a, g) => a + g.valueIn[c].total, 0);
+    assert.ok(Math.abs((declarer.totals![1] as number) - inv("USD")) < 0.005, "USD total == Inventory");
+    assert.ok(Math.abs((declarer.totals![2] as number) - inv("CDF")) < 0.5, "CDF total == Inventory");
     const usdRow = general.rows.find((r) => r[0] === "Declarer Stock")!;
-    const totalsRow = declarer.totals!;
-    assert.ok(Math.abs((totalsRow[1] as number) - parseFmtCell(String(usdRow[1]))) < 0.01, "Declarer Stock Report's USD total must equal General Report's Declarer Stock row");
+    assert.ok(Math.abs(inv("USD") - parseFmtCell(String(usdRow[1]))) < 0.01, "2026-11-17 owner decision: the General Report row IS the Inventory total");
   });
 });
 

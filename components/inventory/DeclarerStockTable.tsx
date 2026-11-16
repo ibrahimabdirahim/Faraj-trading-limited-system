@@ -14,6 +14,7 @@ import DeclarerStockAdjustmentForm from "./DeclarerStockAdjustmentForm";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import type { DeclarerStockGroup } from "@/lib/declarers";
+import { formatLocalDate, formatLocalTime } from "@/lib/timezone";
 
 type Option = { id: string; name: string };
 
@@ -35,9 +36,11 @@ const SORTERS = {
 };
 
 export default function DeclarerStockTable({
-  groups, productCatalog, categories, canEdit, canSetPrice = false, tz, defaultCurrency = "CDF", adjustment,
+  groups, productCatalog, categories, canEdit, canSetPrice = false, tz, defaultCurrency = "CDF", adjustment, asOf,
 }: {
   groups: DeclarerStockGroup[];
+  // The moment this page's stock position was read (server render time) — shown so this total can be compared with any other screen's total for the SAME position.
+  asOf?: string;
   // Declarer Stock Adjustment (2026-11-02): present only for a user who may adjust stock (inventory:edit)
   adjustment?: { declarers: { id: string; name: string }[]; products: ProductOption[] };
   tz: string;
@@ -65,7 +68,7 @@ export default function DeclarerStockTable({
   return (
     <div className="card">
       <div className="card-head">
-        <div><h3>Declarer Stock</h3><div className="sub">Goods purchased but not yet dispatched to Central Stock</div></div>
+        <div><h3>Declarer Stock</h3><div className="sub">Goods purchased but not yet dispatched to Central Stock{asOf ? <> · <span data-testid="declarer-stock-as-of">live position as of {formatLocalDate(asOf, tz)} {formatLocalTime(asOf, tz, { withZone: true })}</span></> : null}</div></div>
         <div className="card-head-actions">
           <CurrencySelect value={currency} onChange={setCurrency} id="declarer-stock-currency" />
           {adjustment && <DeclarerStockAdjustmentForm declarers={adjustment.declarers} products={adjustment.products} tz={tz} />}
@@ -124,7 +127,7 @@ export default function DeclarerStockTable({
               <td className="num" style={{ fontWeight: 700 }} title={valued.length < groups.length ? `${groups.length - valued.length} declarer${groups.length - valued.length === 1 ? "" : "s"} without a valuation in ${currency} (a ${currency === "USD" ? "CDF" : "USD"} pool with no recorded purchase exchange rate) — not counted` : convertedPart !== 0 ? `includes ${money(convertedPart, currency)} converted at the recorded purchase exchange rates` : undefined}>
                 {valued.length === 0 ? "—" : money(total, currency)}
                 {valued.length > 0 && valued.length < groups.length && <span className="valuation-note">{groups.length - valued.length} not valued in {currency}</span>}
-                {valued.length > 0 && estimatedPart !== 0 && <span className="valuation-note">incl. {money(estimatedPart, currency)} at company rate</span>}
+                {valued.length > 0 && estimatedPart !== 0 && <span className="valuation-note">incl. {money(estimatedPart, currency)} estimated</span>}
               </td>
               <td colSpan={2}></td>
             </tr></tfoot>

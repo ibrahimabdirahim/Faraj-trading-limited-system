@@ -25,3 +25,21 @@ export function centralTotal(rows: CentralDisplayRow[], currency: CentralDisplay
   for (const r of rows) { const v = centralLandedValue(r, currency); if (v == null) unvalued++; else total += v; }
   return { total: total + 0, unvalued };
 }
+
+// PRICE PER PRODUCT (2026-11-17) — the Central landed unit cost, in ONE currency (screen, Excel/CSV/PDF/Print all call this).
+// It is the same landed cost the existing valuation uses (never the catalogue base cost, never a Declarer price):
+//   • a product with no recorded cost (costed = false) → null ("—"): the base-cost fallback is not a landed cost;
+//   • the currency the cost was recorded in → that exact recorded figure (no conversion at all);
+//   • the other currency → the landed value in that currency (each inflow already converted at ITS OWN saved historical rate by the
+//     loader) ÷ quantity on hand, so quantity × price = the Stock Value shown; no usable saved rate (value unavailable) or nothing on
+//     hand to divide by → null. Today's company rate is never used and nothing is invented.
+export type CentralPriceRow = CentralDisplayRow & { unitCost: number; costCurrency: string; costed?: boolean };
+export function centralUnitPrice(r: CentralPriceRow, currency: CentralDisplayCurrency): number | null {
+  if (r.costed === false) return null;
+  // A zero (or negative) cost is not a reliable cost — an opening quantity of a product whose catalogue cost was never set carries 0: shown "—", never "0" and never an assumed price.
+  if (r.costCurrency === currency) return r.unitCost > 0 ? r.unitCost : null;
+  const value = centralLandedValue(r, currency);
+  if (value == null || !(r.available > 0)) return null;
+  const price = value / r.available;
+  return price > 0 ? price : null;
+}

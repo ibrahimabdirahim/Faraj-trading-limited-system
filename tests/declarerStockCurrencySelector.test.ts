@@ -88,15 +88,16 @@ describe("financial accuracy — declarerValuationIn over rows valued at purchas
     for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts", "lib/branchStockValuation.ts", "lib/distribution.ts", "lib/metrics.ts"]) assert.doesNotMatch(code(f), /declarerValuationIn|valuationCell|landedCostInOtherCurrency|currencyOptions/, f);
     const decl = code("lib/declarers.ts");
     assert.match(decl, /valueIn: \{ CDF: declarerValuationIn\(rows, "CDF"\), USD: declarerValuationIn\(rows, "USD"\) \},/);
-    assert.match(decl, /currency: l\.purchase\.currency, exchangeRate: l\.purchase\.exchangeRate, source: "purchase" \}\);/, "a purchase line carries its purchase's own stored rate");
-    assert.match(decl, /currency: c\.currency, exchangeRate: c\.exchangeRate, source: "priceChange" \}\);/, "a Set New Price restart line carries the rate recorded with it");
-    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate, source: "opening" \}\);/, "an Opening Goods line carries the rate recorded WITH it (null when none) — 2026-10-19");
-    assert.match(decl, /const other = landedCostInOtherCurrency\(linesByProduct\.get\(productId\) \?\? \[\], \{ currency: landed\.currency, poolQuantity: landed\.poolQuantity \}, otherCurrency\);/);
-    assert.match(decl, /valueAtPurchaseRates\[otherCurrency\] = quantity === 0 \? 0 : other\.unitCost == null \? null : quantity \* other\.unitCost \+ 0;/);
+    // 2026-11-16 FIFO: the reader loads each purchase line as its OWN layer carrying its purchase's stored rate; every figure below is per currency slice of the REMAINING layers.
+    assert.match(decl, /currency: l\.purchase\.currency, exchangeRate: l\.purchase\.exchangeRate,\n\s+refs: \{ purchaseId/, "a purchase layer carries its purchase's own stored rate");
+    assert.doesNotMatch(decl, /source: "priceChange" \}\);/, "no Set New Price restart line any more — a price record is display only");
+    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate, refs: \{\} \}\);/, "an Opening Goods layer carries the rate recorded WITH it (null when none) — 2026-10-19");
+    assert.match(decl, /const o = sliceValueInOther\(sl, other\);/);
+    assert.match(decl, /vp\[cur\] = sl\.stockValue; vp\[other\] = o\.value;/, "native exact; the other currency only through the layers' own saved rates (null = unavailable)");
     const groupFn = decl.slice(decl.indexOf("export async function getDeclarerStockByDeclarer"), decl.indexOf("export type DeclarerProductStockDetail"));
     assert.doesNotMatch(groupFn, /getCurrentExchangeRate|currentRate/, "the per-declarer groups no longer touch the company timeline");
-    assert.match(decl, /for \(const r of rows\) totalValueByCurrency\.set\(r\.currency, \(totalValueByCurrency\.get\(r\.currency\) \?\? 0\) \+ r\.stockValue\);/, "native per-currency totals untouched");
-    assert.match(decl, /const value = declarerStockValue\(quantity, cost, rate\);/, "the pre-existing stockValueCdf/stockValueUsd (report convention) still computed as before");
+    assert.match(decl, /for \(const r of rows\) for \(const c of \["CDF", "USD"\] as const\) if \(r\.nativeByCurrency\[c\]\) totalValueByCurrency\.set\(c, \(totalValueByCurrency\.get\(c\) \?\? 0\) \+ r\.nativeByCurrency\[c\]\);/, "native per-currency totals — one entry per layer currency, nothing dropped");
+    assert.match(decl, /stockValueCdf: nativeByCurrency\.CDF \+ \(convertOneWay\(nativeByCurrency\.USD, "USD", rate\) \?\? 0\) \+ 0/, "the pre-existing stockValueCdf/stockValueUsd (report convention) still computed the same way");
   });
 });
 
@@ -126,9 +127,10 @@ describe("known-value cases — rows as the reader produces them", () => {
     assert.match(table, /valuationCell\(g\.valueIn\[currency\], money\)/); assert.match(modal, /const totalCell = valuationCell\(group\.valueIn\[currency\], money\);/);
     // the recorded purchase-rate value always wins; only when it is null does the row fall back to the current company rate, marked "estimated"
     // the rule now lives ONCE in lib/inventoryExport.ts (declarerRowValueIn), shared by this dialog and the Download export (2026-11-07) — same logic, same order of precedence
-    assert.match(code("lib/inventoryExport.ts"), /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) \{[\s\S]*?const e = r\.valueAtCompanyRate\[currency\];\s*if \(e != null && Number\.isFinite\(e\)\) return \{ value: e, basis: "company-rate" \};\s*return \{ value: null, basis: "missing" \};\s*\}\s*return \{ value: v, basis: "converted" \};/);
+    assert.match(code("lib/inventoryExport.ts"), /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) \{[\s\S]*?const e = r\.valueAtCompanyRate\??\.?\[currency\];\s*if \(e != null && Number\.isFinite\(e\)\) return \{ value: e, basis: "company-rate" \};\s*return \{ value: null, basis: "missing" \};\s*\}\s*return \{ value: v, basis: "converted" \};/);
     assert.match(modal, /const v = declarerRowValueIn\(r, currency\);/); assert.match(modal, /basis === "company-rate" \? \{ estimated: true \}/);
-    assert.match(modal, /at company rate/); assert.match(table, /at company rate/);
+    // 2026-11-17: the words "company rate" are no longer shown in Declarer Stock; the estimate is still marked (basis unchanged)
+    assert.doesNotMatch(modal, />at company rate</); assert.doesNotMatch(table, /at company rate/); assert.match(modal, /valuation-note">estimated</); assert.match(table, /estimated<\/span>/);
     assert.doesNotMatch(modal, /rateAvailable|stockValueCdf : r\.stockValueUsd/);
     assert.doesNotMatch(modal, /reduce\(\(a, r\) => a \+ r\.stockValue/, "the dialog never re-sums rows itself");
   });
@@ -194,4 +196,11 @@ describe("regression — what must not move", () => {
     assert.match(code("components/inventory/WarehouseStockTable.tsx"), /CurrencySelect/); assert.doesNotMatch(code("components/inventory/WarehouseStockTable.tsx"), /valueIn/);
     assert.doesNotMatch(code("components/inventory/BranchStockTable.tsx"), /CurrencySelect|valueIn/);
   });
+});
+
+// S1 (2026-11-17): presentation only — no "company rate" text on any Declarer Stock screen or download note; valuation basis unchanged.
+test("S1: Declarer Stock UI and download notes never say 'company rate'; the estimate basis is untouched", () => {
+  for (const p of ["components/inventory/DeclarerStockTable.tsx", "components/inventory/DeclarerStockGroupModal.tsx", "components/inventory/DeclarerStockDetailModal.tsx"]) assert.doesNotMatch(read(p).replace(/\/\/.*$/gm, ""), /company rate/i, p);
+  assert.doesNotMatch(read("lib/inventoryExport.ts").replace(/\/\/.*$/gm, ""), /`[^`]*company rate/i);
+  assert.match(read("lib/inventoryExport.ts"), /basis: "company-rate"/);
 });

@@ -229,11 +229,15 @@ describe("source — exactly one fold, in the one costing seam; the pure formula
     assert.match(src, /transportInCurrency\(line\.transportCost, transportCurrency as "CDF" \| "USD", lineCurrency as "CDF" \| "USD", rateForConversion\) \?\? 0;/, "unconvertible → 0, never fabricated");
   });
   test("the stored snapshot is untouched: createDeclarerDispatch still snapshots the plain landed cost and stores transport beside it, never inside unitCost; the pure formula/engine and Declarer Stock never see dispatch transport", () => {
-    assert.match(code("app/actions.ts"), /unitCost: opt\?\.landedCost \?\? 0, currency: opt\?\.currency \?\? "USD", transportCost: resolveLineTransportAmount\(l\) \};/);
+    // 2026-11-16 FIFO: the snapshot is the cost of the units the line actually takes (fifoLineCost) — still the plain landed cost, never transport — and transport is stored beside it.
+    assert.match(code("app/actions.ts"), /unitCost: cost\.unitCost, currency: cost\.currency \|\| opt\?\.currency \|\| "USD", transportCost: resolveLineTransportAmount\(l\) \}\);/);
     for (const f of ["lib/stockCosting.ts", "lib/centralStockPrice.ts", "lib/declarerStockCost.ts"]) assert.doesNotMatch(code(f), /dispatch/i, `${f} never reads a dispatch`);
+    assert.doesNotMatch(code("lib/declarerFifo.ts"), /transport.*dispatch|dispatch.*transport/i, "the FIFO engine carries purchase transport inside each layer only — a dispatch contributes a quantity, never a transport");
     const declarers = code("lib/declarers.ts");
     const stockRows = declarers.slice(declarers.indexOf("export async function getDeclarerStockRows"), declarers.indexOf("export type DeclarerStockOption"));
-    assert.doesNotMatch(stockRows, /declarerDispatchLine|dispatch\.transports/, "Declarer Stock's own valuation never reads dispatch lines' transport — a dispatch only removes quantity");
+    assert.doesNotMatch(stockRows, /dispatch\.transports|dispatchLine[^;]*transportCost/, "Declarer Stock's own valuation never reads dispatch lines' transport — a dispatch only removes quantity");
+    const loader = declarers.slice(declarers.indexOf("export async function loadDeclarerFifoInputs"), declarers.indexOf("const toDisplay"));
+    assert.match(loader, /declarerDispatchLine\.findMany\(\{ where: \{ dispatch: \{ status: "approved"[\s\S]*?\} \}, select: \{ id: true, productId: true, quantity: true, dispatch:/, "the loader reads an approved dispatch line's QUANTITY (and when it happened) — nothing else");
   });
 });
 

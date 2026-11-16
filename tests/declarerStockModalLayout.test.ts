@@ -29,7 +29,7 @@ const rule = (sel: string) => { const m = css.match(new RegExp(`${sel.replace(/[
 
 const mkRow = (i: number, over: Record<string, unknown> = {}) => ({
   productId: `p${i}`, productName: `Item ${i}`, unit: "Piece", quantity: 5, unitCost: 10, currency: "CDF", unitCostSource: "purchase", stockValue: 50, supplierPrice: 10, declarationFee: 0, transportCost: 0, landedCost: 10, landedCurrency: "CDF",
-  stockValueCdf: 50, stockValueUsd: 0, valueAtPurchaseRates: { CDF: 50, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: 50, USD: null }, priceSet: null, category: "General", status: "Active", deficit: false, ...over,
+  stockValueCdf: 50, stockValueUsd: 0, valueAtPurchaseRates: { CDF: 50, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: 50, USD: null }, priceSet: null, layers: [], slices: [], mixedCurrency: false, nativeByCurrency: { CDF: 0, USD: 0 }, unknownCostQuantity: 0, deficitQuantity: 0, category: "General", status: "Active", deficit: false, ...over,
 });
 const groupOf = (rows: ReturnType<typeof mkRow>[], name = "JEDO") => ({ declarerId: "d1", declarerName: name, rows, totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency: new Map(), valueIn: { CDF: declarerValuationIn(rows as never, "CDF"), USD: declarerValuationIn(rows as never, "USD") } });
 const catalogOf = (rows: ReturnType<typeof mkRow>[]) => rows.map((r) => ({ id: r.productId, name: r.productName, categoryId: null, categoryName: "General", baseCost: 1, currency: "CDF", unit: "Piece", barcode: null, status: "Active", updatedAt: new Date(), updatedByName: null, openingQuantity: 0, minimumStock: 0, supplierPrice: null, valuation: null }));
@@ -60,6 +60,16 @@ describe("Declarer Stock View All — structure", () => {
     assert.ok(render([mkRow(1), mkRow(2)]).includes("Item 2"));
     const usd = render([mkRow(1, { currency: "USD", stockValue: 125.5, unitCost: 2.51, valueAtPurchaseRates: { CDF: 300_000, USD: 125.5 } })], "USD");
     assert.ok(usd.includes("Stock Value (USD)") && usd.includes("$125.50") && usd.includes("$2.51") && usd.includes("Total (USD) — JEDO"));
+  });
+});
+
+describe("Declarer Stock View All — uncosted stock, deficits and the two cost figures stay visible", () => {
+  test("9 units with no cost source and units in deficit are named in the TOTAL row — a zero value never hides them — and each row shows the Purchase price beside the Landed cost", () => {
+    const html = render([mkRow(1, { unknownCostQuantity: 5, layers: [{ key: "l", kind: "purchase", date: "2026-10-01", supplierName: "S", invoiceNumber: "", purchaseId: "p", purchaseLineId: "pl", originalQuantity: 5, remaining: 5, consumed: 0, unitCost: 8, declarationFee: 1, transportCost: 1, landedUnitCost: 10, currency: "CDF", exchangeRate: null, costKnown: true, valueRemaining: 50 }] }), mkRow(2, { quantity: -7, stockValue: 0, unitCost: 0, deficit: true, deficitQuantity: 7 })]);
+    assert.ok(html.includes("5 units not valued (no cost source)") && html.includes("7 units in deficit"), "both are stated next to the total");
+    // 2026-11-17: Purchase Unit Price is its OWN column beside Landed Unit Cost (no longer a note under it).
+    assert.ok(/Purchase Unit Price[\s\S]*?<\/th>[\s\S]*Landed Unit Cost/.test(html) && html.includes('data-col="purchase-unit-price">8 FC<'), "the supplier's price is its own column"); assert.ok(html.includes("Landed Unit Cost"));
+    assert.ok(html.includes("(Deficit)"), "the deficit row stays flagged");
   });
 });
 

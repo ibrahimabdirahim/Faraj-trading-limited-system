@@ -2,7 +2,7 @@
 // payment) shares; nothing else in the app creates or reverses a charge.
 //
 // ACCOUNTING. The principal payment moves its own balance exactly as before. The charges are a SEPARATE cost: at APPROVAL they become one linked
-// CompanyExpense — General Expense (no branch-balance effect), category "Bank & Transaction Charges", status approved — and that expense row IS the
+// CompanyExpense — General Expense (no branch-balance effect), category "Operating Expenses" (2026-11-17; was "Bank & Transaction Charges"), status approved — and that expense row IS the
 // cash outflow (getCashLedger / getAvailableCash already fold every approved general expense). So cash falls by payment + charges, the charge is a
 // separate ledger line, it shows in Manage Expenses, the Expenses Report, the General Report and the Cash Flow, and it is counted once because the
 // payment itself never also deducts it. Draft/pending payments create nothing. UNAPPROVE cancels the expense (the cancelled row counts nowhere and
@@ -10,7 +10,9 @@
 import type { Prisma } from "@prisma/client";
 import type { ChargeCurrency } from "./paymentChargesMath";
 
-export const PAYMENT_CHARGES_CATEGORY = "Bank & Transaction Charges";
+export const PAYMENT_CHARGES_CATEGORY = "Operating Expenses";
+// The pre-2026-11-17 name — kept only so scripts/reclassifyPaymentCharges.ts and audits can find historical rows; never assigned to new charges.
+export const LEGACY_PAYMENT_CHARGES_CATEGORY = "Bank & Transaction Charges";
 export type PaymentSourceType = "supplierPayment" | "declarerPayment" | "transportPayment" | "driverPayment" | "branchPayment" | "branchCashGiven" | "branchToBranchPayment";
 export type ChargeSync = { action: "created" | "updated" | "cancelled" | "none"; expenseId: string | null; seq: number | null };
 
@@ -23,7 +25,7 @@ async function chargesCategoryId(tx: Prisma.TransactionClient, userId: string): 
   }
   const created = await tx.expenseCategory.upsert({
     where: { name: PAYMENT_CHARGES_CATEGORY }, update: {},
-    create: { name: PAYMENT_CHARGES_CATEGORY, description: "Bank and transaction fees paid with payments (created automatically from approved payments)", createdById: userId },
+    create: { name: PAYMENT_CHARGES_CATEGORY, description: "Operating expenses, including bank and transaction charges paid with payments (created automatically from approved payments)", createdById: userId },
   });
   return created.id;
 }

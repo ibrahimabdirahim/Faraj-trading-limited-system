@@ -139,11 +139,11 @@ describe("through the real Central Stock loader (real database, a WRONG company 
 
 describe("wiring (source)", () => {
   const table = code("components/inventory/WarehouseStockTable.tsx");
-  test("exactly four data columns — Product, Quantity, Landed Stock Value, Status — plus the existing actions cell", () => {
-    const heads = [...table.matchAll(/h\(("[^"]+"|`[^`]+`), "([a-zA-Z]+)"/g)].map((m) => m[2]); assert.deepEqual(heads, ["product", "stockValue", "status"]);
+  test("exactly five data columns — Product, Quantity, Price per Product (2026-11-17), Landed Stock Value, Status — plus the existing actions cell", () => {
+    const heads = [...table.matchAll(/h\(("[^"]+"|`[^`]+`), "([a-zA-Z]+)"/g)].map((m) => m[2]); assert.deepEqual(heads, ["product", "price", "stockValue", "status"]);
     assert.match(table, /<SortableHeader label="Quantity" sortKey="quantity"/); assert.match(table, /h\(`Landed Stock Value \(\$\{currency\}\)`, "stockValue", "num"\)/);
-    for (const gone of ["Category", "Goods Unit Cost", "Goods Value", "Dispatch Transport", "Landed Unit Cost", "prod-cat"]) assert.ok(!table.includes(gone), `${gone} removed`);
-    assert.equal((table.match(/<td\b/g) ?? []).length, 5, "Product, Quantity, Landed Stock Value, Status, actions");
+    for (const gone of ["Category", "Goods Unit Cost", "Goods Value", "Dispatch Transport", "Landed Unit Cost", "prod-cat", "Current Branch Stock"]) assert.ok(!table.includes(gone), `${gone} removed`);
+    assert.equal((table.match(/<td\b/g) ?? []).length, 6, "Product, Quantity, Price per Product, Landed Stock Value, Status, actions");
   });
   test("same dropdown as Declarer Stock in the same card-head layout; initial = primary currency; view state only; independent of Declarer Stock", () => {
     assert.match(table, /<div className="card-head-actions">\s*<CurrencySelect value=\{currency\} onChange=\{setCurrency\} id="central-stock-currency" \/>\s*<\/div>/);

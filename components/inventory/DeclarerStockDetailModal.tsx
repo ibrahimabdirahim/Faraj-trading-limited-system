@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
 import { getDeclarerProductStockDetailAction } from "@/app/actions";
 import type { DeclarerProductStockDetail } from "@/lib/declarers";
+import { declarerUnitCostLabel, declarerLayerExtraLabel } from "@/lib/inventoryExport";
 
 // The audit-trail drill-down behind ONE Declarer's ONE product row on the Inventory page's
 // Declarer Stock section (2026-09-14 "Declarer Stock — complete fix", §10) — "Opening Stock +
@@ -49,11 +50,45 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                   <span className="rl" style={{ fontWeight: 700 }}>= Current Stock</span>
                   <span className="rv num" style={{ fontWeight: 700, color: detail.quantity < 0 ? "var(--crit)" : undefined }}>{fmt(detail.quantity)} {detail.unit}</span>
                 </div>
-                {/* Unit Cost = this declarer's Average Landed Purchase Cost of this product
-                    (lib/declarerStockCost.ts) — server value; Stock Value = quantity × it. */}
-                <div className="review-line"><span className="rl">Unit Cost{detail.priceSet ? ` (price set ${detail.priceSet.date}${detail.purchasedQuantity ? ", later purchases averaged in" : ""})` : detail.unitCostSource === "no-purchase-history" ? " (no purchase history — 0)" : " (Avg Landed Purchase Cost)"}</span><span className="rv num">{unitMoney(detail.unitCost, cur(detail.currency))}</span></div>
-                <div className="review-line"><span className="rl">Stock Value</span><span className="rv num" style={{ fontWeight: 700 }}>{money(detail.stockValue, cur(detail.currency))}</span></div>
+                {/* Unit Cost (FIFO, 2026-11-16) = the cost of the units still on hand, from their REMAINING purchase layers (lib/declarerFifo.ts) — several layers: a labelled weighted equivalent. Stock Value = the sum of what is left in each layer, each in its own currency. */}
+                {(() => { const l = declarerUnitCostLabel(detail); return (
+                  <div className="review-line"><span className="rl">Landed Unit Cost (FIFO — remaining layers only)</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : l.text}{l.note && <span className="t-sub" style={{ display: "block", fontSize: 11 }}>{l.note}</span>}</span></div>
+                ); })()}
+                <div className="review-line"><span className="rl">Purchase Unit Price (supplier price only)</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : declarerUnitCostLabel(detail).purchase}</span></div>
+                <div className="review-line"><span className="rl">Declaration Fee per Unit</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : declarerLayerExtraLabel(detail, "declarationFee")}</span></div>
+                <div className="review-line"><span className="rl">Transport per Unit</span><span className="rv num">{detail.unitCostSource === "no-purchase-history" ? "—" : declarerLayerExtraLabel(detail, "transportCost")}</span></div>
+                <div className="review-line"><span className="rl">Stock Value</span><span className="rv num" style={{ fontWeight: 700 }}>{detail.mixedCurrency ? [...new Set(detail.layers.filter((l) => l.remaining > 0 && l.costKnown).map((l) => l.currency))].map((c) => money(detail.layers.filter((l) => l.remaining > 0 && l.costKnown && l.currency === c).reduce((a, l) => a + l.valueRemaining, 0), cur(c))).join(" + ") : money(detail.stockValue, cur(detail.currency))}</span></div>
+                {detail.priceSet && <div className="review-line"><span className="rl">Price recorded {detail.priceSet.date}</span><span className="rv t-sub">reference only — does not change any batch cost</span></div>}
               </div>
+
+              <label className="field-label">Cost layers — oldest first; dispatches take the oldest layer that still has stock</label>
+              {detail.layers.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No cost layers for this declarer/product.</div>
+              ) : (
+                <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10, marginBottom: 14 }}>
+                  <table>
+                    <thead><tr><th>Date</th><th>Source</th><th className="num">Original</th><th className="num">Left</th><th className="num">Purchase unit price</th><th className="num">+ Declaration fee / unit</th><th className="num">+ Transport / unit</th><th className="num">Landed unit cost</th><th className="num">Value left</th></tr></thead>
+                    <tbody>
+                      {detail.layers.map((l) => (
+                        <tr key={l.key} style={l.remaining <= 0 ? { opacity: 0.55 } : undefined}>
+                          <td className="t-sub">{l.date}</td>
+                          <td className="t-name">{l.kind === "purchase" ? `${l.supplierName}${l.invoiceNumber ? ` · ${l.invoiceNumber}` : ""}` : l.kind === "opening" ? "Opening goods" : "Stock adjustment (+)"}</td>
+                          <td className="num">{fmt(l.originalQuantity)}</td>
+                          <td className="num" style={{ fontWeight: 600 }}>{fmt(l.remaining)}{l.remaining <= 0 ? " (used up)" : ""}</td>
+                          {/* The supplier's price exactly as recorded on the purchase (own currency, never converted) — kept apart from the landed cost beside it. */}
+                          <td className="num">{l.costKnown ? <>{unitMoney(l.unitCost, cur(l.currency))}<UnitValueEquivalent amount={l.unitCost} currency={cur(l.currency)} rate={l.exchangeRate} />{!(l.exchangeRate != null && Number.isFinite(l.exchangeRate) && l.exchangeRate > 0) && <span className="valuation-note">no saved exchange rate — cannot be expressed in {l.currency === "USD" ? "CDF" : "USD"}</span>}</> : <span className="t-sub">no cost source</span>}</td>
+                          <td className="num t-sub" data-col="decl-fee">{l.costKnown && l.declarationFee > 0 ? `+ ${unitMoney(l.declarationFee, cur(l.currency))}` : "—"}</td>
+                          <td className="num t-sub" data-col="transport">{l.costKnown && l.transportCost > 0 ? `+ ${unitMoney(l.transportCost, cur(l.currency))}` : "—"}</td>
+                          <td className="num">{l.costKnown ? unitMoney(l.landedUnitCost, cur(l.currency)) : "—"}</td>
+                          <td className="num">{l.costKnown ? money(l.valueRemaining, cur(l.currency)) : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {detail.unknownCostQuantity > 0 && <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>{fmt(detail.unknownCostQuantity)} {detail.unit} added by a stock adjustment have no cost source: they are counted in the quantity but not valued — nothing is invented.</div>}
+              {detail.deficitQuantity > 0 && <div style={{ fontSize: 12, color: "var(--crit)", marginBottom: 12 }}>{fmt(detail.deficitQuantity)} {detail.unit} were dispatched with no matching stock on hand (a deficit).</div>}
 
               <label className="field-label">Purchase history — routed through {detail.declarerName} only</label>
               {detail.purchases.length === 0 ? (
@@ -111,7 +146,7 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
               ) : (
                 <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10 }}>
                   <table>
-                    <thead><tr><th>Date</th><th>Reference</th><th>Status</th><th className="num">Qty</th><th className="num">Unit Cost</th></tr></thead>
+                    <thead><tr><th>Date</th><th>Reference</th><th>Status</th><th className="num">Qty</th><th className="num">Unit Cost</th><th>Layers consumed (FIFO)</th></tr></thead>
                     <tbody>
                       {detail.dispatches.map((d) => (
                         <tr key={d.id}>
@@ -120,6 +155,7 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                           <td className="dot-unit">{d.status === "approved" ? "Approved" : "Pending"}</td>
                           <td className="num">{fmt(d.quantity)}</td>
                           <td className="num">{unitMoney(d.unitCost, cur(d.currency))}</td>
+                          <td className="t-sub">{d.status !== "approved" ? "— (pending: no stock effect yet)" : detail.layerConsumptions.filter((c) => c.dispatchId === d.id).map((c) => `${fmt(c.quantity)} @ ${unitMoney(c.landedUnitCost, cur(c.currency))} (${detail.layers.find((l) => l.key === c.layerKey)?.date ?? "?"})`).join(" + ") || "—"}</td>
                         </tr>
                       ))}
                     </tbody>

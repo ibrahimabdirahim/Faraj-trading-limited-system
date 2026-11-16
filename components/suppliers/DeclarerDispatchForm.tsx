@@ -1,4 +1,6 @@
 "use client";
+import { previewFifoDraws, fifoLineCost, type FifoDrawable } from "@/lib/declarerFifo";
+import { declarerPurchasePriceLabel } from "@/lib/inventoryExport";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
@@ -15,7 +17,7 @@ import DateFieldError from "@/components/shared/DateFieldError";
 
 type Declarer = { id: string; name: string };
 type Driver = { id: string; name: string; driverNo: string; status: string; notes: string };
-type StockOption = { productId: string; productName: string; unit: string; available: number; landedCost: number; currency: string };
+type StockOption = { productId: string; productName: string; unit: string; available: number; landedCost: number; currency: string; layers: FifoDrawable[] };
 // transportPerUnit — this line's transport PER UNIT, in the form's selected transaction currency
 // (2026-09-25 "transport must multiply by quantity"). The line's stored amount is quantity ×
 // transportPerUnit, derived by the SAME lineTransportFromPerUnit the server applies
@@ -272,18 +274,30 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
               {(() => {
                 const tCur = txCurrency;
                 const rate = currentRate && currentRate > 0 ? currentRate : null;
+                // FIFO (2026-11-16): each line is priced from the layers it would ACTUALLY take — the oldest first, lines of the same product in order — exactly as the server will cost it, never one average for the product.
+                const qtysByProduct = new Map<string, number[]>();
+                for (const l of lines) if (l.productId) qtysByProduct.set(l.productId, [...(qtysByProduct.get(l.productId) ?? []), parseNum(l.quantity)]);
+                const drawn = new Map<string, ReturnType<typeof previewFifoDraws>>();
+                for (const [pid, qs] of qtysByProduct) drawn.set(pid, previewFifoDraws(rows?.find((r) => r.productId === pid)?.layers ?? [], qs));
+                const seenIdx = new Map<string, number>();
                 const computed = lines.map((l) => {
                   const opt = rows?.find((r) => r.productId === l.productId);
                   const qty = parseNum(l.quantity);
                   const started = !!opt && qty > 0;
-                  const cur = (opt?.currency ?? "USD") as "CDF" | "USD";
-                  const goods = started ? qty * opt.landedCost : 0;
+                  const idx = seenIdx.get(l.productId) ?? 0; seenIdx.set(l.productId, idx + 1);
+                  const fifo = started ? fifoLineCost(drawn.get(l.productId)?.[idx]?.draws ?? [], rate) : null;
+                  const unit = fifo && fifo.ok ? fifo.unitCost : (opt?.landedCost ?? 0);
+                  const cur = ((fifo && fifo.ok ? fifo.currency : opt?.currency) ?? "USD") as "CDF" | "USD";
+                  const goods = started ? qty * unit : 0;
                   const transportPerUnit = canRecordTransport && started ? parseNum(l.transportPerUnit) : 0;
                   // Line transport = quantity × per unit — the same canonical helper the server saves with.
                   const transport = lineTransportFromPerUnit(qty, transportPerUnit);
                   // Every figure of this line in the SELECTED currency (see dispatchLineInCurrency).
-                  const shown = dispatchLineInCurrency({ landedCost: opt?.landedCost ?? 0, currency: cur, quantity: qty, transport, transportCurrency: tCur }, tCur, rate);
-                  return { opt, qty, started, cur, goods, transportPerUnit, transport, shown };
+                  const shown = dispatchLineInCurrency({ landedCost: unit, currency: cur, quantity: qty, transport, transportCurrency: tCur }, tCur, rate);
+                  // Purchase price (2026-11-17) of exactly the layers this line draws — the supplier's price per unit, no fee, no transport — beside the landed cost; a range when the layers differ, never one invented price.
+                  const drawnLayerKeys = new Set((started ? (drawn.get(l.productId)?.[idx]?.draws ?? []) : []).map((d) => d.layerKey));
+                  const purchaseLabel = started && opt ? declarerPurchasePriceLabel({ unitCost: 0, currency: opt.currency, layers: opt.layers.filter((x) => drawnLayerKeys.has(x.key)).map((x) => ({ remaining: x.remaining, valueRemaining: 0, currency: x.currency, costKnown: x.costKnown, unitCost: x.purchaseUnitCost })) }) : null;
+                  return { opt, qty, started, cur, goods, transportPerUnit, transport, shown, unit, purchaseLabel, fifoNote: fifo && fifo.ok && fifo.mixedCurrency ? "mixed currencies" : null };
                 });
                 const startedRows = computed.filter((c) => c.started);
                 const sourceCurrencies = [...new Set(startedRows.map((c) => c.cur))];
@@ -347,7 +361,7 @@ export default function DeclarerDispatchForm({ declarers, drivers, dispatch, tri
                                 {/* Price / Value / Total in the SELECTED currency. The source landed cost (its own
                                     currency) is kept as the cell's tooltip — labelled source information, never
                                     shown beside the active amount. */}
-                                <td className="num" title={c.opt ? `Declarer Unit Cost (source): ${unitMoney(c.opt.landedCost, c.cur)} = average landed purchase cost (supplier price + declaration fee + purchase transport)${c.shown.converted ? ` — shown in ${tCur} at the company rate` : ""}; once approved, the goods enter Central Stock at this plus this line's own transport per unit — not editable here` : undefined}>{c.opt && c.shown.price != null ? unitMoney(c.shown.price, tCur) : "—"}</td>
+                                <td className="num" title={c.opt ? `Declarer Unit Cost (source): ${unitMoney(c.unit, c.cur)} = FIFO landed cost of the oldest units this line takes${c.opt.layers[0]?.purchaseUnitCost != null ? ` (the oldest layer's purchase price: ${unitMoney(c.opt.layers[0].purchaseUnitCost, (c.opt.layers[0].currency === "USD" ? "USD" : "CDF"))})` : ""} (supplier price + declaration fee + purchase transport)${c.fifoNote ? " — stock bought in both currencies, the other currency at its own saved rate" : ""}${c.shown.converted ? ` — shown in ${tCur} at the company rate` : ""}; once approved, the goods enter Central Stock at this plus this line's own transport per unit — not editable here` : undefined}>{c.opt && c.shown.price != null ? unitMoney(c.shown.price, tCur) : "—"}{c.purchaseLabel && c.purchaseLabel !== "—" && <div className="txf-cell-note">Purchase price {c.purchaseLabel}</div>}</td>
                                 {canRecordTransport && <td className="num"><div className="cur-input"><span className="pre">{sym(tCur)}</span><input className="num" inputMode="decimal" placeholder="0" value={l.transportPerUnit} onChange={(e) => updateLine(i, { transportPerUnit: e.target.value })} aria-label="Transport per unit" /></div></td>}
                                 {canRecordTransport && <td className="num" title={c.started ? `${fmt(c.qty)} × ${unitMoney(c.transportPerUnit, tCur)}` : undefined}>{c.started && c.transport > 0 ? money(c.transport, tCur) : "—"}</td>}
                                 <td className="num" title={c.started && c.shown.converted ? `Goods: ${money(c.goods, c.cur)} (source), shown in ${tCur}` : undefined}>{c.started && c.shown.goods != null ? fmt(c.shown.goods, tCur === "USD" ? 2 : 0) : "—"}</td>

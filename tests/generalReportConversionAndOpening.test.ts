@@ -128,7 +128,7 @@ describe("1c. the heading", () => {
     assert.equal(missingRateNote([{ label: "Cash", cdf: 0, reason: "current" }]), null);
     const entries = unconvertedEntries({ unconvertedCdf: { suppliers: 1, branches: 2, customers: 3, declarers: 4, centralStock: 5, declarerStock: 6, expenses: 7, cash: 8, transport: 9 } });
     assert.deepEqual(entries.map((e) => e.label), ["Suppliers", "Branches", "Customers", "Declarers", "Central Stock", "Declarer Stock", "Expenses", "Cash", "Transport"]);
-    assert.deepEqual(entries.map((e) => e.reason), ["stored", "stored", "stored", "stored", "current", "current", "stored", "stored", "stored"]); // Expenses / Transport (2026-11-04): valued at the rate stored on each record, so what is left out has no STORED rate
+    assert.deepEqual(entries.map((e) => e.reason), ["stored", "stored", "stored", "stored", "current", "stored", "stored", "stored", "stored"]); // Declarer Stock (2026-11-17): the Inventory valuation — unconverted only when no SAVED rate exists, independent of today's rate; // Expenses / Transport (2026-11-04): valued at the rate stored on each record, so what is left out has no STORED rate
     const scope = describeGeneralReportScope({ from: "2026-09-28", to: "2026-09-28" }, "01 Oct 2026", entries);
     assert.equal(scope.periodText, "28 Sep 2026", "2026-10-01 simplification: the heading is period-only; the note stays available on the scope object");
     assert.ok(scope.rateNote && !scope.periodText.includes(" — "));

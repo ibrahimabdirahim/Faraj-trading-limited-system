@@ -176,12 +176,13 @@ describe("wiring: every audited Unit Value renders the one shared component with
   test("weighted-average / catalog unit costs stay single-currency but are always currency-labelled", () => {
     const dispatchForm = read("components/suppliers/DeclarerDispatchForm.tsx");
     assert.doesNotMatch(dispatchForm, /UnitValueEquivalent/, "its unit cost is a historical weighted cost and the form has no rate of its own");
-    assert.match(dispatchForm, /unitMoney\(c\.opt\.landedCost, c\.cur\)/);
+    assert.match(dispatchForm, /unitMoney\(c\.unit, c\.cur\)/, "the FIFO cost of the units this line takes (2026-11-16), still currency-labelled");
     for (const f of ["components/inventory/WarehouseStockTable.tsx", "components/inventory/BranchStockTable.tsx"]) {
       const src = read(f);
       assert.doesNotMatch(src, /UnitValueEquivalent/, f);
       // Central Stock (2026-10-29, owner request): the table no longer shows unit-cost columns at all (Product, Quantity, Landed Stock Value, Status).
-      if (f.includes("WarehouseStockTable")) assert.doesNotMatch(src, /unitMoney\(/, f);
+      // 2026-11-17: Central Stock gained a Price per Product column — the one unitMoney call, fed only by centralUnitPrice (never a raw cost).
+      if (f.includes("WarehouseStockTable")) { assert.equal((src.match(/unitMoney\(/g) ?? []).length, 1, f); assert.match(src, /unitMoney\(price, currency\)/, f); assert.doesNotMatch(src, /unitMoney\(r\.unitCost/, f); }
       else assert.match(src, /unitMoney\(r\.unitCost, r\.costCurrency as "CDF" \| "USD"\)/, f);
     }
     assert.doesNotMatch(read("lib/stockCosting.ts"), /unitValue|UnitValueEquivalent/);

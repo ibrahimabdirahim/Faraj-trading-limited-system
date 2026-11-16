@@ -79,7 +79,7 @@ const adj = (o: object = {}) => ({ declarerId, productId, direction: "increase" 
 const qty = async (d = declarerId) => (await getDeclarerStockMap([d])).get(d)?.get(productId) ?? 0;
 
 describe("Declarer Stock Adjustment (real actions)", () => {
-  test("increase and decrease update the quantity exactly; history keeps before/after, reason, notes, date, creator; value follows quantity at the unchanged unit cost", async (t) => {
+  test("increase and decrease update the quantity exactly; history keeps before/after, reason, notes, date, creator; the quantity includes the adjustment while the value stays tied to the costed layers", async (t) => {
     if (!ready) return t.skip(skip);
     token = `${tag}-editor`;
     assert.equal(await qty(), 10);
@@ -88,7 +88,9 @@ describe("Declarer Stock Adjustment (real actions)", () => {
     assert.deepEqual([up.quantityBefore, up.quantityAfter], [10, 15]); assert.equal(await qty(), 15);
     const down = await A().createDeclarerStockAdjustment(adj({ direction: "decrease", quantity: 4, reason: "Damaged goods", notes: "water damage" })) as { ok: boolean; error?: string }; assert.ok(down.ok, down.error);
     assert.equal(await qty(), 11);
-    const rows = await getDeclarerStockRows(declarerId); assert.equal(rows[0].quantity, 11); assert.equal(rows[0].unitCost, 100, "the unit cost is untouched"); assert.equal(rows[0].stockValue, 1100, "value = quantity × the same unit cost");
+    const rows = await getDeclarerStockRows(declarerId); assert.equal(rows[0].quantity, 11); assert.equal(rows[0].unitCost, 100, "the costed layer keeps its purchase cost");
+    // FIFO (2026-11-16): the +5 has NO cost source (an adjustment is a quantity only), so it is counted but never valued; the −4 left the OLDEST layer (the purchase): 10 − 4 = 6 costed units remain → 6 × 100.
+    assert.equal(rows[0].stockValue, 600, "value = the costed units still in their layer × their cost"); assert.equal(rows[0].unknownCostQuantity, 5, "the 5 units without a cost source are flagged, not valued");
     const hist = await prisma.declarerStockAdjustment.findMany({ where: { declarerId }, orderBy: { seq: "asc" } });
     assert.deepEqual(hist.map((h) => [h.quantity, h.quantityBefore, h.quantityAfter, h.reason, h.notes]), [[5, 10, 15, "Physical count correction", "recount"], [-4, 15, 11, "Damaged goods", "water damage"]]);
     assert.equal(hist[0].createdById, userIds[0]); assert.equal(fmtDateInput(hist[0].date), "2026-09-01");

@@ -171,7 +171,7 @@ export default async function InventoryPage() {
 
       <div style={{ marginTop: 16 }}>
         <DeclarerStockTable
-          groups={declarerStockGroups}
+          groups={declarerStockGroups} asOf={new Date().toISOString()}
           productCatalog={productCatalog} categories={categories.map((c) => ({ id: c.id, name: c.name }))} canEdit={canEditProduct} canSetPrice={canAdjustStock}
           tz={tz}
           defaultCurrency={settings.primaryCurrency}

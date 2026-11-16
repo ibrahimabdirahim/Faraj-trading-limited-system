@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
-import { getDeclarerStockRows, getDeclarerStockByDeclarer, getDeclarerOpeningStockRows, getAllDeclarerStockRows } from "../lib/declarers";
+import { getDeclarerStockRows, getDeclarerStockByDeclarer, getDeclarerOpeningStockRows } from "../lib/declarers";
+import { declarerRowValueIn } from "../lib/inventoryExport";
 import { getManagementSummary } from "../lib/managementSummary";
 import { getReportTable } from "../lib/reports";
 import { money } from "../lib/format";
@@ -107,7 +108,7 @@ describe("Opening Goods exchange rate — persistence, validation, valuation", (
     assert.match(form, /setStockRate\(rows\[0\]\.exchangeRate != null \? String\(rows\[0\]\.exchangeRate\) : ""\);/, "prefilled only from the saved record");
     assert.doesNotMatch(form, /getCurrentExchangeRateForForm/, "never prefilled from today's company rate");
     const decl = read("lib/declarers.ts");
-    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate, source: "opening" \}\);/); // 2026-10-20: + source tag (names the cause of an unavailable value; never changes a figure)
+    assert.match(decl, /currency: o\.currency, exchangeRate: o\.exchangeRate, refs: \{\} \}\);/); // 2026-11-16 FIFO: the Opening Goods row is the oldest cost layer and carries the rate recorded WITH it (its source tag is set in lib/declarerFifo.ts fifoSlices)
     const actions = read("app/actions.ts");
     assert.match(actions, /if \(!Number\.isFinite\(r\) \|\| r <= 0\) return \{ ok: false, error: "Opening Goods exchange rate must be a positive number \(FC per \$\), or left empty\." \};/);
     assert.match(actions, /goodsValue: l\.goodsValue, exchangeRate: l\.exchangeRate, date, createdById: userId \}/); assert.match(actions, /goodsValue: l\.goodsValue, exchangeRate: l\.exchangeRate, date, updatedById: userId \}/);
@@ -115,24 +116,25 @@ describe("Opening Goods exchange rate — persistence, validation, valuation", (
 });
 
 describe("report audit — Declarer Stock Report and General Report reconcile to the rows they sum (company-rate convention, documented)", () => {
-  test("11: the Declarer Stock Report's totals equal the sum of its rows, and each row equals that declarer's own stockValueUsd/stockValueCdf; the General Report's Declarer Stock line equals getAllDeclarerStockRows' totals", async (t) => {
+  test("11: (2026-11-17) the Declarer Stock Report reads the Inventory valuation — each row is declarerRowValueIn of the group's complete currencies, the totals equal the Inventory groups' totals; the General Report line is the same figure", async (t) => {
     if (skip(t)) return;
     const table = await getReportTable("declarer-stock", { declarerId: fx!.declarerId } as never);
     assert.deepEqual(table.columns, ["Declarer — Product", "Stock Value USD", "Stock Value CDF"]);
-    const sumUsd = table.rows.reduce((a, r) => a + Number(r[1]), 0), sumCdf = table.rows.reduce((a, r) => a + Number(r[2]), 0);
-    assert.ok(Math.abs(Number(table.totals![1]) - sumUsd) < 1e-6 && Math.abs(Number(table.totals![2]) - sumCdf) < 1e-6, "totals = Σ rows");
-    const rows = await getDeclarerStockRows(fx!.declarerId);
-    assert.equal(table.rows.length, rows.filter((r) => r.quantity).length, "one report row per declarer product");
-    for (const r of rows) { const line = table.rows.find((x) => String(x[0]).endsWith(r.productName))!; assert.ok(line, r.productName); assert.equal(Number(line[1]), r.stockValueUsd); assert.equal(Number(line[2]), r.stockValueCdf); }
-    const all = await getAllDeclarerStockRows();
+    const group = (await getDeclarerStockByDeclarer()).find((g) => g.declarerId === fx!.declarerId)!;
+    assert.equal(table.rows.length, group.rows.length, "one report row per declarer product (zero-quantity excluded, as Inventory)");
+    const expected = (c: "USD" | "CDF") => (group.valueIn[c].complete ? group.valueIn[c].total : 0);
+    assert.ok(Math.abs(Number(table.totals![1]) - expected("USD")) < 1e-6 && Math.abs(Number(table.totals![2]) - expected("CDF")) < 1e-6, "report total == Inventory total");
+    for (const r of group.rows) { const line = table.rows.find((x) => String(x[0]).endsWith(r.productName))!; assert.ok(line, r.productName); for (const [i, c] of [[1, "USD"], [2, "CDF"]] as const) assert.equal(line[i], group.valueIn[c].complete ? declarerRowValueIn(r, c).value : "—"); }
+    const groups = await getDeclarerStockByDeclarer();
     const summary = await getManagementSummary(undefined as never, undefined as never).catch(() => null);
-    if (summary) assert.deepEqual([summary.declarerStock.cdf, summary.declarerStock.usd], [all.totalValueCdf, all.totalValueUsd], "General Report 'Declarer Stock' = the company-wide dual-currency totals");
+    const inv = (c: "USD" | "CDF") => groups.filter((g) => g.valueIn[c].complete).reduce((x, g) => x + g.valueIn[c].total, 0);
+    if (summary) assert.deepEqual([summary.declarerStock.cdf, summary.declarerStock.usd], [inv("CDF"), inv("USD")], "General Report 'Declarer Stock' = the Inventory totals (2026-11-17 owner decision)");
   });
   test("the report convention is explicit in code and docs, and distinct from the table's purchase-rate valuation (owner decision recorded)", () => {
     const reports = read("lib/reports.ts");
-    assert.match(reports, /totalUsd \+= r\.stockValueUsd;\s*totalCdf \+= r\.stockValueCdf;/);
-    assert.match(reports, /the other currency at the current company rate \(lib\/declarerStockCost\.ts\)/);
-    assert.match(read("lib/managementSummary.ts"), /declarerStock: \{ cdf: declarerStock\.totalValueCdf, usd: declarerStock\.totalValueUsd \}/);
+    // 2026-11-17: the Declarer Stock Report moved to the Inventory valuation (owner request); the General Report row follows (2026-11-17 owner decision).
+    assert.match(reports, /getDeclarerStockByDeclarer\(\)/); assert.match(reports, /g\.valueIn\.USD\.total/); assert.match(reports, /declarerRowValueIn\(r, "USD"\)/);
+    assert.match(read("lib/managementSummary.ts"), /g\.valueIn\.USD\.complete\)\.reduce\(\(a, g\) => a \+ g\.valueIn\.USD\.total, 0\)/, "2026-11-17: the General Report reads the Inventory valuation");
     assert.match(read("docs/FARAJ_OS_SYSTEM_CONTEXT.md"), /Owner decision pending[\s\S]*Declarer Stock Report|owner\s+decision is pending on whether those should move to purchase rates/i);
   });
 });

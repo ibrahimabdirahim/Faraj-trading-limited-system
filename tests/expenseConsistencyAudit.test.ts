@@ -50,7 +50,7 @@ after(async () => {
   await prisma.expenseOpeningBalance.deleteMany({ where: { categoryId: { in: [catId, cat2Id].filter(Boolean) } } });
   await prisma.expenseCategory.deleteMany({ where: { id: { in: [catId, cat2Id].filter(Boolean) } } }); await prisma.branch.deleteMany({ where: { id: branchId } }); await prisma.supplier.deleteMany({ where: { id: supplierId } });
   if (userId) { await prisma.auditLog.deleteMany({ where: { userId } }); await prisma.notification.deleteMany({ where: { createdAt: { gte: new Date(Date.now() - 3_600_000) }, type: "supplier-payment-pending" } }); await prisma.session.deleteMany({ where: { userId } }); await prisma.userPermission.deleteMany({ where: { userId } }); await prisma.user.deleteMany({ where: { id: userId } }); }
-  const charges = await prisma.expenseCategory.findUnique({ where: { name: "Bank & Transaction Charges" }, include: { _count: { select: { expenses: true } } } });
+  const charges = await prisma.expenseCategory.findUnique({ where: { name: "Operating Expenses" }, include: { _count: { select: { expenses: true } } } });
   if (charges && charges._count.expenses === 0) await prisma.expenseCategory.delete({ where: { id: charges.id } });
   await prisma.$disconnect();
 });
@@ -129,13 +129,13 @@ describe("one expense, every reader, exactly once — create → submit → appr
     assert.equal((await A().approveCompanyExpense(c.id)).ok, false, "approving again changes nothing"); assert.deepEqual(await before(), b1);
     assert.equal((await A().unapproveCompanyExpense(c.id)).ok, true); assert.deepEqual(await before(), b0, "reversed: every reader is back");
   });
-  test("payment charges: pending payment → nothing; approved → ONE charge expense in 'Bank & Transaction Charges' visible in the report, categories and cash; unapproved → gone", async (t) => {
+  test("payment charges: pending payment → nothing; approved → ONE charge expense in 'Operating Expenses' visible in the report, categories and cash; unapproved → gone", async (t) => {
     if (!ready) return t.skip(why);
     const reportCharges = async () => {
       const table = await report({ from: D("2026-09-01"), to: new Date(Date.now() + 2 * 86_400_000) });
-      return table.rows.filter((r) => r[0] === "Bank & Transaction Charges" && r[2] === "CDF").reduce((a, r) => a + Number(r[5]), 0);
+      return table.rows.filter((r) => r[0] === "Operating Expenses" && r[2] === "CDF").reduce((a, r) => a + Number(r[5]), 0);
     };
-    const catsCharges = async () => { const c = await prisma.expenseCategory.findUnique({ where: { name: "Bank & Transaction Charges" } }); return c ? ((await getExpenseCategoryTotals()).get(c.id)?.find((l) => l.currency === "CDF")?.amount ?? 0) : 0; };
+    const catsCharges = async () => { const c = await prisma.expenseCategory.findUnique({ where: { name: "Operating Expenses" } }); return c ? ((await getExpenseCategoryTotals()).get(c.id)?.find((l) => l.currency === "CDF")?.amount ?? 0) : 0; };
     const r0 = await reportCharges(), c0 = await catsCharges();
     const p = await A().createSupplierPayment({ supplierId, date: "2026-09-22", amountCdf: 50_000, amountUsd: 0, exchangeRate: 2_500, method: "Bank Transfer", referenceNumber: "REF-ECA", notes: "", charges: 750, chargesCurrency: "CDF" }) as { ok: boolean; id: string };
     assert.equal(p.ok, true); assert.deepEqual([await reportCharges(), await catsCharges()], [r0, c0], "pending: nothing");

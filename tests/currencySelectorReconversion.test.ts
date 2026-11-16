@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
+const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const dispatchFormSrc = fs.readFileSync(path.join(__dirname, "../components/branches/accounts/RecordBranchDispatchForm.tsx"), "utf8");
 const purchaseFormSrc = fs.readFileSync(path.join(__dirname, "../components/suppliers/RecordPurchaseForm.tsx"), "utf8");
 
@@ -53,16 +54,18 @@ describe("6: Supplier Purchases — currency switch reconverts Amount and every 
   const fn = extractFn(purchaseFormSrc, "function handleCurrencyChange(newCurrency: string)");
 
   test("reuses convertOneWay (no new FX formula) and never runs when no rate is entered", () => {
-    assert.match(fn, /convertOneWay\(n, currency as "CDF" \| "USD", rateNum\)/);
-    assert.match(fn, /if \(rateNum > 0\)/);
+    // 2026-11-17 (S4): the conversion moved into lib/purchaseDraftCurrency.ts (same convertOneWay) so the declaration fee converts too.
+    assert.match(fn, /reexpressPurchaseDraft\(\{ amount, lines \}, currency as "CDF" \| "USD", newCurrency as "CDF" \| "USD", rateNum \|\| null\)/);
+    assert.match(read("lib/purchaseDraftCurrency.ts"), /convertOneWay\(n, from, rate\)|convertOneWay\(/);
+    assert.match(read("lib/purchaseDraftCurrency.ts"), /rate == null \|\| !\(rate > 0\)|!\(rate > 0\)|rate > 0/);
   });
 
   // 2026-09-20 "Correct Transport Workflow" — Transport is no longer a field on this form at all
   // (moved to its own separate RecordTransportForm, triggered from the Purchases table once a
   // purchase is saved), so there is no longer a transportCost value for this handler to reconvert.
   test("reconverts Amount and every line's unitCost — the two price fields this form still has", () => {
-    assert.match(fn, /setAmount\(convert\(amount\)\)/);
-    assert.match(fn, /setLines\(lines\.map\(\(l\) => \(\{ \.\.\.l, unitCost: convert\(l\.unitCost\) \}\)\)\)/);
+    assert.match(fn, /setAmount\(next\.amount\); setLines\(next\.lines\);/);
+    assert.match(read("lib/purchaseDraftCurrency.ts"), /unitCost: conv\(l\.unitCost\)[\s\S]*declarationFee: conv\(l\.declarationFee\)/);
     assert.doesNotMatch(fn, /transportCost/);
   });
 

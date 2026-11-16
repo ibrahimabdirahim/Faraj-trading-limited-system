@@ -45,25 +45,26 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-// Independent expectations.
-const cementPoolQty = 150, cementLandedValue = 160_000 + 90_000; // FC, both non-voided purchases
-const cementUnit = cementLandedValue / cementPoolQty; // 1,666.67 FC
-const cementUnitUsdAtPurchaseRates = (160_000 / RATE_A + 90_000 / RATE_B) / cementPoolQty; // $ per unit, each purchase at ITS rate
-const remaining = 120;
+// Independent expectations — FIFO (2026-11-16): the 30 dispatched left the OLDEST layer (A: 100 @ 1,600 landed), so what remains is 70 from A + all 50 from B, each at its own cost and its own rate.
+const layerA = { qty: 70, landed: 1_600 }, layerB = { qty: 50, landed: 1_800 };
+const remaining = 120; // 150 purchased − 30 dispatched; the voided 999 never counted
+const cementLandedValue = layerA.qty * layerA.landed + layerB.qty * layerB.landed; // 112,000 + 90,000 = 202,000 FC
+const cementUnit = cementLandedValue / remaining; // 1,683.33 FC — the weighted equivalent of the REMAINING layers only
+const cementUnitUsdAtPurchaseRates = (layerA.qty * layerA.landed / RATE_A + layerB.qty * layerB.landed / RATE_B) / remaining; // 40 + 30 = $70 in total, each layer at ITS rate
 
 describe("purchase-rate valuation on persisted records", () => {
-  test("native pool unchanged (weighted average, voided excluded, partial dispatch reduces quantity only); the USD value of the CDF pool is quantity × per-purchase-rate weighted landed cost", async (t) => {
+  test("FIFO layers (voided excluded, a partial dispatch uses the oldest layer first); the USD value of the CDF pool is quantity × per-purchase-rate weighted landed cost", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const rows = await getDeclarerStockRows(fx!.declarerId);
     const cement = rows.find((r) => r.productId === fx!.cementId)!;
     assert.ok(cement, "cement row present");
-    assert.equal(cement.quantity, remaining, "150 purchased − 30 dispatched; the voided 999 never counted");
+    assert.equal(cement.quantity, remaining, "150 purchased − 30 dispatched; the voided 999 never counted"); assert.deepEqual(cement.layers.map((l) => [l.remaining, l.landedUnitCost]), [[70, 1_600], [50, 1_800]], "FIFO: the oldest layer is partly used, the newer one untouched");
     assert.ok(Math.abs(cement.unitCost - cementUnit) < 1e-9); assert.equal(cement.currency, "CDF");
-    assert.ok(Math.abs(cement.stockValue - remaining * cementUnit) < 1e-6, "native value = 120 × 1,666.67 = 200,000 FC");
+    assert.ok(Math.abs(cement.stockValue - 202_000) < 1e-6, "native value = 70 × 1,600 + 50 × 1,800 = 202,000 FC (not the 200,000 a pooled average would give)");
     assert.equal(cement.valueAtPurchaseRates.CDF, cement.stockValue, "exact in the pool currency");
-    const expectedUsd = remaining * cementUnitUsdAtPurchaseRates; // 120 × ((57.142857 + 30) / 150) = 69.714…
+    const expectedUsd = remaining * cementUnitUsdAtPurchaseRates; // 70 × 1,600 ÷ 2,800 + 50 × 1,800 ÷ 3,000 = 40 + 30 = $70
     assert.ok(Math.abs((cement.valueAtPurchaseRates.USD ?? NaN) - expectedUsd) < 1e-9, `USD at purchase rates: ${cement.valueAtPurchaseRates.USD} vs ${expectedUsd}`);
-    assert.equal(money(cement.valueAtPurchaseRates.USD!, "USD"), "$69.71");
+    assert.equal(money(cement.valueAtPurchaseRates.USD!, "USD"), "$70");
     // NOT what the company rate or any single purchase rate would give.
     assert.notEqual(cement.valueAtPurchaseRates.USD, cement.stockValue / RATE_A); assert.notEqual(cement.valueAtPurchaseRates.USD, cement.stockValue / RATE_B); assert.notEqual(cement.valueAtPurchaseRates.USD, cement.stockValue / 9_999);
   });
@@ -95,8 +96,8 @@ describe("purchase-rate valuation on persisted records", () => {
       // Changing B's rate to a new value re-expresses ONLY B's contribution.
       await prisma.supplierPurchase.update({ where: { id: fx!.purchaseIds[1] }, data: { exchangeRate: 3_500 } });
       const changed = (await getDeclarerStockRows(fx!.declarerId)).find((r) => r.productId === fx!.cementId)!;
-      const expected = remaining * ((160_000 / RATE_A + 90_000 / 3_500) / cementPoolQty);
-      assert.ok(Math.abs((changed.valueAtPurchaseRates.USD ?? NaN) - expected) < 1e-9, "A's 160,000 / 2,800 is untouched; B now at 3,500");
+      const expected = layerA.qty * layerA.landed / RATE_A + layerB.qty * layerB.landed / 3_500; // FIFO: the 70 left of layer A at its own 2,800, the 50 of layer B at its new 3,500
+      assert.ok(Math.abs((changed.valueAtPurchaseRates.USD ?? NaN) - expected) < 1e-9, "A's remaining 112,000 / 2,800 is untouched; B now at 3,500");
     } finally {
       await prisma.supplierPurchase.update({ where: { id: fx!.purchaseIds[1] }, data: { exchangeRate: RATE_B } });
     }

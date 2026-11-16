@@ -76,7 +76,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
           <p className="t-sub" style={{ marginTop: 10 }}>
             {scope === "central"
               ? "The units on hand are carried at the new price from today; later receipts average against it. Purchases, dispatches and balances are not changed."
-              : "This declarer's units on hand are carried at the new price from today; later purchases through this declarer average against it. Purchases and balances are not changed."}
+              : "This records the price for reference only. Declarer Stock keeps each purchase batch's original cost (FIFO), so the stock value does not change. Purchases, dispatches and balances are not changed."}
           </p>
           {error && <p className="txf-error" style={{ marginTop: 10 }}>{error}</p>}
         </div>

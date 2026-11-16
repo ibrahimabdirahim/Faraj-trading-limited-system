@@ -169,7 +169,7 @@ describe("Test 9 + parity: inventory costing untouched; Purchase and Declarer Di
     assert.match(code("components/suppliers/TransactionProductLines.tsx"), /import \{ transportInCurrency, lineTransportFromPerUnit \} from "@\/lib\/lineTransport";/);
     assert.match(code("components/suppliers/TransactionProductLines.tsx"), /return lineTransportFromPerUnit\(parseLineNum\(l\.quantity\), parseLineNum\(l\.transportPerUnit\)\);/);
     assert.match(code("components/suppliers/DeclarerDispatchForm.tsx"), /const transport = lineTransportFromPerUnit\(qty, transportPerUnit\);/);
-    assert.match(code("app/actions.ts"), /transportCost: resolveLineTransportAmount\(l\) \};/, "dispatch resolver");
+    assert.match(code("app/actions.ts"), /transportCost: resolveLineTransportAmount\(l\) \}\);/, "dispatch resolver (FIFO 2026-11-16: the line is pushed with its own cost; transport stays the line amount computed here)");
     // Same UI vocabulary in both forms: "Transport / Unit" entry + derived "Total Transport".
     for (const f of ["components/suppliers/TransactionProductLines.tsx", "components/suppliers/DeclarerDispatchForm.tsx"]) {
       assert.match(code(f), /Transport \/ Unit \(/, f); assert.match(code(f), /Total Transport \(/, f);

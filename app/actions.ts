@@ -26,11 +26,12 @@ import { withAdvisoryLock, withAdvisoryLocks, LOCK, RejectedError } from "@/lib/
 import { BRANCH_MANAGER_ROLE_KEY, BRANCH_DISPATCH_EDITABLE_STATUSES, resolveHeadOfficeDispatchPrices, lockSettlementUnitValues, isBranchManagerRole } from "@/lib/branchPriceLock";
 import { checkDeclarerStockReduction } from "@/lib/distribution";
 import { buildDeclarerStockExport, buildCentralStockExport } from "@/lib/inventoryExport";
+import { previewFifoDraws, fifoLineCost, replayFifo, type FifoDraw, type FifoResult } from "@/lib/declarerFifo";
 import { isCurrencyCode } from "@/lib/currencyOptions";
 import { declarerValuationIn } from "@/lib/declarerStockCost";
 import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, getWarehouseStockRowsForWarehouses, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer, loadDeclarerFifoInputs } from "@/lib/declarers";
 import { declarerAdjustmentError, signedAdjustmentQuantity } from "@/lib/declarerStockAdjustment";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -116,7 +117,7 @@ const WRONG_PASSWORD_ERROR = "Password is incorrect.";
 // re-asserts that precondition (locked:false / status / voidedAt) INSIDE the write itself, so an
 // approval landing in that window makes the write a no-op instead of editing or deleting an
 // approved record. Approvals do not bump `version`, which is why the claim carries the state too.
-// PAYMENT CHARGES (2026-10-30) — audit trail of the linked "Bank & Transaction Charges" expense an approval creates / a reversal cancels. The charge itself
+// PAYMENT CHARGES (2026-10-30) — audit trail of the linked "Operating Expenses" (was "Bank & Transaction Charges") expense an approval creates / a reversal cancels. The charge itself
 // is written by lib/paymentCharges.ts inside the payment's own transaction; this only records it, once per real change (a "none" result logs nothing).
 async function auditChargeSync(userId: string, sync: ChargeSync, text: string) {
   if (sync.action === "none" || !sync.seq) return;
@@ -3365,17 +3366,26 @@ function declarerDispatchDescribeLines(lines: { quantity: number; productName?: 
 // Declarer Stock (the same weighted-average landed cost getDeclarerStockRows computes) instead —
 // the client's own unitCost/currency values are never read at all, same "server is the final
 // authority for cost-critical fields" rule resolveCustomerSaleAmounts already follows for sales.
-async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number; transportCost?: number; transportPerUnit?: number }[]) {
+// 2026-11-16 FIFO: the cost of a dispatch line is the cost of the units it ACTUALLY takes — the oldest remaining purchase layers first (lib/declarerFifo.ts) — not one pooled average. Lines of the same
+// product are drawn in order, each seeing what the earlier ones took. A line that takes units bought in more than one currency is costed in the currency holding most of them, the rest at their own saved
+// rate (else the dispatch's own rate) — see fifoLineCost; with no rate at all it is refused with that message. Central Stock's valuation is untouched: it still reads this one unitCost + currency per line.
+async function resolveDeclarerDispatchLineCosts(declarerId: string, lines: { productId: string; quantity: number; transportCost?: number; transportPerUnit?: number }[], dispatchRate: number | null): Promise<{ ok: true; lines: { productId: string; quantity: number; unitCost: number; currency: string; transportCost: number }[] } | { ok: false; error: string }> {
   const options = await getDeclarerStockOptions(declarerId);
   const byProduct = new Map(options.map((o) => [o.productId, o]));
-  return lines.map((l) => {
+  const taken = new Map<string, number[]>(); // per product: the requested quantities, in line order
+  for (const l of lines) taken.set(l.productId, [...(taken.get(l.productId) ?? []), l.quantity]);
+  const draws = new Map<string, ReturnType<typeof previewFifoDraws>>();
+  for (const [productId, qs] of taken) draws.set(productId, previewFifoDraws(byProduct.get(productId)?.layers ?? [], qs));
+  const seen = new Map<string, number>(); const out: { productId: string; quantity: number; unitCost: number; currency: string; transportCost: number }[] = [];
+  for (const l of lines) {
+    const i = seen.get(l.productId) ?? 0; seen.set(l.productId, i + 1);
+    const cost = fifoLineCost(draws.get(l.productId)![i].draws, dispatchRate);
+    if (!cost.ok) return { ok: false, error: cost.error };
     const opt = byProduct.get(l.productId);
-    // Transport is the one line field that IS the user's own entry (there is no server-side
-    // source for it) — validated by validateLineTransport, never part of unitCost. The stored
-    // value is always the LINE amount: from a per-unit figure it is quantity × per-unit, computed
-    // HERE (resolveLineTransportAmount) and never trusted as a client-supplied total.
-    return { productId: l.productId, quantity: l.quantity, unitCost: opt?.landedCost ?? 0, currency: opt?.currency ?? "USD", transportCost: resolveLineTransportAmount(l) };
-  });
+    // Transport is the one line field that IS the user's own entry (no server-side source) — validated by validateLineTransport, never part of unitCost; the stored value is always the LINE amount.
+    out.push({ productId: l.productId, quantity: l.quantity, unitCost: cost.unitCost, currency: cost.currency || opt?.currency || "USD", transportCost: resolveLineTransportAmount(l) });
+  }
+  return { ok: true, lines: out };
 }
 
 export async function createDeclarerDispatch(input: DeclarerDispatchInput) {
@@ -3396,10 +3406,12 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
     if (!declarer) return { ok: false, error: "Declarer not found." };
     const date = parseBusinessDate(input.date);
     const arrivalDate = input.arrivalDate ? parseBusinessDate(input.arrivalDate) : null;
-    const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
     // The dispatch's own historical rate snapshot (FC per $1): the one entered, else the active Finance rate now; invalid input is refused, never clamped.
     if (input.exchangeRate != null && validRate(input.exchangeRate) === null) return { ok: false, error: "Enter a valid exchange rate (FC per $1) — it must be greater than zero." };
     const dispatchRate = validRate(input.exchangeRate) ?? (await getActiveFinanceRate());
+    const costed = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines, dispatchRate);
+    if (!costed.ok) return { ok: false, error: costed.error };
+    const lines = costed.lines;
 
     let dispatch;
     let recordedTransport: LineTransportResult | null = null;
@@ -3483,9 +3495,10 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
   if (!declarer) return { ok: false, error: "Declarer not found." };
   const date = parseBusinessDate(input.date);
   const arrivalDate = input.arrivalDate ? parseBusinessDate(input.arrivalDate) : null;
-  const lines = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines);
-
   if (input.exchangeRate != null && validRate(input.exchangeRate) === null) return { ok: false, error: "Enter a valid exchange rate (FC per $1) — it must be greater than zero." };
+  const costed = await resolveDeclarerDispatchLineCosts(input.declarerId, requestedLines, validRate(input.exchangeRate) ?? existing.exchangeRate ?? (await getActiveFinanceRate()));
+  if (!costed.ok) return { ok: false, error: costed.error };
+  const lines = costed.lines;
   let dispatch;
   let recordedTransport: LineTransportResult | null = null;
   let priorLinesSnap: { productId: string; quantity: number; unitCost: number; currency: string }[] = [];
@@ -3603,6 +3616,31 @@ export async function deleteDeclarerDispatch(id: string, password: string) {
 // deciding, then writing "approved" as three separate steps would let two concurrent approvals for
 // the same declarer both read a "safe" snapshot and jointly over-approve, exactly the race
 // LOCK.DECLARER_STOCK exists to close).
+// APPROVAL-TIME COSTING (2026-11-16 FIFO). A pending dispatch's saved cost is only a PREVIEW taken when it was created (two pending dispatches of the same product can preview the same layer). The moment a dispatch
+// is approved — inside the same transaction and under the same per-declarer lock that re-checks stock — its lines are re-costed from the layers the replay says THEY consume, so the snapshot that Central Stock values
+// is the cost of the units that really left. Only the dispatch being approved is touched; every already-approved (historical) dispatch keeps its snapshot exactly as saved. A line whose cost cannot be established
+// (stock bought in two currencies with no rate anywhere) keeps its preview cost. Returns what changed, for the audit line.
+async function recostApprovedDispatchFromFifo(client: Prisma.TransactionClient, declarerId: string, dispatchId: string, dispatchRate: number | null): Promise<{ lineId: string; productId: string; from: { unitCost: number; currency: string }; to: { unitCost: number; currency: string } }[]> {
+  const lines = await client.declarerDispatchLine.findMany({ where: { dispatchId }, select: { id: true, productId: true, quantity: true, unitCost: true, currency: true } });
+  if (lines.length === 0) return [];
+  const inputs = await loadDeclarerFifoInputs([declarerId], client);
+  const changes: Awaited<ReturnType<typeof recostApprovedDispatchFromFifo>> = [];
+  const replays = new Map<string, FifoResult>();
+  for (const l of lines) {
+    const v = inputs.get(`${declarerId}|${l.productId}`); if (!v) continue;
+    let res = replays.get(l.productId); if (!res) { res = replayFifo(v.inflows, v.outflows); replays.set(l.productId, res); }
+    const draws: FifoDraw[] = res.consumptions.filter((c) => c.outflowKey === `dispatch:${l.id}`).map((c) => ({ currency: c.currency, quantity: c.quantity, landedUnitCost: c.landedUnitCost, exchangeRate: c.exchangeRate, costKnown: c.costKnown, layerKey: c.layerKey }));
+    if (draws.length === 0) continue;
+    const cost = fifoLineCost(draws, dispatchRate);
+    if (!cost.ok) continue;
+    if (Math.abs(cost.unitCost - l.unitCost) > 1e-9 || cost.currency !== l.currency) {
+      await client.declarerDispatchLine.update({ where: { id: l.id }, data: { unitCost: cost.unitCost, currency: cost.currency } });
+      changes.push({ lineId: l.id, productId: l.productId, from: { unitCost: l.unitCost, currency: l.currency }, to: { unitCost: cost.unitCost, currency: cost.currency } });
+    }
+  }
+  return changes;
+}
+
 export async function approveDeclarerDispatch(id: string) {
   return withPerf("action:approveDeclarerDispatch", async () => {
     const user = await requirePermission("inventory", "approve");
@@ -3626,18 +3664,21 @@ export async function approveDeclarerDispatch(id: string) {
       const example = existing.lines.find((l) => (l.transportCost > 0 && transportCurrency !== null && transportCurrency !== l.currency) || l.product.currency !== l.currency)!;
       return { ok: false, error: `No company exchange rate is set, so this dispatch's ${example.transportCost > 0 && transportCurrency && transportCurrency !== example.currency ? `${transportCurrency} transport` : `${example.currency} landed cost`} can't be expressed in ${example.transportCost > 0 && transportCurrency && transportCurrency !== example.currency ? example.currency : example.product.currency} for Central Stock. Set the rate in Settings → Exchange Rate, then approve.` };
     }
+    let recosted: Awaited<ReturnType<typeof recostApprovedDispatchFromFifo>> = [];
     try {
       await withAdvisoryLock(LOCK.DECLARER_STOCK, existing.declarerId, async (tx) => {
         const stockCheck = await checkDeclarerDispatchStock(existing.declarerId, existing.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), { excludeDispatchId: existing.id, client: tx });
         if (!stockCheck.ok) throw new RejectedError(stockCheck.error);
         const claim = await tx.declarerDispatch.updateMany({ where: { id, status: "pending" }, data: { status: "approved", locked: true, approvedAt: new Date(), approvedById: user.id, exchangeRate: currentRate && currentRate > 0 ? currentRate : null } });
         if (claim.count === 0) throw new RejectedError("This dispatch was already approved by someone else.");
+        // FIFO (2026-11-16): re-cost THIS dispatch's lines from the layers they really consume — same transaction, same lock — so Central Stock receives the cost of the units that actually left.
+        recosted = await recostApprovedDispatchFromFifo(tx, existing.declarerId, id, currentRate && currentRate > 0 ? currentRate : null);
       });
     } catch (err) {
       if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
-    await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}`);
+    await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}${recosted.length ? ` · cost re-derived from the FIFO layers consumed: ${recosted.map((c) => `${existing.lines.find((l) => l.id === c.lineId)?.product.name ?? "product"} ${c.from.unitCost.toFixed(2)} ${c.from.currency} → ${c.to.unitCost.toFixed(2)} ${c.to.currency}`).join("; ")}` : ""}`);
     revalidateDeclarers();
     revalidatePath("/products");
     return { ok: true };

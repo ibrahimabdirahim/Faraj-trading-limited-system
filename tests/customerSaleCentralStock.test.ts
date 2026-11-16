@@ -249,7 +249,8 @@ describe("wiring (source) — the canonical architecture, reused, nothing parall
     assert.match(dist, /prisma\.customerSaleLine\.findMany\(\{\s*where: \{ productId: \{ not: null \}, sale: \{ voidedAt: null, stockAccounted: true \} \},\s*select: \{ productId: true, quantity: true, sale: \{ select: \{ date: true, createdAt: true \} \} \},\s*\}\)/);
     assert.match(dist, /for \(const l of customerSaleLines\) push\(l\.productId, -l\.quantity, l\.sale\.date, l\.sale\.createdAt, "customer sale \(out\)"\);/);
     for (const m of dist.match(/customerSaleLine\.(groupBy|findMany)\(\{[\s\S]*?\}\)/g) ?? []) assert.doesNotMatch(m, /unitPrice|lineTotal|amountCdf|amountUsd/, "selling-price fields are never read for stock");
-    assert.equal((dist.match(/customerSaleLine\./g) ?? []).length, 2, "exactly the two canonical readers (quantity + valuation) read sale lines");
+    // 2026-11-17: + the read-only product history ledger (getProductTransactionHistoryPage), which reads only id/quantity/sale date, never a price field.
+    assert.equal((dist.match(/customerSaleLine\./g) ?? []).length, 3, "the two canonical readers (quantity + valuation) and the read-only history ledger read sale lines");
     assert.equal(fs.existsSync(path.join(__dirname, "../lib/customerStock.ts")), false, "no second stock module");
   });
   test("createCustomerSale: the ONE gate inside the write transaction under CREATE_DEDUP + WAREHOUSE_STOCK (Central Branch last), stockAccounted: true, domain errors surfaced", () => {

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
-import { declarerValuationIn, landedCostInOtherCurrency, type RateGapSource, type CurrencyValuation, type DisplayCurrency, getDeclarerAverageLandedPurchaseCost, declarerUnitCost, declarerStockValue, type DeclarerUnitCostSource, type LandedCostLine } from "./declarerStockCost";
+import { declarerValuationIn, type RateGapSource, type CurrencyValuation, type DisplayCurrency, type DeclarerUnitCostSource, type ValuedRow } from "./declarerStockCost";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
+import { replayFifo, fifoSlices, sliceValueInOther, unknownCostQuantity, layerRemainingValue, type FifoInflow, type FifoOutflow, type FifoResult, type FifoDrawable } from "./declarerFifo";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { transportInCurrency } from "./lineTransport";
@@ -302,40 +303,125 @@ export async function checkDeclarerDispatchStock(
   return { ok: true };
 }
 
+// A cost layer still holding stock (2026-11-16 FIFO) — what a screen shows when a product's remaining units do NOT all share one cost.
+export type DeclarerLayerView = {
+  key: string; kind: "purchase" | "opening" | "adjustment"; date: string; supplierName: string; invoiceNumber: string; purchaseId: string | null; purchaseLineId: string | null;
+  originalQuantity: number; remaining: number; consumed: number;
+  unitCost: number; declarationFee: number; transportCost: number; landedUnitCost: number; currency: string; exchangeRate: number | null; costKnown: boolean; valueRemaining: number;
+};
 export type DeclarerStockRow = {
   productId: string; productName: string; unit: string;
+  // Remaining units = Σ remaining layer units − any deficit = purchased + opening + adjustments − approved dispatched (the figure getDeclarerStockMap has always produced).
   quantity: number;
-  // THE Declarer Unit Cost = this declarer+product's Average Landed Purchase Cost
-  // (lib/declarerStockCost.ts — the one canonical helper), in `currency` (the currency of the
-  // purchase pool that supplied it). stockValue = quantity × unitCost, always. `unitCostSource`
-  // is "no-purchase-history" (unit cost 0) for a product this declarer holds only through
-  // dispatches; never a Product Base Cost fallback.
+  // FIFO (2026-11-16): the cost of the units that are actually LEFT, taken from their remaining purchase layers (lib/declarerFifo.ts). When every remaining unit is in ONE currency, unitCost is the quantity-weighted
+  // equivalent of those layers in that currency (a single-layer row shows that layer's own cost). When the remaining layers are in MORE THAN ONE currency (`mixedCurrency`), `currency` is the currency holding
+  // most units, stockValue is the WHOLE stock expressed in it (layers converted only at their own saved rates; a layer with none at the company rate, flagged in rateGap) and unitCost is that value ÷ the costed
+  // units — a labelled equivalent, never an average of unlike amounts; `slices` and `layers` carry the exact per-currency, per-layer truth. Screens must use them, not unitCost, to explain a mixed row.
   unitCost: number; currency: string; unitCostSource: DeclarerUnitCostSource;
   stockValue: number;
-  // The components of that same figure, in `landedCurrency` (=== `currency`): quantity-weighted
-  // supplier price + declaration fee + transport = landed cost === unitCost (2026-09-28 — transport
-  // was the one component missing here; see lib/declarerStockCost.ts's own comment). Also what a
-  // Declarer Dispatch snapshots onto its lines (the true cost at which goods enter Central Stock).
+  // The components of the (weighted-equivalent) landed cost, in `landedCurrency` (=== `currency`): supplier price + declaration fee + transport.
   supplierPrice: number; declarationFee: number; transportCost: number; landedCost: number; landedCurrency: string;
-  // The SAME quantity × unit cost expressed in both currencies: the unit cost's own currency is
-  // exact; the other is converted at the CURRENT company rate (declarerStockValue), 0 when no rate
-  // exists — never fabricated. Nothing from a minority-currency pool is blended in.
+  // The SAME stock in both currencies at the CURRENT company rate (the pre-existing display convention for reports): each currency's own layers exact, the other converted at today's rate, 0 when no rate exists.
   stockValueCdf: number; stockValueUsd: number;
-  // 2026-10-19 purchase-rate valuation: this row's value in EACH currency at the RECORDED purchase
-  // rates of the lines that make up its pool (landedCostInOtherCurrency): exact in the pool's own
-  // currency; in the other currency quantity × the pool's landed cost converted line by line at each
-  // purchase's own rate; null when any pool line has no usable recorded rate (never estimated, never
-  // the company rate). The Declarer Stock table/dialog read this; stockValueCdf/stockValueUsd above
-  // keep their pre-existing company-rate display convention for the reports that consume them.
+  // The stock's value in EACH currency at the SAVED rates of its remaining layers: a layer already in that currency is exact; another currency's layers through their OWN recorded rate; null when any layer has none.
   valueAtPurchaseRates: Record<DisplayCurrency, number | null>;
-  // Which kinds of record lack a recorded rate when the other-currency value is unavailable (empty otherwise) — names the cause in the UI.
+  // Which kinds of record lack a saved rate when a value above is unavailable (empty otherwise).
   rateGap: RateGapSource[];
-  // The pool's value in each currency at the CURRENT COMPANY RATE (the pool currency exact; the other via convertOneWay; null when no company rate is set). Fallback only — see declarerValuationIn.
+  // The value in each currency with the company rate as the marked-estimate fallback for a layer with no saved rate (owner decision 2026-10-20) — null only when no company rate exists either.
   valueAtCompanyRate: Record<DisplayCurrency, number | null>;
-  // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product, when one
-  // exists — the pool restarted at it (see StockPriceChange's schema comment). Display only.
+  // 2026-11-16: the remaining stock split by layer currency (one entry = one currency; two = mixed) — each exact in its own currency. declarerValuationIn / declarerRowValueIn sum these, so no currency is ever dropped.
+  slices: ValuedRow[]; mixedCurrency: boolean; nativeByCurrency: Record<DisplayCurrency, number>;
+  // The remaining layers (oldest first) and what is NOT costed: units added by a positive adjustment (no cost source exists — counted, never valued) and units dispatched before any stock existed (a flagged deficit).
+  layers: DeclarerLayerView[]; unknownCostQuantity: number; deficitQuantity: number;
+  // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product — DISPLAY ONLY since 2026-11-16: it no longer restarts the cost pool or alters any layer's historical cost.
   priceSet: { unitCost: number; currency: string; date: string; quantity: number } | null;
 };
+
+// The raw, immutable facts a declarer's FIFO replay is made of — loaded once, in one batch of queries, for any number of declarers. Keyed "declarerId|productId".
+export type DeclarerFifoInputs = { inflows: FifoInflow[]; outflows: FifoOutflow[] };
+export async function loadDeclarerFifoInputs(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<Map<string, DeclarerFifoInputs>> {
+  const map = new Map<string, DeclarerFifoInputs>();
+  if (declarerIds.length === 0) return map;
+  const slot = (d: string, p: string) => { const k = `${d}|${p}`; let v = map.get(k); if (!v) { v = { inflows: [], outflows: [] }; map.set(k, v); } return v; };
+  const [lines, opening, dispatchLines, adjustments] = await Promise.all([
+    // Every non-voided purchase line routed through these declarers (SupplierPurchase has no approval status; `voidedAt` is the only exclusion).
+    client.supplierPurchaseLine.findMany({
+      where: { productId: { not: null }, purchase: { voidedAt: null, declarerId: { in: declarerIds } } },
+      select: {
+        id: true, productId: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true,
+        purchase: { select: { id: true, declarerId: true, date: true, createdAt: true, invoiceNumber: true, currency: true, exchangeRate: true, supplier: { select: { name: true } }, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
+      },
+    }),
+    client.declarerOpeningStock.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, unitCost: true, currency: true, exchangeRate: true, date: true, createdAt: true } }),
+    client.declarerDispatchLine.findMany({ where: { dispatch: { status: "approved", declarerId: { in: declarerIds } } }, select: { id: true, productId: true, quantity: true, dispatch: { select: { id: true, declarerId: true, date: true, createdAt: true } } } }),
+    client.declarerStockAdjustment.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, date: true, createdAt: true } }),
+  ]);
+  for (const l of lines) {
+    if (!l.productId || !l.purchase.declarerId) continue;
+    // The line's transport is recorded in the purchase's ONE lineAllocated Transport row's own currency, expressed into the purchase's currency at the purchase's own stored rate (never today's) — as always.
+    const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
+    const transportCost = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
+    slot(l.purchase.declarerId, l.productId).inflows.push({
+      key: `purchase:${l.id}`, kind: "purchase", id: l.id, date: l.purchase.date, createdAt: l.purchase.createdAt, quantity: l.quantity, costKnown: true,
+      unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate,
+      refs: { purchaseId: l.purchase.id, purchaseLineId: l.id, supplierName: l.purchase.supplier.name, invoiceNumber: l.purchase.invoiceNumber },
+    });
+  }
+  // Opening Goods = the oldest layer, with its recorded cost and rate (its unitCost is already a full landed cost). A line saved with NO cost (0) has no reliable cost: it is counted, flagged, never valued.
+  for (const o of opening) slot(o.declarerId, o.productId).inflows.push({ key: `opening:${o.id}`, kind: "opening", id: o.id, date: o.date, createdAt: o.createdAt, quantity: o.quantity, costKnown: o.unitCost > 0, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency, exchangeRate: o.exchangeRate, refs: {} });
+  for (const d of dispatchLines) slot(d.dispatch.declarerId, d.productId).outflows.push({ key: `dispatch:${d.id}`, kind: "dispatch", id: d.id, date: d.dispatch.date, createdAt: d.dispatch.createdAt, quantity: d.quantity, refs: { dispatchId: d.dispatch.id } });
+  // Adjustments: a negative one removes stock by FIFO like a dispatch; a positive one adds units with NO cost source (a quantity only) — counted, flagged, never given an invented cost.
+  for (const a of adjustments) {
+    const s = slot(a.declarerId, a.productId);
+    if (a.quantity < 0) s.outflows.push({ key: `adjustment:${a.id}`, kind: "adjustment", id: a.id, date: a.date, createdAt: a.createdAt, quantity: -a.quantity, refs: { adjustmentId: a.id } });
+    else if (a.quantity > 0) s.inflows.push({ key: `adjustment:${a.id}`, kind: "adjustment", id: a.id, date: a.date, createdAt: a.createdAt, quantity: a.quantity, costKnown: false, unitCost: 0, declarationFee: 0, transportCost: 0, currency: "", exchangeRate: null, refs: { adjustmentId: a.id } });
+  }
+  return map;
+}
+
+const toDisplay = (c: string): DisplayCurrency => (c === "USD" ? "USD" : "CDF");
+export function declarerLayerViews(result: FifoResult, onlyRemaining = true): DeclarerLayerView[] {
+  return result.layers.filter((l) => (onlyRemaining ? l.remaining > 0 : true)).map((l) => ({
+    key: l.key, kind: l.kind, date: fmtDateInput(l.date), supplierName: l.refs.supplierName ?? "", invoiceNumber: l.refs.invoiceNumber ?? "", purchaseId: l.refs.purchaseId ?? null, purchaseLineId: l.refs.purchaseLineId ?? null,
+    originalQuantity: l.quantity, remaining: l.remaining, consumed: l.consumed, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: l.quantity > 0 ? l.transportCost / l.quantity : 0,
+    landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, valueRemaining: layerRemainingValue(l),
+  }));
+}
+
+// ONE declarer+product's stock row from its FIFO replay (pure given the replay, the company rate and the display-only price record).
+export function declarerStockRowFromFifo(productId: string, product: { name: string; unit: string; currency: string } | undefined, result: FifoResult, rate: number | null, priceSet: DeclarerStockRow["priceSet"]): DeclarerStockRow | null {
+  const quantity = result.remaining;
+  if (Math.abs(quantity) < 1e-9) return null; // exactly zero net stock: nothing on hand (history stays in the database) — a deficit stays visible
+  const slices = fifoSlices(result);
+  const dominant = [...slices].sort((a, b) => b.quantity - a.quantity)[0] ?? null;
+  const nativeByCurrency = { CDF: 0, USD: 0 } as Record<DisplayCurrency, number>;
+  const sliceRows: ValuedRow[] = slices.map((sl) => {
+    const cur = toDisplay(sl.currency); const other: DisplayCurrency = cur === "USD" ? "CDF" : "USD"; const o = sliceValueInOther(sl, other);
+    nativeByCurrency[cur] += sl.stockValue;
+    const vp = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>; vp[cur] = sl.stockValue; vp[other] = o.value;
+    const vc = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>; vc[cur] = sl.stockValue; vc[other] = convertOneWay(sl.stockValue, cur, rate);
+    return { stockValue: sl.stockValue, currency: sl.currency, valueAtPurchaseRates: vp, valueAtCompanyRate: vc, rateGap: o.value == null ? o.missing : [] };
+  });
+  const total = (pick: (s: ValuedRow) => number | null): number | null => { let t = 0; for (const s of sliceRows) { const v = pick(s); if (v == null) return null; t += v; } return t + 0; };
+  const valueAtPurchaseRates = { CDF: slices.length ? total((s) => s.valueAtPurchaseRates.CDF) : 0, USD: slices.length ? total((s) => s.valueAtPurchaseRates.USD) : 0 } as Record<DisplayCurrency, number | null>;
+  const valueAtCompanyRate = { CDF: slices.length ? total((s) => s.valueAtCompanyRate?.CDF ?? null) : 0, USD: slices.length ? total((s) => s.valueAtCompanyRate?.USD ?? null) : 0 } as Record<DisplayCurrency, number | null>;
+  const rateGap = [...new Set(sliceRows.flatMap((s) => s.rateGap ?? []))];
+  const mixed = slices.length > 1;
+  const currency = dominant?.currency ?? product?.currency ?? "CDF"; const dc = toDisplay(currency);
+  const knownQty = slices.reduce((a, s) => a + s.quantity, 0);
+  // Legacy single figures: one slice = exactly that slice; two = the whole stock in the dominant currency (never a dropped pool).
+  const stockValue = !dominant ? 0 : !mixed ? dominant.stockValue : (valueAtPurchaseRates[dc] ?? valueAtCompanyRate[dc] ?? dominant.stockValue);
+  const unitCost = !dominant ? 0 : !mixed ? dominant.landedCost : stockValue / knownQty;
+  return {
+    productId, productName: product?.name ?? "—", unit: product?.unit ?? "Unit",
+    quantity, unitCost, currency, unitCostSource: dominant ? "fifo-remaining-layers" : "no-purchase-history",
+    stockValue: stockValue + 0,
+    supplierPrice: dominant?.supplierPrice ?? 0, declarationFee: dominant?.declarationFee ?? 0, transportCost: dominant?.transportCost ?? 0, landedCost: unitCost, landedCurrency: currency,
+    stockValueCdf: nativeByCurrency.CDF + (convertOneWay(nativeByCurrency.USD, "USD", rate) ?? 0) + 0, stockValueUsd: nativeByCurrency.USD + (convertOneWay(nativeByCurrency.CDF, "CDF", rate) ?? 0) + 0,
+    valueAtPurchaseRates, rateGap, valueAtCompanyRate, slices: sliceRows, mixedCurrency: mixed, nativeByCurrency,
+    layers: declarerLayerViews(result), unknownCostQuantity: unknownCostQuantity(result), deficitQuantity: result.deficit, priceSet,
+  };
+}
 
 // Per-product Declarer Stock — THE one seam every Declarer Unit Cost consumer reads: the Declarer
 // Stock page/tab and its pop-ups, the Declarer detail, the Declarer Stock report and its exports,
@@ -350,94 +436,37 @@ export type DeclarerStockRow = {
 // INPUT to the Central Stock Price when a Declarer Dispatch brings the goods into Central Stock,
 // where the landed unitCost snapshotted on its lines is the new stock's price.
 export async function getDeclarerStockRows(declarerId: string): Promise<DeclarerStockRow[]> {
-  const [stockMaps, lines, opening, currentRate, priceChanges] = await Promise.all([
-    getDeclarerStockMap([declarerId]),
-    // Every non-voided purchase line routed through this declarer (SupplierPurchase has no
-    // approval status; `voidedAt` is the only exclusion) — the helper's documented input.
-    prisma.supplierPurchaseLine.findMany({
-      where: { productId: { not: null }, purchase: { voidedAt: null, declarerId } },
-      select: {
-        productId: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true,
-        purchase: { select: { currency: true, exchangeRate: true, date: true, createdAt: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } },
-      },
-    }),
-    // Opening Goods joins the SAME pool a purchase line would — its unitCost is already a full
-    // landed cost (it never passed through a customs declaration), so its declaration fee is 0.
-    prisma.declarerOpeningStock.findMany({ where: { declarerId }, select: { productId: true, quantity: true, unitCost: true, currency: true, exchangeRate: true } }),
+  const [inputs, currentRate, priceChanges] = await Promise.all([
+    loadDeclarerFifoInputs([declarerId]),
     getCurrentExchangeRate(),
-    // Set New Price (2026-10-07): this declarer's own price changes, newest first per product.
-    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, createdAt: true, exchangeRate: true } }),
+    // Set New Price (2026-10-07) — kept for DISPLAY only since 2026-11-16: the latest price record per product is shown, but it no longer restarts the cost pool or changes any layer's cost.
+    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true } }),
   ]);
-  const stockMap = stockMaps.get(declarerId) ?? new Map<string, number>();
   const rate = currentRate?.rate ?? null;
-  // Product master, for the label/unit and the no-purchase-history fallback CURRENCY only — never
-  // for a cost.
-  const productById = new Map((await prisma.product.findMany({ where: { id: { in: [...stockMap.keys()] } }, select: { id: true, name: true, unit: true, currency: true } })).map((p) => [p.id, p]));
-
-  // Set New Price: the LATEST change per product restarts that product's pool — the stock on hand
-  // at that moment re-enters at the new price (exactly like an Opening Goods line), and only
-  // purchases recorded after it (business date, then creation time — the same order the Central
-  // Stock walk uses) join the average. Opening Goods and earlier purchases are already inside the
-  // repriced quantity, so they are not counted again. The formula itself is untouched.
+  const productIds = [...inputs.keys()].map((k) => k.split("|")[1]);
+  const productById = new Map((await prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, unit: true, currency: true } })).map((p) => [p.id, p]));
   const latestChange = new Map<string, (typeof priceChanges)[number]>();
   for (const c of priceChanges) if (!latestChange.has(c.productId)) latestChange.set(c.productId, c);
-  const afterChange = (productId: string, date: Date, createdAt: Date): boolean => {
-    const c = latestChange.get(productId);
-    if (!c) return true;
-    return date.getTime() > c.date.getTime() || (date.getTime() === c.date.getTime() && createdAt.getTime() > c.createdAt.getTime());
-  };
-  const linesByProduct = new Map<string, LandedCostLine[]>();
-  const push = (productId: string, line: LandedCostLine) => linesByProduct.set(productId, [...(linesByProduct.get(productId) ?? []), line]);
-  // A Set New Price restart line carries the rate recorded WITH that price (StockPriceChange.exchangeRate).
-  for (const c of latestChange.values()) push(c.productId, { quantity: c.quantity, unitCost: c.unitCost, declarationFee: 0, transportCost: 0, currency: c.currency, exchangeRate: c.exchangeRate, source: "priceChange" });
-  for (const l of lines) {
-    if (!l.productId) continue;
-    if (!afterChange(l.productId, l.purchase.date, l.purchase.createdAt)) continue;
-    // The line's transport is recorded in the purchase's ONE lineAllocated Transport row's own
-    // currency (see Transport/SupplierPurchaseLine.transportCost's schema comments), which can
-    // differ from the purchase's own currency — expressed into that currency at the purchase's own
-    // stored rate (never today's), through the SAME canonical helper the Record Purchase form's own
-    // "Inventory Value" preview uses. No rate and a currency mismatch -> 0, never fabricated.
-    const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
-    const transportCost = transportInCurrency(l.transportCost, transportCurrency as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0;
-    // The purchase's OWN stored rate rides on the line: the only rate that may ever express this line in the other currency.
-    push(l.productId, { quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate, source: "purchase" });
-  }
-  // An Opening Goods line carries the rate recorded WITH it (DeclarerOpeningStock.exchangeRate, 2026-10-19) —
-  // null for every line entered without one: that line is then valued in its own currency only.
-  for (const o of opening) if (!latestChange.has(o.productId)) push(o.productId, { quantity: o.quantity, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency, exchangeRate: o.exchangeRate, source: "opening" });
-
   const rows: DeclarerStockRow[] = [];
-  for (const [productId, quantity] of stockMap) {
-    if (!quantity) continue;
-    const p = productById.get(productId);
-    const landed = getDeclarerAverageLandedPurchaseCost(linesByProduct.get(productId) ?? [], p?.currency ?? "CDF");
-    const cost = declarerUnitCost(landed);
-    const value = declarerStockValue(quantity, cost, rate);
-    // Purchase-rate valuation (2026-10-19): exact in the pool currency; the other currency only through
-    // the pool's own lines' recorded rates (null = unavailable, shown as "—").
-    const poolCurrency: DisplayCurrency = cost.currency === "USD" ? "USD" : "CDF";
-    const otherCurrency: DisplayCurrency = poolCurrency === "USD" ? "CDF" : "USD";
-    const other = landedCostInOtherCurrency(linesByProduct.get(productId) ?? [], { currency: landed.currency, poolQuantity: landed.poolQuantity }, otherCurrency);
-    const valueAtPurchaseRates = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>;
-    valueAtPurchaseRates[poolCurrency] = value.native;
-    valueAtPurchaseRates[otherCurrency] = quantity === 0 ? 0 : other.unitCost == null ? null : quantity * other.unitCost + 0;
-    const rateGap = quantity === 0 || other.unitCost != null ? [] : other.missingSources;
-    const valueAtCompanyRate = { CDF: null, USD: null } as Record<DisplayCurrency, number | null>;
-    valueAtCompanyRate[poolCurrency] = value.native;
-    valueAtCompanyRate[otherCurrency] = quantity === 0 ? 0 : convertOneWay(value.native, poolCurrency, rate);
-    rows.push({
-      productId, productName: p?.name ?? "—", unit: p?.unit ?? "Unit",
-      quantity, unitCost: cost.unitCost, currency: cost.currency, unitCostSource: cost.source,
-      stockValue: value.native, stockValueCdf: value.cdf, stockValueUsd: value.usd, valueAtPurchaseRates, rateGap, valueAtCompanyRate,
-      supplierPrice: landed.supplierPrice, declarationFee: landed.declarationFee, transportCost: landed.transportCost, landedCost: landed.landedCost, landedCurrency: landed.currency,
-      priceSet: (() => { const c = latestChange.get(productId); return c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null; })(),
-    });
+  for (const [key, v] of inputs) {
+    const productId = key.split("|")[1];
+    const c = latestChange.get(productId);
+    const row = declarerStockRowFromFifo(productId, productById.get(productId), replayFifo(v.inflows, v.outflows), rate, c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null);
+    if (row) rows.push(row);
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
 }
 
-export type DeclarerStockOption = { productId: string; productName: string; unit: string; available: number; landedCost: number; currency: string };
+// One declarer+product's replay (the layers, what each dispatch consumed, the deficit) — the audit trail and the dispatch form's cost preview read it.
+export async function getDeclarerFifoResult(declarerId: string, productId: string, client: PrismaOrTxClient = prisma): Promise<FifoResult> {
+  const inputs = await loadDeclarerFifoInputs([declarerId], client);
+  const v = inputs.get(`${declarerId}|${productId}`);
+  return replayFifo(v?.inflows ?? [], v?.outflows ?? []);
+}
+
+// `landedCost`/`currency` = the cost of the NEXT unit to leave (the oldest layer still holding stock — FIFO); `layers` = every layer still holding stock, oldest first, so the dispatch form can price the QUANTITY
+// it is about to send exactly as the server will (previewFifoDraws) instead of one average for all of it.
+export type DeclarerStockOption = { productId: string; productName: string; unit: string; available: number; landedCost: number; currency: string; layers: FifoDrawable[] };
 
 // The Declarer Dispatch form's own "Available Declarer Stock" picker — every product this
 // declarer currently holds any positive stock of, with its current landed cost (see
@@ -458,7 +487,9 @@ export type DeclarerStockOption = { productId: string; productName: string; unit
 // function's normal `quantity > 0` filter) or being estimated from nothing.
 export async function getDeclarerStockOptions(declarerId: string, includeProductIds: string[] = []): Promise<DeclarerStockOption[]> {
   const rows = await getDeclarerStockRows(declarerId);
-  const options = rows.filter((r) => r.quantity > 0).map((r) => ({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.landedCurrency }));
+  const drawable = (r: DeclarerStockRow): FifoDrawable[] => r.layers.filter((l) => l.remaining > 0).map((l) => ({ key: l.key, remaining: l.remaining, landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, purchaseUnitCost: l.unitCost }));
+  const asOption = (r: DeclarerStockRow): DeclarerStockOption => { const layers = drawable(r); const next = layers.find((l) => l.costKnown) ?? layers[0]; return { productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: next?.landedUnitCost ?? r.landedCost, currency: next?.currency || r.landedCurrency, layers }; };
+  const options = rows.filter((r) => r.quantity > 0).map(asOption);
   const missing = includeProductIds.filter((id) => !options.some((o) => o.productId === id));
   if (missing.length > 0) {
     const byId = new Map(rows.map((r) => [r.productId, r]));
@@ -466,11 +497,10 @@ export async function getDeclarerStockOptions(declarerId: string, includeProduct
     const productById = new Map(products.map((p) => [p.id, p]));
     for (const id of missing) {
       const r = byId.get(id);
-      if (r) { options.push({ productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: r.landedCost, currency: r.landedCurrency }); continue; }
-      // Not in getDeclarerStockRows at all = exactly zero net stock (that function's own `if
-      // (!quantity) continue` skips it) — true available is 0, not a fabricated positive number.
+      if (r) { options.push(asOption(r)); continue; }
+      // Not in getDeclarerStockRows at all = exactly zero net stock (that function's own zero skip) — true available is 0, not a fabricated positive number.
       const p = productById.get(id);
-      if (p) options.push({ productId: p.id, productName: p.name, unit: p.unit, available: 0, landedCost: 0, currency: p.currency });
+      if (p) options.push({ productId: p.id, productName: p.name, unit: p.unit, available: 0, landedCost: 0, currency: p.currency, layers: [] });
     }
   }
   return options;
@@ -513,7 +543,9 @@ export async function getAllDeclarerStockRows(): Promise<{ rows: DeclarerStockTo
     for (const r of declarerRows) {
       const p = productById.get(r.productId);
       const targetCurrency = p?.currency ?? r.currency;
-      const value = r.currency === targetCurrency ? r.stockValue : (convertOneWay(r.stockValue, r.currency as "CDF" | "USD", currentRate?.rate ?? null) ?? 0);
+      // FIFO (2026-11-16): each currency's remaining layers are valued natively and only the OTHER currency's part is converted (at the company rate — this company-wide, current-valuation total's existing convention);
+      // a row holding layers in both currencies therefore keeps BOTH — nothing is dropped.
+      const value = (["CDF", "USD"] as const).reduce((a, c) => { const n = r.nativeByCurrency[c]; return !n ? a : a + (c === targetCurrency ? n : (convertOneWay(n, c, currentRate?.rate ?? null) ?? 0)); }, 0);
       const t = totals.get(r.productId) ?? { quantity: 0, value: 0 };
       t.quantity += r.quantity;
       t.value += value;
@@ -601,7 +633,8 @@ export async function getDeclarerStockByDeclarer(): Promise<DeclarerStockGroup[]
     // Never a single blended total across currencies (§21 of the 2026-09-13 standardization
     // spec: "Never do USD + CDF as one total") — same convention as every other stock total.
     const totalValueByCurrency = new Map<string, number>();
-    for (const r of rows) totalValueByCurrency.set(r.currency, (totalValueByCurrency.get(r.currency) ?? 0) + r.stockValue);
+    // One entry per layer currency (2026-11-16 FIFO): a product with CDF and USD layers adds to BOTH totals, exactly, in their own currencies — never blended.
+    for (const r of rows) for (const c of ["CDF", "USD"] as const) if (r.nativeByCurrency[c]) totalValueByCurrency.set(c, (totalValueByCurrency.get(c) ?? 0) + r.nativeByCurrency[c]);
     groups.push({
       declarerId: d.id, declarerName: d.name, rows,
       totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency,
@@ -629,8 +662,12 @@ export type DeclarerProductStockDetail = {
   // unitCost/stockValue/currency = the Declarer Unit Cost (the Average Landed Purchase Cost);
   // landedCost/landedCurrency are that same figure's components' sum, kept for the audit trail.
   quantity: number; unitCost: number; unitCostSource: DeclarerUnitCostSource; landedCost: number; landedCurrency: string; stockValue: number; currency: string;
-  // Set New Price (2026-10-07): the latest price change this pool restarted at, if any (display only).
+  // Set New Price (2026-10-07): the latest price record (display only since the 2026-11-16 FIFO rule — it no longer restarts any cost).
   priceSet: DeclarerStockRow["priceSet"];
+  // FIFO (2026-11-16) audit trail: EVERY cost layer (including fully consumed ones, oldest first) with what is left of it, and which layer each approved dispatch line consumed (quantity × that layer's landed cost, in its own currency).
+  layers: DeclarerLayerView[];
+  layerConsumptions: { dispatchLineId: string; dispatchId: string; layerKey: string; quantity: number; landedUnitCost: number; currency: string }[];
+  mixedCurrency: boolean; unknownCostQuantity: number; deficitQuantity: number;
 };
 
 // The full audit trail behind ONE Declarer's ONE product's current stock figure (2026-09-14
@@ -665,6 +702,9 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
   ]);
   if (!declarer || !product) return null;
   const row = stockRows.find((r) => r.productId === productId);
+  const fifo = await getDeclarerFifoResult(declarerId, productId);
+  const lineByKey = new Map(dispatchLines.map((l) => [`dispatch:${l.id}`, l]));
+  const layerConsumptions = fifo.consumptions.filter((c) => c.outflowKind === "dispatch").map((c) => { const l = lineByKey.get(c.outflowKey); return { dispatchLineId: l?.id ?? "", dispatchId: l?.dispatchId ?? "", layerKey: c.layerKey, quantity: c.quantity, landedUnitCost: c.landedUnitCost, currency: c.currency }; });
   const approvedDispatchedQuantity = dispatchLines.filter((l) => l.dispatch.status === "approved").reduce((a, l) => a + l.quantity, 0);
   return {
     declarerId, declarerName: declarer.name,
@@ -692,6 +732,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     quantity: row?.quantity ?? 0, unitCost: row?.unitCost ?? 0, unitCostSource: row?.unitCostSource ?? "no-purchase-history", landedCost: row?.landedCost ?? 0, landedCurrency: row?.landedCurrency ?? product.currency,
     priceSet: row?.priceSet ?? null,
     stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,
+    layers: declarerLayerViews(fifo, false), layerConsumptions, mixedCurrency: row?.mixedCurrency ?? false, unknownCostQuantity: row?.unknownCostQuantity ?? 0, deficitQuantity: row?.deficitQuantity ?? 0,
   };
 }
 

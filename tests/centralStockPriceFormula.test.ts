@@ -155,11 +155,12 @@ describe("ONE formula, ONE engine, ONE reader — nothing else derives a Central
     assert.match(code("lib/distribution.ts"), /export async function getLatestPurchasePriceByProduct\(/);
   });
 
-  test("Declarer Stock is a separate pool: its unit cost is its own Average Landed Purchase Cost (lib/declarerStockCost.ts), never routed through the Central Stock Price", () => {
+  test("Declarer Stock is a separate pool: its unit cost comes from its own remaining FIFO purchase layers (lib/declarerFifo.ts), never routed through the Central Stock Price", () => {
     const declarers = read("lib/declarers.ts");
     assert.match(declarers, /NOT the Central Stock Price \(lib\/centralStockPrice\.ts\) and deliberately not routed through it/);
     assert.doesNotMatch(code("lib/declarers.ts"), /calculateCentralStockPrice|computeMovingAverageCosts/);
-    assert.match(code("lib/declarers.ts"), /const landed = getDeclarerAverageLandedPurchaseCost\(/, "per declarer + product, the one canonical helper");
+    assert.match(code("lib/declarers.ts"), /replayFifo\(v\.inflows, v\.outflows\)/, "per declarer + product, the one canonical FIFO engine (2026-11-16)");
+    assert.doesNotMatch(code("lib/declarerFifo.ts"), /calculateCentralStockPrice|computeMovingAverageCosts|centralStockPrice/, "the FIFO engine never calls the Central Stock rule");
     // The company-wide Declarer Stock row (getAllDeclarerStockRows) blends several declarers'
     // OWN averages as total value ÷ total quantity — a consolidation of already-final figures,
     // not a price engine; it is the only place that division appears.

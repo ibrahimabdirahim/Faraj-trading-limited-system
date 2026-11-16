@@ -72,7 +72,7 @@ describe("Purchase → Declarer Stock (real actions)", () => {
     const before = (await group()).rows.find((x) => x.productId === ids.p1)!.valueAtPurchaseRates.USD;
     ids.rate = (await prisma.exchangeRate.create({ data: { rate: 9_999, effectiveAt: new Date("2099-01-01T00:00:00Z"), notes: tag } })).id;
     near((await group()).rows.find((x) => x.productId === ids.p1)!.valueAtPurchaseRates.USD, before!);
-    assert.deepEqual((await prisma.supplierPurchase.findMany({ where: { id: { in: ids.purchases } }, orderBy: { date: "asc" }, select: { exchangeRate: true } })).map((p) => p.exchangeRate), [2_800, 2_900, 3_000]);
+    assert.deepEqual((await prisma.supplierPurchase.findMany({ where: { id: { in: ids.purchases } }, orderBy: [{ date: "asc" }, { exchangeRate: "asc" }], select: { exchangeRate: true } })).map((p) => p.exchangeRate), [2_800, 2_900, 3_000]); // two fixture purchases share a date: the rate is the tie-break, so the order is deterministic
   });
 
   test("5: editing a purchase keeps its rate snapshot (versioned update) and the valuation follows", async (t) => {

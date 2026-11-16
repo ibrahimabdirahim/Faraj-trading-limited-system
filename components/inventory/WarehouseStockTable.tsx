@@ -12,11 +12,11 @@ import SetStockPriceModal from "./SetStockPriceModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import CurrencySelect from "@/components/shared/CurrencySelect";
 import type { CurrencyCode } from "@/lib/currencyOptions";
-import { centralLandedValue, centralTotal } from "@/lib/centralStockDisplay";
+import { centralLandedValue, centralTotal, centralUnitPrice } from "@/lib/centralStockDisplay";
 import { filterCentralRows } from "@/lib/inventoryExport";
 import InventoryDownloadMenu, { type DownloadScope } from "@/components/inventory/InventoryDownloadMenu";
 import { getCentralStockExport } from "@/app/actions";
-import { fmt, money } from "@/lib/format";
+import { fmt, money, unitMoney } from "@/lib/format";
 import { useSortableRows } from "@/lib/useSortableRows";
 
 type Option = { id: string; name: string };
@@ -25,7 +25,7 @@ type Option = { id: string; name: string };
 // today's — and rateGapCdf/rateGapUsd flag a currency whose value is not backed by such a rate (shown as "—", see lib/centralStockDisplay.ts).
 // `unitCost`/`costCurrency` stay on the row for Set New Price (the actions column).
 type StockRow = {
-  productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string;
+  productId: string; productName: string; unit: string; available: number; unitCost: number; costCurrency: string; costed?: boolean;
   stockValueCdf: number; stockValueUsd: number; rateGapCdf: boolean; rateGapUsd: boolean;
 };
 
@@ -84,6 +84,7 @@ export default function WarehouseStockTable({
     product: (r: StockRow) => r.productName,
     // The displayed amount in the chosen currency (an unavailable value sorts as missing).
     stockValue: (r: StockRow) => centralLandedValue(r, currency) ?? undefined,
+    price: (r: StockRow) => centralUnitPrice(r, currency) ?? undefined,
     status: (r: StockRow) => productById.get(r.productId)?.status,
   }), [productById, currency]);
   const { sorted: rows_, sortKey, sortDir, toggleSort } = useSortableRows(rows, sorters);
@@ -125,16 +126,22 @@ export default function WarehouseStockTable({
             <thead><tr>
               {h("Product", "product")}
               <SortableHeader label="Quantity" sortKey="quantity" activeKey={sortKey} dir={sortDir} onSort={(k) => toggleSort(k as never)} />
-              {h(`Landed Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th>
+              {h(`Price per Product (${currency})`, "price", "num")}{h(`Landed Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th>
             </tr></thead>
             <tbody>
               {rows_.map((r) => {
                 const product = productById.get(r.productId);
                 const value = centralLandedValue(r, currency);
+                const price = centralUnitPrice(r, currency);
                 return (
                   <tr key={r.productId}>
                     <td className="t-name">{r.productName}</td>
                     <td className="num">{fmt(r.available)} {r.unit}</td>
+                    <td className="num">
+                      {price == null
+                        ? <span className="t-sub" title={r.costed === false ? "No recorded cost for this product yet" : `No saved exchange rate to express this product's cost in ${currency} (nothing is estimated)`}>—</span>
+                        : unitMoney(price, currency)}
+                    </td>
                     <td className="num" style={{ fontWeight: 640 }}>
                       {value == null
                         ? <span className="t-sub" title={`No recorded historical exchange rate for this product's cost — its value can't be expressed in ${currency} (nothing is estimated)`}>—</span>

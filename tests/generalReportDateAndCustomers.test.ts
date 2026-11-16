@@ -308,7 +308,7 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
     if (!existing) {
       const usd = await getGeneralReportUsd(summary);
       assert.equal(usd.rateMissing, true);
-      assert.deepEqual(usd.unconvertedCdf, { ...summary.unconvertedCdf, centralStock: summary.centralStock.cdf, declarerStock: summary.declarerStock.cdf, expenses: (await getGeneralReportExpenses({})).unconvertedCdf, cash: await (async () => { const c = await getCashHistorical(); return c.valuation === "full" ? 0 : c.balance.cdf + 0; })(), transport: -(await getDriversOutstandingHistorical()).unconvertedCdf + 0 }); // Expenses / Transport (2026-11-04): only the CDF with no STORED rate is left out, whatever the current rate is; Cash: the whole CDF balance sits outside the native-USD figure
+      assert.deepEqual(usd.unconvertedCdf, { ...summary.unconvertedCdf, centralStock: summary.centralStock.cdf, declarerStock: summary.declarerStockNotValued.cdfNative, expenses: (await getGeneralReportExpenses({})).unconvertedCdf, cash: await (async () => { const c = await getCashHistorical(); return c.valuation === "full" ? 0 : c.balance.cdf + 0; })(), transport: -(await getDriversOutstandingHistorical()).unconvertedCdf + 0 }); // Expenses / Transport (2026-11-04): only the CDF with no STORED rate is left out, whatever the current rate is; Cash: the whole CDF balance sits outside the native-USD figure
       assert.equal(usd.cash, (await getCashHistorical()).generalReportUsd, "Cash = native USD while any CDF is unvalued (getCashHistorical.generalReportUsd)");
       const table = await getReportTable("general", {});
       assert.doesNotMatch(table.subtitle ?? "", /exchange rate/, "2026-10-01 simplification: the heading carries no warning; the diagnostics live on GeneralReportUsd");
@@ -317,7 +317,8 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
     try {
       const usd = await getGeneralReportUsd(summary);
       assert.equal(usd.rateMissing, false);
-      assert.deepEqual([usd.unconvertedCdf.centralStock, usd.unconvertedCdf.declarerStock], [0, 0]);
+      // 2026-11-17: Declarer Stock is the Inventory valuation (saved rates) — its unconverted CDF is only what has no saved rate, independent of the current rate.
+      assert.deepEqual([usd.unconvertedCdf.centralStock, usd.unconvertedCdf.declarerStock], [0, summary.declarerStockNotValued.cdfNative]);
       assert.deepEqual([usd.unconvertedCdf.expenses, usd.unconvertedCdf.transport], [(await getGeneralReportExpenses({})).unconvertedCdf, -(await getDriversOutstandingHistorical()).unconvertedCdf + 0], "Expenses / Transport: a current rate never converts a record that has no stored rate");
       assert.ok(near(usd.cash, (await getCashHistorical()).generalReportUsd), "Cash ignores the current rate");
       assert.doesNotMatch((await getReportTable("general", {})).subtitle ?? "", /exchange rate/);

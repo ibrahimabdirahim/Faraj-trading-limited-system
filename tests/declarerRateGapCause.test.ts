@@ -61,7 +61,7 @@ describe("the unavailable USD valuation names its cause (real database)", () => 
     assert.deepEqual(by(g, "A valued").rows[0].rateGap, []);
     assert.deepEqual(by(g, "B opening no rate").rows[0].rateGap, ["opening"], "the production case: Opening Goods saved before the rate column existed");
     assert.deepEqual(by(g, "C purchase no rate").rows[0].rateGap, ["purchase"]);
-    assert.deepEqual(by(g, "D price change no rate").rows[0].rateGap, ["priceChange"]);
+    assert.deepEqual(by(g, "D price change no rate").rows[0].rateGap, ["purchase"], "2026-11-16 FIFO: a Set New Price record no longer restarts the pool, so the missing rate is the PURCHASE layer beneath it");
     assert.deepEqual([...by(g, "E opening + purchase no rate").rows[0].rateGap].sort(), ["opening", "purchase"]);
     assert.deepEqual(by(g, "B opening no rate").valueIn.USD.missingSources, ["opening"], "carried to the declarer's total cell");
   });

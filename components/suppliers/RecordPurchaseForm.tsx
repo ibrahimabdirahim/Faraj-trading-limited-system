@@ -8,6 +8,7 @@ import { resizeToDataUrl } from "@/lib/image";
 import { fmt, todayInZone, money } from "@/lib/format";
 import { calculateLineTotal } from "@/lib/calc";
 import { convertOneWay } from "@/lib/currencySettlementMath";
+import { reexpressPurchaseDraft } from "@/lib/purchaseDraftCurrency";
 import { defaultLastPurchasePriceIn } from "@/lib/productDefaultPrice";
 import SupplierSelect from "./SupplierSelect";
 import type { ProductOption } from "@/components/shared/ProductQuickEntry";
@@ -107,16 +108,10 @@ export default function RecordPurchaseForm({ suppliers, declarers = [], goodsRec
   // Silently does nothing if no exchange rate is entered yet — there's nothing safe to convert by.
   function handleCurrencyChange(newCurrency: string) {
     if (newCurrency === currency) return;
-    if (rateNum > 0) {
-      const convert = (v: string) => {
-        const n = parseNum(v);
-        if (n <= 0) return v;
-        const converted = convertOneWay(n, currency as "CDF" | "USD", rateNum);
-        return converted != null ? String(converted) : v;
-      };
-      setAmount(convert(amount));
-      setLines(lines.map((l) => ({ ...l, unitCost: convert(l.unitCost) })));
-    }
+    // Amount, every line's Unit Cost AND every line's per-unit Declaration Fee move together (lib/purchaseDraftCurrency.ts) — the Declarer Total is Σ qty × fee in THIS currency, so a fee left at
+    // its old number would only have its label changed. With no rate nothing is converted (nothing safe to convert by).
+    const next = reexpressPurchaseDraft({ amount, lines }, currency as "CDF" | "USD", newCurrency as "CDF" | "USD", rateNum || null);
+    if (next.converted) { setAmount(next.amount); setLines(next.lines); }
     setCurrency(newCurrency);
   }
 

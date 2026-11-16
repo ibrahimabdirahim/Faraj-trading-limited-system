@@ -22,6 +22,7 @@ const STOCK_STATUS_TONE = { Normal: "approved", "Low Stock": "pending", "Out of 
 const SORTERS = {
   date: (r: ProductTransactionRow) => new Date(r.date).getTime(), type: (r: ProductTransactionRow) => r.label, branch: (r: ProductTransactionRow) => r.branchName,
   quantity: (r: ProductTransactionRow) => r.quantity, value: (r: ProductTransactionRow) => r.value, reference: (r: ProductTransactionRow) => r.reference,
+  source: (r: ProductTransactionRow) => r.source ?? null, dispatched: (r: ProductTransactionRow) => r.dispatched ?? null, received: (r: ProductTransactionRow) => r.received ?? null, balance: (r: ProductTransactionRow) => r.balance ?? null,
   notes: (r: ProductTransactionRow) => r.notes, user: (r: ProductTransactionRow) => r.recordedByName,
 };
 
@@ -70,7 +71,8 @@ export default function ProductDetailModal({ productId, productName, supplierPri
 
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={{ maxWidth: 640 }}>
+      {/* 2026-11-17: widened (was 640) — the Central ledger has 11 columns (Stock Source / Quantity Received / Balance Remaining were pushed off-screen); capped at 94vw so it still fits small screens. */}
+      <div className="modal" style={{ maxWidth: "min(1240px, 94vw)", width: "100%" }}>
         <div className="modal-head"><Icon name="box" size={20} stroke={2} /><h3>{productName}</h3>
           <button className="close" onClick={onClose}><Icon name="x" size={18} /></button></div>
         <div className="modal-body" style={{ maxHeight: "70vh", overflowY: "auto" }}>
@@ -114,19 +116,9 @@ export default function ProductDetailModal({ productId, productName, supplierPri
               ) : (
                 <div className="review-block">
                   {detail.warehouseBreakdown.map((w) => (
-                    <div className="review-line" key={w.branchId}><span className="rl">{w.branchName}</span><span className="rv num">{fmt(w.available)}</span></div>
+                    <div className="review-line" key={w.branchId}><span className="rl">{w.branchName}</span><span className="rv num" data-testid="central-breakdown-qty">{fmt(w.available)}</span></div>
                   ))}
-                </div>
-              )}
-
-              <label className="field-label">Current branch stock (lifetime received)</label>
-              {detail.currentBranchStock.length === 0 ? (
-                <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No stock recorded at any branch yet.</div>
-              ) : (
-                <div className="review-block">
-                  {detail.currentBranchStock.map((b) => (
-                    <div className="review-line" key={b.branchId}><span className="rl">{b.branchName}</span><span className="rv num">{fmt(b.stockQty)}</span></div>
-                  ))}
+                  {detail.openingQuantity > 0 && detail.warehouseBreakdown.length > 0 && <div className="t-sub" style={{ padding: "4px 0 6px" }}>Includes {fmt(detail.openingQuantity)} opening units — the same figure as the Central Stock total and the latest balance in the history below.</div>}
                 </div>
               )}
 
@@ -139,21 +131,15 @@ export default function ProductDetailModal({ productId, productName, supplierPri
                 <>
                   <div className="table-wrap" style={{ border: "1px solid var(--border)", borderRadius: 10 }}>
                     <table>
-                      <thead><tr>{h("Date", "date")}{h("Type", "type")}{h("Branch", "branch")}{h("Qty", "quantity")}{h("Value", "value")}{h("Reference", "reference")}{h("Notes", "notes")}{h("Recorded by", "user")}</tr></thead>
+                      <thead><tr>{h("Date", "date")}{h("Stock Source / Received From", "source")}{h("Quantity Received", "received")}{h("Dispatched Quantity", "dispatched")}{h("Balance Remaining", "balance")}{h("Type", "type")}{h("Branch", "branch")}{h("Qty", "quantity")}{h("Value", "value")}{h("Reference", "reference")}{h("Notes", "notes")}{h("Recorded by", "user")}</tr></thead>
                       <tbody>
                         {sorted.map((row) => (
                           <tr key={row.id}>
-                            <td className="t-sub">{fmtDate(row.date)}</td>
-                            <td className="t-name">{row.label}</td>
-                            <td className="dot-unit">{row.branchName ?? "—"}</td>
-                            {/* Set New Price (2026-10-07): a valuation event — nothing moved, so the quantity cell says so and
-                                shows the units it applied to; the Value cell shows previous → new in the event's own stored currency. */}
-                            <td className="num">{row.priceChange ? <span className="t-sub">{fmt(row.priceChange.quantity)} on hand</span> : fmt(row.quantity)}</td>
-                            <td className="num">{row.priceChange
+                            <td className="t-sub">{fmtDate(row.date)}</td><td className="dot-unit" style={{ whiteSpace: "normal", minWidth: 150, maxWidth: 240 }}>{row.source ?? "—"}</td><td className="num">{row.received != null ? fmt(row.received) : "—"}</td><td className="num">{row.dispatched != null ? fmt(row.dispatched) : "—"}</td><td className="num">{row.balance != null ? fmt(row.balance) : "—"}</td><td className="t-name">{row.label}</td><td className="dot-unit" style={{ whiteSpace: "normal" }}>{row.branchName ?? "—"}</td>{/* Set New Price (2026-10-07): a valuation event — nothing moved, so the quantity cell says so and shows the units it applied to; Value shows previous → new. */}<td className="num">{row.priceChange ? <span className="t-sub">{fmt(row.priceChange.quantity)} on hand</span> : fmt(row.quantity)}</td><td className="num">{row.priceChange
                               ? <>{unitMoney(row.priceChange.previousUnitCost, row.priceChange.currency as "CDF" | "USD")} → <b>{unitMoney(row.priceChange.unitCost, row.priceChange.currency as "CDF" | "USD")}</b></>
                               : row.value != null && row.currency ? `${money(row.value, row.currency as "CDF" | "USD")}${row.exchangeRate ? ` @ ${row.exchangeRate}` : ""}` : "—"}</td>
-                            <td className="dot-unit">{row.reference}</td>
-                            <td className="dot-unit">{row.notes || "—"}</td>
+                            <td className="dot-unit" style={{ whiteSpace: "normal", minWidth: 140, maxWidth: 240 }}>{row.reference}</td>
+                            <td className="dot-unit" style={{ whiteSpace: "normal", minWidth: 100, maxWidth: 220 }}>{row.notes || "—"}</td>
                             <td className="dot-unit">{row.recordedByName ?? "—"}</td>
                           </tr>
                         ))}

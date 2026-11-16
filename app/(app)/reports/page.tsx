@@ -12,7 +12,7 @@ import ExportGeneralButton from "@/components/reports/ExportGeneralButton";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
 import { fmtDateInput } from "@/lib/format";
-import { getConfiguredTimezone, formatLocalDate } from "@/lib/timezone";
+import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
 import { withPerf } from "@/lib/perfMonitor";
 
 export const dynamic = "force-dynamic";
@@ -112,7 +112,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         title="Management Reports"
         actions={
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-            <span className="tag neutral" style={{ fontSize: 12.5, padding: "6px 12px" }}>{formatLocalDate(generatedAt, tz)}</span>
+            <span className="tag neutral" data-testid="live-position-stamp" title="Central Stock, Declarer Stock, Cash, Expenses and Transport are the live position at this moment — not a period-end snapshot" style={{ fontSize: 12.5, padding: "6px 12px" }}>{formatLocalDate(generatedAt, tz)} {formatLocalTime(generatedAt, tz, { withZone: true })}</span>
             <ExportGeneralButton from={period?.from ?? ""} to={period?.to ?? ""} />
           </div>
         }

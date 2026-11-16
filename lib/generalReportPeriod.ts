@@ -67,7 +67,7 @@ export function unconvertedEntries(usd: { unconvertedCdf: { suppliers: number; b
   return [
     { label: "Suppliers", cdf: u.suppliers, reason: "stored" }, { label: "Branches", cdf: u.branches, reason: "stored" },
     { label: "Customers", cdf: u.customers, reason: "stored" }, { label: "Declarers", cdf: u.declarers, reason: "stored" },
-    { label: "Central Stock", cdf: u.centralStock, reason: "current" }, { label: "Declarer Stock", cdf: u.declarerStock, reason: "current" },
+    { label: "Central Stock", cdf: u.centralStock, reason: "current" }, { label: "Declarer Stock", cdf: u.declarerStock, reason: "stored" },
     { label: "Expenses", cdf: u.expenses, reason: "stored" }, { label: "Cash", cdf: u.cash, reason: "stored" }, { label: "Transport", cdf: u.transport, reason: "stored" },
   ];
 }

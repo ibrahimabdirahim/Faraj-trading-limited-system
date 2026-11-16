@@ -6,7 +6,7 @@
 // dashboard-level "at a glance" view. See each function's own home file for the real math.
 import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash, sumBalances, getCashHistorical, type CashHistoricalBreakdown } from "./metrics";
 import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
-import { getAllDeclarerStockRows, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
+import { getDeclarerStockByDeclarer, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { convertOneWay } from "./currencySettlementMath";
@@ -47,9 +47,13 @@ export type ManagementSummary = {
   // exists any more — these two fields ARE the two rows the General Report shows. Empty/zero when
   // no Central Branch is configured yet.
   centralStock: CurrencyAmount;
-  // Live Declarer Stock value, both currencies, same historical-rate treatment as centralStock
-  // above — summed from getAllDeclarerStockRows' own totalValueCdf/totalValueUsd (lib/declarers.ts).
+  // Live Declarer Stock value, both currencies — since 2026-11-17 (owner decision) the SAME authoritative valuation as Inventory → Declarer Stock and the Declarer Stock
+  // Report: Σ over declarers of group.valueIn[currency] (FIFO layers, each other-currency amount at its OWN saved purchase / opening rate), counting only declarers whose
+  // stock CAN be expressed in that currency. It replaces the earlier company-rate convention (getAllDeclarerStockRows' stockValueCdf/Usd), which no longer feeds any report.
   declarerStock: CurrencyAmount;
+  // Declarers left out of declarerStock because part of their stock has no saved rate into that currency: their native CDF stock (so the report can NAME it as unconverted
+  // instead of silently dropping it) and how many declarers each currency left out. Never converted at today's rate.
+  declarerStockNotValued: { cdfNative: number; declarersUsd: number; declarersCdf: number };
   // All-time approved Head Office/company expenses (getApprovedCompanyExpensesTotal,
   // lib/metrics.ts) — deliberately NOT branch Daily Report expenses, which are a different figure
   // already shown elsewhere (Finance page); this dashboard's "Expenses" card mirrors what the
@@ -93,7 +97,7 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     getBranchesWithGoodsBalances(branchIds, range),
     range ? getCustomerBalancesAsOf(range.to) : getCustomersWithBalances(),
     range ? getDeclarerBalancesAsOf(range.to) : getDeclarersWithBalances(),
-    getAllDeclarerStockRows(),
+    getDeclarerStockByDeclarer(),
     getCentralBranch(),
     getApprovedCompanyExpensesTotal(),
     getOverallCashCollected(),
@@ -124,9 +128,15 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
   return {
     suppliers, branches, customers, declarers,
     centralStock: { cdf: centralStockCdf, usd: centralStockUsd },
-    // declarerStock.cdf/usd — same treatment, already summed by getAllDeclarerStockRows itself
-    // (lib/declarers.ts) from each row's own historically-correct stockValueCdf/stockValueUsd.
-    declarerStock: { cdf: declarerStock.totalValueCdf, usd: declarerStock.totalValueUsd },
+    // declarerStock.cdf/usd — the Inventory valuation (see the type's comment): complete declarers only, per currency.
+    declarerStock: {
+      cdf: declarerStock.filter((g) => g.valueIn.CDF.complete).reduce((a, g) => a + g.valueIn.CDF.total, 0) + 0,
+      usd: declarerStock.filter((g) => g.valueIn.USD.complete).reduce((a, g) => a + g.valueIn.USD.total, 0) + 0,
+    },
+    declarerStockNotValued: {
+      cdfNative: declarerStock.filter((g) => !g.valueIn.USD.complete).reduce((a, g) => a + (g.totalValueByCurrency.get("CDF") ?? 0), 0) + 0,
+      declarersUsd: declarerStock.filter((g) => !g.valueIn.USD.complete).length, declarersCdf: declarerStock.filter((g) => !g.valueIn.CDF.complete).length,
+    },
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
     cash: { cdf: cash.cdf, usd: cash.usd },
     transport: { cdf: transport.cdf, usd: transport.usd },
@@ -234,7 +244,7 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
     rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage }, cash: { fallback: historicalCash.fallback } },
     unconvertedCdf: {
       suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
-      centralStock: left(summary.centralStock), declarerStock: left(summary.declarerStock), expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: generalReportTransportUnconvertedCdf(historicalTransport) + 0,
+      centralStock: left(summary.centralStock), declarerStock: summary.declarerStockNotValued.cdfNative, expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: generalReportTransportUnconvertedCdf(historicalTransport) + 0,
     },
   };
 }

@@ -2,9 +2,9 @@
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
-import { fmt, money, unitMoney } from "@/lib/format";
+import { fmt, money } from "@/lib/format";
 import { valuationCell, rateGapLabel, rateGapExplanation } from "@/lib/declarerStockCost";
-import { declarerRowValueIn } from "@/lib/inventoryExport";
+import { declarerRowValueIn, declarerUnitCostLabel, declarerLayersTooltip } from "@/lib/inventoryExport";
 import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
 import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
@@ -29,6 +29,8 @@ type Row = DeclarerStockGroup["rows"][number];
 const BASE_SORTERS = {
   product: (r: Row) => r.productName, category: (r: Row) => r.category,
   quantity: (r: Row) => r.quantity, unitCost: (r: Row) => r.unitCost,
+  // Purchase Unit Price: the lowest supplier price still on hand (display order only; the cell shows the full range / each currency).
+  purchase: (r: Row) => { const p = r.layers.filter((l) => l.remaining > 0 && l.costKnown && l.unitCost != null).map((l) => l.unitCost as number); return p.length ? Math.min(...p) : Number.NEGATIVE_INFINITY; },
   status: (r: Row) => (r.deficit ? "deficit" : r.status),
 };
 // One stable sorter map per display currency (module-level, as useSortableRows requires) — the
@@ -81,7 +83,7 @@ export default function DeclarerStockGroupModal({
           </div>
           <div className="stock-scroll">
             <table>
-              <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h("Unit Cost", "unitCost", "num")}{h(`Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
+              <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h("Purchase Unit Price", "purchase", "num")}{h("Landed Unit Cost", "unitCost", "num")}{h(`Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
               <tbody>
                 {sorted.map((r) => {
                   const product = productById.get(r.productId);
@@ -90,11 +92,12 @@ export default function DeclarerStockGroupModal({
                       <td className="t-name">{r.productName}</td>
                       <td><span className="prod-cat">{r.category ?? "—"}</span></td>
                       <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
-                      {/* Declarer Unit Cost = this declarer's Average Landed Purchase Cost (lib/declarerStockCost.ts) — server value. */}
-                      <td className="num t-sub">{unitMoney(r.unitCost, r.currency as "CDF" | "USD")}{r.priceSet && <div className="txf-cell-note">Price set {r.priceSet.date}</div>}</td>
+                      {/* Declarer Unit Cost (FIFO, 2026-11-16) = the cost of the units still on hand, from their remaining purchase layers (lib/declarerFifo.ts) — server value; several layers show as a labelled weighted equivalent. */}
+                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="purchase-unit-price">{declarerUnitCostLabel(r).purchase}</td>
+                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="landed-unit-cost">{(() => { const l = declarerUnitCostLabel(r); return <>{l.text}{l.note && <div className="txf-cell-note">{l.note}</div>}</>; })()}{r.priceSet && <div className="txf-cell-note">Price recorded {r.priceSet.date} (reference only)</div>}</td>
                       {(() => { const c = rowCell(r); return (
                         <td className="num" style={{ fontWeight: 640 }} title={c.estimated ? `${money(r.stockValue, r.currency as CurrencyCode)} at the current company exchange rate — ${rateGapExplanation(r.rateGap)}` : c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — it can't be expressed in ${currency}: ${rateGapExplanation(r.rateGap)}` : undefined}>
-                          {c.text}{c.estimated && <span className="valuation-note">at company rate</span>}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
+                          {c.text}{c.estimated && <span className="valuation-note">estimated</span>}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
                         </td>
                       ); })()}
                       <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
@@ -110,8 +113,8 @@ export default function DeclarerStockGroupModal({
                 })}
               </tbody>
               <tfoot><tr className="report-totals-row">
-                <td colSpan={2}>Total ({currency}) — {group.declarerName}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
-                <td className="num" title={totalCell.note ?? undefined}>{totalCell.text}{!totalCell.missing && group.valueIn[currency].estimatedRows > 0 && <span className="valuation-note">incl. {money(group.valueIn[currency].estimated, currency)} at company rate</span>}{totalCell.missing && <span className="valuation-note">no valuation in {currency}</span>}</td>
+                <td colSpan={2}>Total ({currency}) — {group.declarerName}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td><td></td>
+                <td className="num" title={totalCell.note ?? undefined}>{totalCell.text}{group.rows.some((r) => r.unknownCostQuantity > 0) && <span className="valuation-note">{fmt(group.rows.reduce((a, r) => a + r.unknownCostQuantity, 0))} units not valued (no cost source)</span>}{group.rows.some((r) => r.deficitQuantity > 0) && <span className="valuation-note" style={{ color: "var(--crit)" }}>{fmt(group.rows.reduce((a, r) => a + r.deficitQuantity, 0))} units in deficit</span>}{!totalCell.missing && group.valueIn[currency].estimatedRows > 0 && <span className="valuation-note">incl. {money(group.valueIn[currency].estimated, currency)} estimated</span>}{totalCell.missing && <span className="valuation-note">no valuation in {currency}</span>}</td>
                 <td colSpan={2}></td>
               </tr></tfoot>
             </table>

@@ -82,7 +82,7 @@ describe("Set New Price in the product transaction history (real database)", () 
     const step = traceMovingAverageCost(await getCentralStockCostEvents(central!.id, products, rate), p.id).steps.find((s) => s.source === "set new price")!;
     assert.deepEqual([step.availableQuantity, step.price.native], [200, 1_800]);
   });
-  test("6/17: a Declarer Stock reprice shows as 'Declarer — <name>', never as Central; the pool is in the row; the declarer's own figure agrees", async (t) => {
+  test("6/17: a Declarer Stock price record shows as 'Declarer — <name>', never as Central; the pool is in the row; the declarer's batch cost is unchanged", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const p = await product("declarer"); await buy(p, 100, 2_100, D("2026-09-10"), true);
     const r = await setPrice(p.id, 2_500, 2_100, true); assert.ok(r.ok, JSON.stringify(r));
@@ -90,7 +90,8 @@ describe("Set New Price in the product transaction history (real database)", () 
     assert.equal(rows.length, 1);
     assert.equal(rows[0].branchName, `Declarer — ${tag} declarer`);
     assert.deepEqual(rows[0].priceChange, { previousUnitCost: 2_100, unitCost: 2_500, currency: "CDF", quantity: 100, pool: "declarer" });
-    assert.equal((await getDeclarerStockRows(declarerId)).find((x) => x.productId === p.id)!.unitCost, 2_500);
+    const dr = (await getDeclarerStockRows(declarerId)).find((x) => x.productId === p.id)!;
+    assert.deepEqual([dr.unitCost, dr.priceSet?.unitCost], [2_100, 2_500], "FIFO (2026-11-16): the event is recorded and shown as a reference; the declarer's batch cost is still the purchase cost");
   });
   test("4/6: a USD pool's event shows USD — the stored currency, nothing converted, no rate applied to the prices", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
@@ -115,8 +116,11 @@ describe("Set New Price in the product transaction history (real database)", () 
     // except between 00:00 and 02:00 Africa/Lubumbashi (22:00–24:00 UTC), when the reprice's date (the new business day) is newer. The ordering invariants below
     // are the real contract and hold at every hour (found by the 2026-10-30 audit run at 00:14 CAT).
     assert.ok(idx >= 0, "the Set New Price event is in the history");
-    for (let i = 0; i < rows.length - 1; i++) assert.ok(rows[i].date.getTime() >= rows[i + 1].date.getTime(), "newest first, the existing rule");
-    assert.ok(rows.slice(0, idx).every((x) => x.date.getTime() >= changeDate.getTime()) && rows.slice(idx + 1).every((x) => x.date.getTime() <= changeDate.getTime()));
+    // 2026-11-17 (Central ledger): the Opening Quantity is the starting figure, never a dated event — it always sits LAST so the running balance reads top-down.
+    assert.equal(rows[rows.length - 1].id, "opening");
+    const dated = rows.filter((r) => r.id !== "opening");
+    for (let i = 0; i < dated.length - 1; i++) assert.ok(dated[i].date.getTime() >= dated[i + 1].date.getTime(), "newest first, the existing rule");
+    assert.ok(rows.slice(0, idx).every((x) => x.date.getTime() >= changeDate.getTime()) && rows.slice(idx + 1).filter((x) => x.id !== "opening").every((x) => x.date.getTime() <= changeDate.getTime()));
   });
   test("9/12: a refused attempt (stale, no-op, invalid) leaves no event; one success is one event, however often the history is read; no audit entry is written by reading", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);

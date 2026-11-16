@@ -98,19 +98,19 @@ describe("Declarer Stock download — the complete stock of ONE declarer", () =>
   test("1 Declarer A: only A's two products, 7 columns, declarer-specific unit cost and stock value, a totals row last", async (t) => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declExport(dA, "CDF"));
-    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Unit Cost", "Stock Value (CDF)", "Status"]);
+    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Purchase Unit Price", "Landed Unit Cost", "Stock Value (CDF)", "Status"], "2026-11-16: the supplier's Purchase Unit Price and the Landed Unit Cost are separate columns");
     assert.deepEqual(productNames(s).sort(), [names.declOnly, names.shared].sort(), "exactly A's products");
     const shared = s.rows.find((r) => r[0] === names.shared)!;
-    assert.deepEqual([shared[2], shared[3], shared[4], shared[5], shared[6]], ["40", "bags", "1,200 FC", "48,000 FC", "Active"], "A's own 1,200 — never Central's 1,000");
+    assert.deepEqual([shared[2], shared[3], shared[4], shared[5], shared[6], shared[7]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"], "A's own 1,200 (no fee here, so purchase = landed) — never Central's 1,000");
     const last = s.rows[s.rows.length - 1];
-    assert.match(String(last[0]), /^TOTAL — .*Declarer A$/); assert.equal(last[2], "90");
+    assert.match(String(last[0]), /^TOTAL — .*Declarer A$/); assert.equal(last[2], "90"); assert.equal(last.length, 8);
     assert.equal(s.productCount, 2); assert.equal(s.scope, "all");
   });
 
   test("2 no other declarer's stock leaks in: B's export holds only B's product; A's holds none of B's", async (t) => {
     if (!ready) return t.skip(skip);
     const b = sheetOf(await declExport(dB, "CDF"));
-    assert.deepEqual(productNames(b), [names.bOnly]); assert.equal(b.rows[0][4], "9,000 FC"); assert.equal(b.rows[0][5], "63,000 FC");
+    assert.deepEqual(productNames(b), [names.bOnly]); assert.deepEqual([b.rows[0][4], b.rows[0][5], b.rows[0][6]], ["9,000 FC", "9,000 FC", "63,000 FC"], "purchase price, landed cost, value");
     assert.equal(b.rows[0][2], "7");
     assert.ok(!productNames(sheetOf(await declExport(dA, "CDF"))).includes(names.bOnly));
   });
@@ -118,13 +118,13 @@ describe("Declarer Stock download — the complete stock of ONE declarer", () =>
   test("3 currency is respected and never mixed: USD export has a USD value column; the USD-pool row is exact ($100), the unit cost keeps its own currency", async (t) => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declExport(dA, "USD"));
-    assert.equal(s.columns[5], "Stock Value (USD)");
+    assert.equal(s.columns[6], "Stock Value (USD)");
     const drums = s.rows.find((r) => r[0] === names.declOnly)!;
-    assert.deepEqual([drums[4], drums[5]], ["$2", "$100"]);
+    assert.deepEqual([drums[4], drums[5], drums[6]], ["$2", "$2", "$100"], "purchase price, landed cost (both in the layer\'s own currency), value");
     assert.equal(s.currency, "USD");
-    assert.ok(s.rows.every((r) => !String(r[5]).includes("FC")), "no CDF-formatted value in the USD value column");
+    assert.ok(s.rows.every((r) => !String(r[6]).includes("FC")), "no CDF-formatted value in the USD value column");
     const cdf = sheetOf(await declExport(dA, "CDF"));
-    assert.ok(cdf.rows.slice(0, -1).every((r) => !String(r[5]).includes("$")), "no USD-formatted value in the CDF value column");
+    assert.ok(cdf.rows.slice(0, -1).every((r) => !String(r[6]).includes("$")), "no USD-formatted value in the CDF value column");
   });
 
   test("4 RECONCILES with the View All table: total quantity, total value and every row value equal the canonical group + the same per-row rule", async (t) => {
@@ -172,7 +172,7 @@ describe("Central Stock download", () => {
   test("8 Central: the product's Central quantity and landed unit cost; Declarer A's 40 bags are NOT added; a declarer-only product shows 0 Central stock", async (t) => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await cenExport("CDF"));
-    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Landed Unit Cost", "Stock Value (CDF)", "Status"]);
+    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Price per Product (CDF)", "Stock Value (CDF)", "Status"]);
     const loader = ((await getWarehouseStockRowsForWarehouses([central!.id])).get(central!.id) ?? []);
     const shared = s.rows.find((r) => r[0] === names.shared)!; const L = loader.find((r) => r.productId === pShared)!;
     assert.equal(L.available, 100, "Central holds exactly its own 100 — the declarer's 40 are elsewhere");
@@ -216,7 +216,7 @@ describe("real files through /api/export (Excel / CSV / PDF) and Print", () => {
     const lines = (await res.text()).trim().split("\r\n");
     assert.equal(lines[0], `Declarer Stock — ${tag} Declarer A`);
     assert.ok(lines.some((l) => l.includes("Currency: CDF")) && lines.some((l) => l.includes("Generated: ")));
-    const headerAt = lines.indexOf("Product,Category,Quantity,Unit,Unit Cost,Stock Value (CDF),Status");
+    const headerAt = lines.indexOf("Product,Category,Quantity,Unit,Purchase Unit Price,Landed Unit Cost,Stock Value (CDF),Status");
     assert.ok(headerAt > 0, "column header row present");
     assert.equal(lines.length - headerAt - 1, s.rows.length, "every data row + the totals row");
     assert.ok(lines[lines.length - 1].startsWith("TOTAL"));
@@ -230,7 +230,7 @@ describe("real files through /api/export (Excel / CSV / PDF) and Print", () => {
     const ws = wb.worksheets[0]; const text = (c: ExcelJS.Cell) => String(c.value ?? "");
     const cells: string[] = []; ws.eachRow((row) => row.eachCell((c) => cells.push(text(c))));
     assert.ok(cells.includes("Central Stock") && cells.some((c) => c.includes("Currency: CDF") && c.includes("Generated: ")), "title + subtitle block");
-    assert.ok(cells.includes("Landed Unit Cost") && cells.includes("Stock Value (CDF)"));
+    assert.ok(cells.includes("Price per Product (CDF)") && cells.includes("Stock Value (CDF)"));
     assert.ok(cells.includes(names.shared) && cells.includes("TOTAL — Central Stock"));
     let rows = 0; ws.eachRow((row) => { if (row.getCell(5).value !== null && row.getCell(1).value !== null) rows++; });
     assert.ok(rows >= s.rows.length, "all data rows present");
@@ -290,7 +290,7 @@ describe("pure builders (no database)", () => {
   });
 
   test("21 filtered Declarer export totals only the filtered rows, via the same canonical valuation function", () => {
-    const mk = (id: string, name: string, qty: number, cost: number) => ({ productId: id, productName: name, unit: "u", quantity: qty, unitCost: cost, currency: "CDF", unitCostSource: "purchase", stockValue: qty * cost, supplierPrice: cost, declarationFee: 0, transportCost: 0, landedCost: cost, landedCurrency: "CDF", stockValueCdf: qty * cost, stockValueUsd: 0, valueAtPurchaseRates: { CDF: qty * cost, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: qty * cost, USD: null }, priceSet: null, category: "Cat", status: "Active", deficit: qty < 0 });
+    const mk = (id: string, name: string, qty: number, cost: number) => ({ productId: id, productName: name, unit: "u", quantity: qty, unitCost: cost, currency: "CDF", unitCostSource: "purchase", stockValue: qty * cost, supplierPrice: cost, declarationFee: 0, transportCost: 0, landedCost: cost, landedCurrency: "CDF", stockValueCdf: qty * cost, stockValueUsd: 0, valueAtPurchaseRates: { CDF: qty * cost, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: qty * cost, USD: null }, priceSet: null, layers: [], slices: [], mixedCurrency: false, nativeByCurrency: { CDF: 0, USD: 0 }, unknownCostQuantity: 0, deficitQuantity: 0, category: "Cat", status: "Active", deficit: qty < 0 });
     const rows = [mk("a", "Alpha", 2, 10), mk("b", "Beta", 3, 100)];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const group = { declarerId: "d", declarerName: "Dee", rows, totalQuantity: 5, totalValueByCurrency: new Map(), valueIn: { CDF: declarerValuationIn(rows as any, "CDF"), USD: declarerValuationIn(rows as any, "USD") } } as any;
@@ -312,10 +312,10 @@ describe("individual product downloads (alongside Download All)", () => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declOne(dA, pShared));
     assert.equal(s.scope, "product"); assert.equal(s.productCount, 1); assert.deepEqual(productNames(s), [names.shared], "the other A product (paint) is not included");
-    assert.deepEqual([s.rows[0][2], s.rows[0][3], s.rows[0][4], s.rows[0][5], s.rows[0][6]], ["40", "bags", "1,200 FC", "48,000 FC", "Active"]);
+    assert.deepEqual([s.rows[0][2], s.rows[0][3], s.rows[0][4], s.rows[0][5], s.rows[0][6], s.rows[0][7]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"]);
     assert.ok(s.subtitle.includes(`Declarer: ${tag} Declarer A`) && s.subtitle.includes(`Product: ${names.shared}`) && s.subtitle.includes("Generated: ") && s.subtitle.includes("Currency: CDF"));
     assert.equal(s.totalQuantity, 40); assert.equal(s.totalValue, 48_000); assert.ok(s.filename.includes("declarer-stock-") && s.filename.includes("cement") && s.filename.endsWith("-cdf"));
-    const usd = sheetOf(await declOne(dA, pDeclOnly, "USD")); assert.deepEqual([usd.rows[0][0], usd.rows[0][4], usd.rows[0][5]], [names.declOnly, "$2", "$100"]);
+    const usd = sheetOf(await declOne(dA, pDeclOnly, "USD")); assert.deepEqual([usd.rows[0][0], usd.rows[0][4], usd.rows[0][5], usd.rows[0][6]], [names.declOnly, "$2", "$2", "$100"]);
   });
 
   test("25 Central row download: ONLY the selected Central product, Central landed cost — never the declarer's 1,200 or its 40 bags", async (t) => {
@@ -375,7 +375,7 @@ describe("individual product downloads (alongside Download All)", () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Modal = require("../components/inventory/DeclarerStockGroupModal").default; // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Central = require("../components/inventory/WarehouseStockTable").default;
-    const mkRow = (id: string, name: string) => ({ productId: id, productName: name, unit: "u", quantity: 5, unitCost: 10, currency: "CDF", unitCostSource: "purchase", stockValue: 50, supplierPrice: 10, declarationFee: 0, transportCost: 0, landedCost: 10, landedCurrency: "CDF", stockValueCdf: 50, stockValueUsd: 0, valueAtPurchaseRates: { CDF: 50, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: 50, USD: null }, priceSet: null, category: "Cat", status: "Active", deficit: false });
+    const mkRow = (id: string, name: string) => ({ productId: id, productName: name, unit: "u", quantity: 5, unitCost: 10, currency: "CDF", unitCostSource: "purchase", stockValue: 50, supplierPrice: 10, declarationFee: 0, transportCost: 0, landedCost: 10, landedCurrency: "CDF", stockValueCdf: 50, stockValueUsd: 0, valueAtPurchaseRates: { CDF: 50, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: 50, USD: null }, priceSet: null, layers: [], slices: [], mixedCurrency: false, nativeByCurrency: { CDF: 0, USD: 0 }, unknownCostQuantity: 0, deficitQuantity: 0, category: "Cat", status: "Active", deficit: false });
     const rows = ["p1", "p2", "p3"].map((id, i) => mkRow(id, `Item ${i}`));
     const group = { declarerId: "d1", declarerName: "Dee", rows, totalQuantity: 15, totalValueByCurrency: new Map(), valueIn: { CDF: declarerValuationIn(rows as never, "CDF"), USD: declarerValuationIn(rows as never, "USD") } };
     const catalog = rows.map((r) => ({ id: r.productId, name: r.productName, categoryId: null, categoryName: "Cat", baseCost: 1, currency: "CDF", unit: "u", barcode: null, status: "Active", updatedAt: new Date(), updatedByName: null, openingQuantity: 0, minimumStock: 0, supplierPrice: null, valuation: null }));

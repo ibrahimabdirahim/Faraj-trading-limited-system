@@ -17,7 +17,8 @@ import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEnt
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getDriversOutstandingHistorical, generalReportTransportUsd } from "./drivers";
 import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
-import { getDeclarerStockRows, getDeclarersWithBalances } from "./declarers";
+import { getDeclarerStockByDeclarer, getDeclarersWithBalances } from "./declarers";
+import { declarerRowValueIn } from "./inventoryExport";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
 // getReportTable, so every caller (the 4 export routes, the print page, generateReport) can
@@ -773,32 +774,37 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
 // lib/declarers.ts): quantity × that declarer's Average Landed Purchase Cost — exact in the unit
 // cost's own currency, the other currency at the current company rate (lib/declarerStockCost.ts).
 async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const declarers = await prisma.declarer.findMany({
-    where: filters.declarerId ? { id: filters.declarerId } : {},
-    orderBy: { name: "asc" }, select: { id: true, name: true },
-  });
+  // 2026-11-17 (S2): the Inventory page's Declarer Stock figure is the reference. This report reads the SAME groups
+  // (getDeclarerStockByDeclarer — every declarer, FIFO layers, zero-quantity excluded, voided / reversed records already out) and the
+  // SAME per-currency valuation (group.valueIn: saved purchase-rate policy; a declarer whose stock cannot be expressed in a
+  // currency is left out of THAT currency's total and its cells say "—", exactly like the Inventory Total row) — so the totals are equal by construction.
+  const allGroups = await getDeclarerStockByDeclarer();
+  const groups = filters.declarerId ? allGroups.filter((g) => g.declarerId === filters.declarerId) : allGroups;
   const rows: (string | number)[][] = [];
   const rowIds: string[] = [];
-  const declarerIds = new Set<string>();
   const productIds = new Set<string>();
   let totalUsd = 0, totalCdf = 0;
-  for (const d of declarers) {
-    const stockRows = await getDeclarerStockRows(d.id);
-    for (const r of stockRows) {
-      if (!r.quantity) continue;
-      declarerIds.add(d.id);
+  const unvalued = { USD: 0, CDF: 0 };
+  for (const g of groups) {
+    const okUsd = g.valueIn.USD.complete, okCdf = g.valueIn.CDF.complete;
+    if (okUsd) totalUsd += g.valueIn.USD.total; else unvalued.USD++;
+    if (okCdf) totalCdf += g.valueIn.CDF.total; else unvalued.CDF++;
+    for (const r of g.rows) {
       productIds.add(r.productId);
-      totalUsd += r.stockValueUsd;
-      totalCdf += r.stockValueCdf;
-      rows.push([`${d.name} — ${r.productName}`, r.stockValueUsd, r.stockValueCdf]);
+      const usd = okUsd ? declarerRowValueIn(r, "USD").value : null, cdf = okCdf ? declarerRowValueIn(r, "CDF").value : null;
+      rows.push([`${g.declarerName} — ${r.productName}`, usd ?? "—", cdf ?? "—"]);
       rowIds.push(r.productId);
     }
   }
   const columns = ["Declarer — Product", "Stock Value USD", "Stock Value CDF"];
-  const totals: (string | number)[] = ["Total", totalUsd, totalCdf];
+  const totals: (string | number)[] = ["Total", totalUsd + 0, totalCdf + 0];
+  const notes = [
+    ...(unvalued.USD > 0 ? [`${unvalued.USD} declarer${unvalued.USD === 1 ? "" : "s"} not valued in USD (no recorded exchange rate) — shown as — and not counted`] : []),
+    ...(unvalued.CDF > 0 ? [`${unvalued.CDF} declarer${unvalued.CDF === 1 ? "" : "s"} not valued in CDF (no recorded exchange rate) — shown as — and not counted`] : []),
+  ];
   return {
     slug: "declarer-stock", title: "Declarer Stock Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${declarerIds.size} declarer${declarerIds.size === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"}) — valued at each declarer's average landed purchase cost`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${groups.length} declarer${groups.length === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"}) — same valuation as Inventory → Declarer Stock (live current stock position, not a period-end snapshot)${notes.length ? ` · ${notes.join(" · ")}` : ""}`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
 }
