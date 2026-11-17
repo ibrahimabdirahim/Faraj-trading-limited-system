@@ -16,7 +16,7 @@ import {
   getTransportBalance, getTransportOutstandingHistorical, buildTransporterStatement,
 } from "../lib/transport";
 import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
-import { getDriversOutstandingHistorical } from "../lib/drivers";
+import { getDriversOutstandingHistorical, getTransportPayablePosition } from "../lib/drivers";
 import { getDashboardOverview } from "../lib/dashboardOverview";
 import { getReportTable } from "../lib/reports";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
@@ -126,7 +126,8 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
           const summary = await getManagementSummary();
           const usd = await getGeneralReportUsd(summary);
           const balance = await getTransportBalance();
-          assert.deepEqual([summary.transport.cdf, summary.transport.usd], [balance.cdf, balance.usd], "GENERAL REPORT: ManagementSummary.transport === getTransportBalance, never re-derived");
+          void balance; const position = await getTransportPayablePosition();
+          assert.deepEqual([summary.transport.cdf, summary.transport.usd], [position.nativeCdf, position.nativeUsd], "GENERAL REPORT: ManagementSummary.transport === the drivers' sum (getTransportPayablePosition), never re-derived");
           // 2026-11-04: valued at the rates stored on each obligation's own source (never the current rate); the CDF side reconciles with getTransportBalance.
           const historical = await getTransportOutstandingHistorical();
           // 2026-11-05 owner rule: the General Report Transport is the SUM OF THE DRIVERS' balances (Drivers List); the company opening and any no-driver obligation are reported separately.
@@ -164,7 +165,7 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
           // DASHBOARD — same delta check as the Transport page/report: the opening balance moves
           // DashboardOverview.transport.cdf by exactly 25,000, and it agrees with getTransportBalance.
           const overview = await getDashboardOverview();
-          assert.deepEqual([overview.transport.cdf, overview.transport.usd], [balance.cdf, balance.usd], "DASHBOARD: DashboardOverview.transport === getTransportBalance, never re-derived");
+          assert.deepEqual([overview.transport.cdf, overview.transport.usd], [position.nativeCdf, position.nativeUsd], "DASHBOARD: DashboardOverview.transport === the drivers' sum, never re-derived");
         });
       });
     } finally {
@@ -177,11 +178,11 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
 });
 
 describe("§20/§27: ONE canonical helper — no separate calculation exists in any consumer", () => {
-  test("getManagementSummary and getDashboardOverview both call getTransportBalance — never a second Transport sum", () => {
+  test("getManagementSummary and getDashboardOverview both call getTransportPayablePosition (the General Report's driver sum) — never a second Transport sum", () => {
     const managementSrc = code("lib/managementSummary.ts");
     const dashboardSrc = code("lib/dashboardOverview.ts");
-    assert.match(managementSrc, /getTransportBalance\(\)/);
-    assert.match(dashboardSrc, /getTransportBalance\(\)/);
+    assert.match(managementSrc, /getTransportPayablePosition\(\)/);
+    assert.match(dashboardSrc, /getTransportPayablePosition\(\)/);
     assert.doesNotMatch(managementSrc, /prisma\.transport\b|prisma\.transportPayment\b|prisma\.transportOpeningBalance\b/, "managementSummary.ts never reads Transport tables directly");
     assert.doesNotMatch(dashboardSrc, /prisma\.transport\b|prisma\.transportPayment\b|prisma\.transportOpeningBalance\b/, "dashboardOverview.ts never reads Transport tables directly");
   });
@@ -288,7 +289,10 @@ describe("§24: Transporter Statement — reuses the existing running-ledger con
 describe("§25: Dashboard — Transport Payable uses the canonical figure, gated by the same permission as the Transport module itself", () => {
   test("FinancialPositionPanel reads overview.transport, gated by canSuppliers (Transport lives under the suppliers module)", () => {
     const panel = code("components/dashboard/FinancialPositionPanel.tsx");
-    assert.match(panel, /canSuppliers \? \[\{ label: "Transport Payable", cdf: overview\.transport\.cdf, usd: overview\.transport\.usd,/);
+    // 2026-11-17: the USD figure is the USD VALUE of the whole balance (usdEquivalent) — it used to be the USD-denominated pool only, which read $0.00 beside a large FC balance.
+    // 2026-11-17 (USD-only rebuild): the panel shows overview.financialPosition's Transport row, shown only with canSuppliers; that row's USD is getTransportPayablePosition().usd (the General Report figure).
+    assert.match(panel, /r\.key === "transport" && canSuppliers/);
+    assert.match(code("lib/dashboardOverview.ts"), /transport: \{ usd: transport\.usd, unconvertedCdf: transport\.unconvertedCdf/);
   });
 });
 

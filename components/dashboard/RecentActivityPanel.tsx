@@ -64,7 +64,7 @@ export default function RecentActivityPanel({ rows, tz }: { rows: RecentActivity
                 same rows, same fields, never a squeezed desktop table (§15). */}
             <table className="dash-table recent-activity-table" style={{ tableLayout: "fixed", width: "100%" }}>
               <colgroup>
-                <col style={{ width: 92 }} /><col style={{ width: 66 }} /><col /><col style={{ width: 96 }} /><col style={{ width: 54 }} />
+                <col style={{ width: 104 }} /><col style={{ width: 62 }} /><col /><col style={{ width: 72 }} /><col style={{ width: 52 }} />
               </colgroup>
               <thead>
                 <tr>

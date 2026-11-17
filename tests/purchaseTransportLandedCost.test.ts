@@ -238,7 +238,7 @@ describe("source inspection — one canonical formula, reused, never a second ca
   test("lib/distribution.ts's direct-purchase Central Stock bucket also folds in transport via the same helper — the declarer-dispatch bucket is untouched (it already inherits transport through the snapshot)", () => {
     const src = code("lib/distribution.ts");
     assert.match(src, /import \{ transportInCurrency \} from "\.\/lineTransport";/);
-    assert.match(src, /const unitWithTransport = l\.unitCost \+ transportPerUnit\(l, l\.purchase\.currency, transportCurrency, l\.purchase\.exchangeRate \?\? null\);/);
+    assert.match(src, /const unitWithTransport = l\.unitCost \+ transportPerUnit\(l, l\.purchase\.currency, transportCurrency, l\.purchase\.exchangeRate \?\? rate\);/); // 2026-11-17: no saved rate → the active Finance rate (flagged), never dropped
     // The declarer-dispatch bucket enters at the line's own already-landed snapshot (which already
     // carries the PURCHASE's transport — see DeclarerDispatchLine's schema comment), so the
     // purchase transport is never folded in a second time there. What IS added on top, since

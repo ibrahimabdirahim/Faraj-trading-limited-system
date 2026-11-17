@@ -183,9 +183,9 @@ describe("7. business timezone", () => {
 // =============================================================================================
 describe("9. Dashboard → Cash Report navigation never changes the date", () => {
   test("every Dashboard link to the Cash Report carries no from/to and auto-generates with the empty filter set → cashTable's canonical default", () => {
-    for (const f of ["components/dashboard/FinancialPositionPanel.tsx", "components/dashboard/DashboardCashFlowPanel.tsx"]) {
+    for (const f of ["lib/financialPosition.ts", "components/dashboard/DashboardCashFlowPanel.tsx"]) { // the Financial Position panel's links live in lib/financialPosition.ts since the USD-only rebuild (2026-11-17)
       const src = codeOnly(read(f));
-      const links = [...src.matchAll(/href[=:]\s*"([^"]*slug=cash[^"]*)"/g)].map((m) => m[1]);
+      const links = [...src.matchAll(/(?:href[=:]|cash:)\s*"([^"]*slug=cash[^"]*)"/g)].map((m) => m[1]);
       assert.ok(links.length > 0, `${f} links to the cash report`);
       for (const l of links) { assert.equal(l, "/reports/operations?slug=cash&auto=1"); assert.doesNotMatch(l, /[?&](from|to)=/); }
     }

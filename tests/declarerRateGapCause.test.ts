@@ -2,6 +2,7 @@
 // Opening Goods line saved before 2026-10-19 has no exchange rate, which blanks the product's USD value BY DESIGN.
 // These tests pin that the app now says WHICH kind of record lacks the rate (and the supported correction), for
 // each source, while every figure, row, quantity and rule stays exactly as before (no invented/current-rate fallback).
+import { getActiveFinanceRate } from "../lib/rateResolution";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -52,7 +53,9 @@ describe("the unavailable USD valuation names its cause (real database)", () => 
     const g = await mine();
     assert.deepEqual(g.map((x) => [x.declarerName.slice(tag.length + 1), x.rows.length, x.totalQuantity]), [["A valued", 1, 10], ["B opening no rate", 1, 7], ["C purchase no rate", 1, 10], ["D price change no rate", 1, 10], ["E opening + purchase no rate", 1, 10]]);
     assert.deepEqual(g.map((x) => x.valueIn.CDF.complete), [true, true, true, true, true], "CDF always valued");
-    assert.deepEqual(g.map((x) => x.valueIn.USD.complete), [true, false, false, false, false], "USD: only the declarer with a rate on every line");
+    // 2026-11-17: with an active Finance rate every declarer is valued (rate-less lines as flagged Finance-rate estimates); with none, only the declarer with a rate on every line is.
+    const fb = await getActiveFinanceRate();
+    assert.deepEqual(g.map((x) => x.valueIn.USD.complete), fb ? [true, true, true, true, true] : [true, false, false, false, false], fb ? "USD: all valued — the rate-less ones at the Finance rate (estimated)" : "USD: only the declarer with a rate on every line");
   });
 
   test("the cause is the right kind of record for each production-shaped case; the valued declarer has none", async (t) => {
@@ -63,7 +66,8 @@ describe("the unavailable USD valuation names its cause (real database)", () => 
     assert.deepEqual(by(g, "C purchase no rate").rows[0].rateGap, ["purchase"]);
     assert.deepEqual(by(g, "D price change no rate").rows[0].rateGap, ["purchase"], "2026-11-16 FIFO: a Set New Price record no longer restarts the pool, so the missing rate is the PURCHASE layer beneath it");
     assert.deepEqual([...by(g, "E opening + purchase no rate").rows[0].rateGap].sort(), ["opening", "purchase"]);
-    assert.deepEqual(by(g, "B opening no rate").valueIn.USD.missingSources, ["opening"], "carried to the declarer's total cell");
+    const fb = await getActiveFinanceRate();
+    if (fb) assert.ok(by(g, "B opening no rate").valueIn.USD.estimatedRows >= 1, "with a Finance rate the gap is carried as an ESTIMATED row, not a missing source"); else assert.deepEqual(by(g, "B opening no rate").valueIn.USD.missingSources, ["opening"], "carried to the declarer's total cell");
   });
 
   test("no figure changed and nothing was invented: native values are exact, the other-currency value is null, never a current-rate guess", async (t) => {
@@ -71,7 +75,8 @@ describe("the unavailable USD valuation names its cause (real database)", () => 
     const g = await mine();
     assert.equal(by(g, "B opening no rate").valueIn.CDF.total, 6_300, "7 × 900 CDF");
     assert.equal(by(g, "B opening no rate").rows[0].valueAtPurchaseRates.USD, null);
-    assert.equal(by(g, "B opening no rate").valueIn.USD.total, 0, "an incomplete valuation is shown as unavailable, never a partial number");
+    const fb = await getActiveFinanceRate();
+    if (fb) assert.ok(Math.abs(by(g, "B opening no rate").valueIn.USD.total - 6_300 / fb) < 1e-6); else assert.equal(by(g, "B opening no rate").valueIn.USD.total, 0, "an incomplete valuation is shown as unavailable, never a partial number");
     assert.equal(by(g, "A valued").valueIn.USD.total, 10_000 / 2_800, "10 × 1,000 CDF at its own 2,800");
   });
 });

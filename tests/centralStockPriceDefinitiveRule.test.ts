@@ -132,7 +132,8 @@ describe("source-level protection — the Central Stock Price can never silently
     // CSV / Excel / PDF exports render getReportTable's rows; the reports module is the only price-bearing input.
     for (const f of ["app/api/reports/[type]/csv/route.ts", "app/api/reports/[type]/excel/route.ts", "app/api/reports/[type]/pdf/route.ts"]) assert.doesNotMatch(code(f), /baseCost|calculateCentralStockPrice|computeMovingAverageCosts|stockCosting/, f);
     // The Central Stock report's cells are the rows' own stockValueUsd/stockValueCdf.
-    assert.match(code("lib/reports.ts"), /const rows = rows_\.map\(\(r\) => \[r\.productName, r\.stockValueUsd, r\.stockValueCdf, r\.available, r\.goodsValueCdf, r\.dispatchTransportValueCdf, r\.goodsValueUsd, r\.dispatchTransportValueUsd\]\);/, "the first three columns are unchanged; the 2026-10-01 breakdown is appended");
+    // 2026-11-17: the report's cells are the rows' own stockValueUsd/stockValueCdf, "—" where the shared rule (centralLandedValue) says the value is not backed by a recorded rate.
+    assert.match(code("lib/reports.ts"), /const rows = rows_\.map\(\(r\) => \[r\.productName, cell\(r, "USD", r\.stockValueUsd\), cell\(r, "CDF", r\.stockValueCdf\), r\.available,/); assert.match(code("lib/reports.ts"), /centralTotal\(rows_, "USD"\)/);
     // The reader: Central Stock's unit cost is the engine's result; the base-cost fallback exists only for a product with no costed history at all.
     assert.match(code("lib/distribution.ts"), /const unit: StockUnitCost = average\?\.unitCost \?\? \{\n\s+native: p\.baseCost,/);
   });

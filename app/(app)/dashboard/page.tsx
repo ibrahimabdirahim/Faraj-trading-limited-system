@@ -186,6 +186,8 @@ export default async function DashboardPage() {
   // second permission concept.
   const canDeclarers = canSuppliers;
 
+  // The instant the position panels' snapshot was read, shown in the business timezone so current balances are never mistaken for period figures.
+  const snapshotAt = new Date().toISOString();
   const greeting = getGreeting(tz);
   const dateLabel = formatLocalDateLabel(tz);
   // THE canonical cash window (getCanonicalCashWindow — the exact window getAvailableCash /
@@ -210,8 +212,8 @@ export default async function DashboardPage() {
           image's own composition (2026-09-16 "Dashboard UI Rebuild"). */}
       <div className="dash-content-row r1">
         <DashboardCashFlowPanel tz={tz} currentFrom={cashWindow.fromInput} currentTo={cashWindow.toInput} currentLabel={cashWindow.label} />
-        <FinancialPositionPanel overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} />
-        {canInventory && <InventoryPositionPanel overview={overview} />}
+        <FinancialPositionPanel overview={overview} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} asOf={snapshotAt} tz={tz} />
+        {canInventory && <InventoryPositionPanel overview={overview} asOf={snapshotAt} tz={tz} />}
       </div>
 
       {/* Row 2 — Top Performing Branches (larger, ~8/12 columns) | Recent Activity (smaller,

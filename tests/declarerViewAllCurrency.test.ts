@@ -104,9 +104,13 @@ describe("View All follows the selected display currency", () => {
     const q = await declarer("JEDO"); const e = await product("e-norate");
     await buy(q, e, "2026-10-07", 20, 800, "CDF", null);
     const g = (await getDeclarerStockByDeclarer()).find((x) => x.declarerId === q)!; const r = g.rows[0];
-    assert.deepEqual(declarerPurchasePriceIn(r, "USD"), { text: "—", unavailable: true }); assert.equal(declarerLandedCostIn(r, "USD").text, "—"); assert.match(declarerLandedCostIn(r, "USD").note ?? "", /no saved exchange rate/);
-    assert.equal(declarerPurchasePriceIn(r, "CDF").text, "800 FC"); assert.equal(declarerLandedCostIn(r, "CDF").text, "800 FC"); assert.equal(declarerExtraIn(r, "declarationFee", "USD"), "—");
-    const sheet = buildDeclarerStockExport({ group: g, currency: "USD", generatedAt: "now" }); assert.equal(sheet.rows[0][4], "—"); assert.match(sheet.subtitle, /no saved exchange rate/);
+    // 2026-11-17 owner rule: a saved rate wins; with none the ACTIVE Finance rate (carried on the layer as fallbackRate) is used and the cell is flagged "*"; with NO Finance rate either the cell stays "—".
+    const bare = { ...r, layers: r.layers.map((l) => ({ ...l, fallbackRate: null })) }; // no Finance rate available
+    assert.deepEqual(declarerPurchasePriceIn(bare, "USD"), { text: "—", unavailable: true }); assert.equal(declarerLandedCostIn(bare, "USD").text, "—"); assert.match(declarerLandedCostIn(bare, "USD").note ?? "", /no saved exchange rate/);
+    assert.equal(declarerPurchasePriceIn(r, "CDF").text, "800 FC"); assert.equal(declarerLandedCostIn(r, "CDF").text, "800 FC"); assert.equal(declarerExtraIn(bare, "declarationFee", "USD"), "—");
+    const fbRate = r.layers[0].fallbackRate;
+    if (fbRate) { assert.equal(declarerPurchasePriceIn(r, "USD").text, `${unitMoney(800 / fbRate, "USD")}*`); assert.match(declarerLandedCostIn(r, "USD").note ?? "", /active Finance exchange rate \(fallback\)/); }
+    const sheet = buildDeclarerStockExport({ group: { ...g, rows: [bare] }, currency: "USD", generatedAt: "now" }); assert.equal(sheet.rows[0][4], "—"); assert.match(sheet.subtitle, /no saved exchange rate/);
   });
 
   test("9 the DOWNLOAD (all products and one product) shows exactly the cells of the screen, in the selected currency, with the currency named in the headers", async (t) => {

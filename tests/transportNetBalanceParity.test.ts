@@ -11,7 +11,7 @@ import fs from "node:fs";
 import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getTransportPayableRows, getTransportBalance, foldTransportByDriver, applyDriverOpeningBalance, getDriverOtherPayments, foldDriverOtherPayments, splitSavedTransportPayments, buildTransporterStatement } from "../lib/transport";
-import { getDrivers, getDriverProfile } from "../lib/drivers";
+import { getDrivers, getDriverProfile, getTransportPayablePosition } from "../lib/drivers";
 import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
 import { getDashboardOverview } from "../lib/dashboardOverview";
 
@@ -148,9 +148,12 @@ describe("one driver outstanding on every screen and report", () => {
     assert.equal(bal.cdf - base.bal.cdf + 0, -(await obligationNet("CDF")) + 0, "getTransportBalance CDF");
     assert.equal(bal.usd - base.bal.usd + 0, -(await obligationNet("USD")) + 0, "getTransportBalance USD");
     const overview = await getDashboardOverview();
-    assert.deepEqual([overview.transport.cdf, overview.transport.usd], [bal.cdf, bal.usd], "Dashboard = getTransportBalance");
+    // 2026-11-17: Dashboard = General Report = the sum of every driver's final balance (getTransportPayablePosition); getTransportBalance stays the wider company basis
+    const pos = await getTransportPayablePosition();
+    assert.deepEqual([overview.transport.cdf, overview.transport.usd], [pos.nativeCdf, pos.nativeUsd], "Dashboard = the drivers' sum");
     const summary = await getManagementSummary(); const usd = await getGeneralReportUsd(summary);
-    assert.deepEqual([summary.transport.cdf, summary.transport.usd], [bal.cdf, bal.usd], "General Report summary = getTransportBalance");
+    assert.deepEqual([summary.transport.cdf, summary.transport.usd], [pos.nativeCdf, pos.nativeUsd], "General Report summary = the drivers' sum");
+    assert.equal(overview.transport.usdEquivalent, usd.transport, "Dashboard Transport Payable USD = General Report Transport");
     const generalRow = (await getReportTable("general", {})).rows.find((r) => r[0] === "Transport")!;
     const cell = String(generalRow[1]); assert.ok(Math.abs((cell.startsWith("(") ? -1 : 1) * num(cell.replace(/[()]/g, "")) - usd.transport) < 0.01, "General Report row = getGeneralReportUsd().transport");
   });

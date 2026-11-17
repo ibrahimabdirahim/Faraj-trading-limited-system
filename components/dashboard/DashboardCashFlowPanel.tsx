@@ -45,6 +45,10 @@ function dailyNet(rows: { date: string; inCdf: number; outCdf: number; inUsd: nu
 // plain sums over the already-fetched ledger rows for the chosen window, the same arithmetic the
 // Reports Center's own table footer ("Cash at Hand" = last row's running balance) already relies
 // on — not a new formula.
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// "2026-11-11" → "Nov 11" (the string is already a business date — never parsed through Date).
+const shortDay = (ymd: string): string => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd); return m ? `${MONTHS_SHORT[Number(m[2]) - 1] ?? ""} ${Number(m[3])}` : ymd; };
+
 export default function DashboardCashFlowPanel({ tz, currentFrom, currentTo, currentLabel }: { tz: string; currentFrom: string; currentTo: string; currentLabel: string }) {
   const [win, setWin] = useState<Window>("current");
   const [currency, setCurrency] = useState<Currency>("USD");
@@ -131,17 +135,21 @@ export default function DashboardCashFlowPanel({ tz, currentFrom, currentTo, cur
               crit=net outflow day), scaled against this window's own largest single-day
               magnitude. Hidden on desktop (.dash-cashflow-chart, app/globals.css). */}
           <div className="dash-cashflow-chart" aria-hidden="true">
-            {byDay.map((d) => (
+            {byDay.map((d, i) => (
               <div key={d.date} className="dash-cashflow-bar-col">
-                <div
-                  className="dash-cashflow-bar"
-                  style={{ height: `${Math.max(4, (Math.abs(d.net) / maxAbs) * 100)}%`, background: d.net < 0 ? "var(--crit)" : "var(--good)" }}
-                  title={`${d.date}: ${amt(d.net)} ${currency}`}
-                />
+                <div className="dash-cashflow-bar-slot">
+                  <div
+                    className="dash-cashflow-bar"
+                    style={{ height: `${Math.max(4, (Math.abs(d.net) / maxAbs) * 100)}%`, background: d.net < 0 ? "var(--crit)" : "var(--good)" }}
+                    title={`${d.date}: ${amt(d.net)} ${currency}`}
+                  />
+                </div>
+                {/* Axis label (desktop chart, 2026-11-17 redesign): "Nov 11" from the business-date string — plain text, no Date parsing; thinned out on long windows. */}
+                <span className="dash-cashflow-bar-label">{i % Math.max(1, Math.ceil(byDay.length / 8)) === 0 ? shortDay(d.date) : ""}</span>
               </div>
             ))}
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, flex: 1, alignContent: "center" }}>
+          <div className="cf-stats">
             {[
               { label: "Cash In", value: cashIn, color: "var(--good)" },
               { label: "Cash Out", value: cashOut, color: "var(--crit)" },
@@ -151,9 +159,9 @@ export default function DashboardCashFlowPanel({ tz, currentFrom, currentTo, cur
               // own net (a windowed ledger starts at 0) and is never called a cash position.
               { label: isCurrent ? CASH_POSITION_LABEL : "Period Closing (not Available Cash)", value: runningBalance, color: runningBalance < 0 ? "var(--crit)" : "var(--text)" },
             ].map((s) => (
-              <div key={s.label} style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 9, color: "var(--muted)", fontWeight: 600, textTransform: "uppercase", letterSpacing: ".02em" }}>{s.label}</div>
-                <div className="num" style={{ fontSize: 14, fontWeight: 700, color: s.color }}>{amt(s.value)} <span className="unit">{currency}</span></div>
+              <div key={s.label} className="cf-stat">
+                <div className="cf-stat-label">{s.label}</div>
+                <div className="num cf-stat-val" style={{ color: s.color }}>{amt(s.value)} <span className="unit">{currency}</span></div>
               </div>
             ))}
           </div>

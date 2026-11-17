@@ -304,6 +304,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     });
 
     let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
+    // Report notes (the General Report's management view of the party rows) — same lines as the screen, Print, Excel and CSV.
+    if ((table.notes?.length ?? 0) > 0) {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...muted);
+      for (const note of table.notes!) {
+        const wrapped = doc.splitTextToSize(note, pageWidth - 20) as string[];
+        if (y + wrapped.length * 3.6 > pageHeight - FOOTER_RESERVE) { doc.addPage(); drawHeader(doc, headerOpts); y = topMargin; doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...muted); }
+        doc.text(wrapped, 10, y); y += wrapped.length * 3.6 + 1.5;
+      }
+      y += 4;
+    }
 
     for (const sec of [table.supplierSection, table.branchPerformance, table.missingReportsPanel, table.branchGoodsSection, table.expenseBalanceSection]) {
       if (!sec) continue;

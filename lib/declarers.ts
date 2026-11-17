@@ -308,6 +308,8 @@ export type DeclarerLayerView = {
   key: string; kind: "purchase" | "opening" | "adjustment"; date: string; supplierName: string; invoiceNumber: string; purchaseId: string | null; purchaseLineId: string | null;
   originalQuantity: number; remaining: number; consumed: number;
   unitCost: number; declarationFee: number; transportCost: number; landedUnitCost: number; currency: string; exchangeRate: number | null; costKnown: boolean; valueRemaining: number;
+  // The active Finance → Exchange Rate when the row was loaded (2026-11-17 owner rule): used by the View All / detail / download unit prices ONLY for a layer with no saved rate (flagged there), never written back.
+  fallbackRate?: number | null;
 };
 export type DeclarerStockRow = {
   productId: string; productName: string; unit: string;
@@ -380,11 +382,11 @@ export async function loadDeclarerFifoInputs(declarerIds: string[], client: Pris
 }
 
 const toDisplay = (c: string): DisplayCurrency => (c === "USD" ? "USD" : "CDF");
-export function declarerLayerViews(result: FifoResult, onlyRemaining = true): DeclarerLayerView[] {
+export function declarerLayerViews(result: FifoResult, onlyRemaining = true, fallbackRate: number | null = null): DeclarerLayerView[] {
   return result.layers.filter((l) => (onlyRemaining ? l.remaining > 0 : true)).map((l) => ({
     key: l.key, kind: l.kind, date: fmtDateInput(l.date), supplierName: l.refs.supplierName ?? "", invoiceNumber: l.refs.invoiceNumber ?? "", purchaseId: l.refs.purchaseId ?? null, purchaseLineId: l.refs.purchaseLineId ?? null,
     originalQuantity: l.quantity, remaining: l.remaining, consumed: l.consumed, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: l.quantity > 0 ? l.transportCost / l.quantity : 0,
-    landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, valueRemaining: layerRemainingValue(l),
+    landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, valueRemaining: layerRemainingValue(l), fallbackRate,
   }));
 }
 
@@ -419,7 +421,7 @@ export function declarerStockRowFromFifo(productId: string, product: { name: str
     supplierPrice: dominant?.supplierPrice ?? 0, declarationFee: dominant?.declarationFee ?? 0, transportCost: dominant?.transportCost ?? 0, landedCost: unitCost, landedCurrency: currency,
     stockValueCdf: nativeByCurrency.CDF + (convertOneWay(nativeByCurrency.USD, "USD", rate) ?? 0) + 0, stockValueUsd: nativeByCurrency.USD + (convertOneWay(nativeByCurrency.CDF, "CDF", rate) ?? 0) + 0,
     valueAtPurchaseRates, rateGap, valueAtCompanyRate, slices: sliceRows, mixedCurrency: mixed, nativeByCurrency,
-    layers: declarerLayerViews(result), unknownCostQuantity: unknownCostQuantity(result), deficitQuantity: result.deficit, priceSet,
+    layers: declarerLayerViews(result, true, rate), unknownCostQuantity: unknownCostQuantity(result), deficitQuantity: result.deficit, priceSet,
   };
 }
 

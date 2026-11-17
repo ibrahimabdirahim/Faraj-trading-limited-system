@@ -2,6 +2,7 @@
 // One declarer, one product: two CDF purchases entered at different recorded rates, a voided CDF
 // purchase (excluded), an approved dispatch (partial depletion), then a USD purchase of a second product.
 // Every expected figure below is computed independently from the fixture's own numbers.
+import { getActiveFinanceRate } from "../lib/rateResolution";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
@@ -91,7 +92,10 @@ describe("purchase-rate valuation on persisted records", () => {
       assert.equal(after.stockValue, before.stockValue, "native CDF valuation unchanged");
       assert.equal(after.valueAtPurchaseRates.USD, null, "a pool line without a rate → unavailable, never A's rate stretched over B");
       const group = (await getDeclarerStockByDeclarer()).find((g) => g.declarerId === fx!.declarerId)!;
-      assert.deepEqual([group.valueIn.USD.complete, group.valueIn.USD.unconvertibleRows, valuationCell(group.valueIn.USD, money).text], [false, 1, "—"]);
+      // 2026-11-17: with an active Finance rate the rate-less pool is valued at it (estimated, flagged); with none it is unavailable. The row's own saved-rate value stays null either way.
+      const fb = await getActiveFinanceRate();
+      if (fb) assert.deepEqual([group.valueIn.USD.complete, group.valueIn.USD.unconvertibleRows, group.valueIn.USD.estimatedRows >= 1], [true, 0, true]);
+      else assert.deepEqual([group.valueIn.USD.complete, group.valueIn.USD.unconvertibleRows, valuationCell(group.valueIn.USD, money).text], [false, 1, "—"]);
       assert.equal(group.valueIn.CDF.complete, true, "the CDF view is unaffected — the USD pool still has its own rate");
       // Changing B's rate to a new value re-expresses ONLY B's contribution.
       await prisma.supplierPurchase.update({ where: { id: fx!.purchaseIds[1] }, data: { exchangeRate: 3_500 } });

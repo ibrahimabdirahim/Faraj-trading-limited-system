@@ -2,6 +2,7 @@
 // Real database, tagged fixtures, EXPECTED VALUES CALCULATED BY HAND (comments show the arithmetic) —
 // not derived from the production helpers. Switching CDF <-> USD must keep the same declarers, order,
 // product counts and quantities; only the monetary valuation changes, at each purchase's OWN rate.
+import { getActiveFinanceRate } from "../lib/rateResolution";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
@@ -67,7 +68,11 @@ describe("every declarer stays in both views (real database)", () => {
     // 2 usd-rate: 5 × (20+2) = 110 USD → CDF 110 × 2,900 = 319,000
     near(by("2 usd-rate").valueIn.USD.total, 110); near(by("2 usd-rate").valueIn.CDF.total, 319_000);
     // 3 usd-no-rate: 4 × 10 = 40 USD; CDF unavailable (no recorded rate) — never invented
-    near(by("3 usd-no-rate").valueIn.USD.total, 40); assert.equal(by("3 usd-no-rate").valueIn.CDF.complete, false); assert.equal(by("3 usd-no-rate").valueIn.CDF.total, 0);
+    // 2026-11-17: no saved rate → the active Finance rate (estimated, flagged); with none the other currency is unavailable.
+    const fb = await getActiveFinanceRate();
+    near(by("3 usd-no-rate").valueIn.USD.total, 40);
+    if (fb) { assert.equal(by("3 usd-no-rate").valueIn.CDF.complete, true); near(by("3 usd-no-rate").valueIn.CDF.total, 40 * fb); assert.ok(by("3 usd-no-rate").valueIn.CDF.estimatedRows >= 1); }
+    else { assert.equal(by("3 usd-no-rate").valueIn.CDF.complete, false); assert.equal(by("3 usd-no-rate").valueIn.CDF.total, 0); }
     // 4 mixed: P1 2 × 5,000 = 10,000 CDF @3,000 = 3.3333 USD; P2 3 × 10 = 30 USD @2,500 = 75,000 CDF
     near(by("4 mixed").valueIn.CDF.total, 10_000 + 75_000); near(by("4 mixed").valueIn.USD.total, 10_000 / 3_000 + 30);
     // 5: 15 × 1,000 = 15,000 CDF → USD 15,000 / 2,800
@@ -78,14 +83,15 @@ describe("every declarer stays in both views (real database)", () => {
     if (!dbAvailable) return t.skip(skipReason);
     const g = await mine();
     const cdf = g.filter((x) => x.valueIn.CDF.complete), usd = g.filter((x) => x.valueIn.USD.complete);
-    assert.equal(cdf.length, 4); assert.equal(usd.length, 5, "USD view values all five → no partial label");
-    near(cdf.reduce((a, x) => a + x.valueIn.CDF.total, 0), 11_000 + 319_000 + 85_000 + 15_000);
+    const fb = await getActiveFinanceRate();
+    assert.equal(cdf.length, fb ? 5 : 4); assert.equal(usd.length, 5, "USD view values all five → no partial label");
+    near(cdf.reduce((a, x) => a + x.valueIn.CDF.total, 0), 11_000 + 319_000 + 85_000 + 15_000 + (fb ? 40 * fb : 0));
     near(usd.reduce((a, x) => a + x.valueIn.USD.total, 0), 11_000 / 2_800 + 110 + 40 + (10_000 / 3_000 + 30) + 15_000 / 2_800);
     for (const x of g) for (const cur of ["CDF", "USD"] as const) { // dialog rows sum to the table figure
       const rowsSum = x.rows.reduce((a, r) => a + (r.valueAtPurchaseRates[cur] ?? NaN), 0);
-      if (x.valueIn[cur].complete) near(rowsSum, x.valueIn[cur].total, 1e-6);
+      if (x.valueIn[cur].complete && x.valueIn[cur].estimatedRows === 0) near(rowsSum, x.valueIn[cur].total, 1e-6); // groups with Finance-rate estimates have no saved-rate row value to sum
     }
-    const cell = valuationCell(g[2].valueIn.CDF, money); assert.equal(cell.text, "—"); assert.equal(cell.missing, true);
+    const cell = valuationCell(g[2].valueIn.CDF, money); if (fb) { assert.equal(cell.missing, false); assert.match(cell.note ?? "", /current company exchange rate/); } else { assert.equal(cell.text, "—"); assert.equal(cell.missing, true); }
   });
 
   test("history stays fixed when a newer purchase at another rate is recorded for a different product", async (t) => {

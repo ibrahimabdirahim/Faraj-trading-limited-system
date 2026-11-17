@@ -8,11 +8,12 @@ import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoods
 import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
 import { getDeclarerStockByDeclarer, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
+import { centralTotal, centralLandedValue } from "./centralStockDisplay";
 import { getCurrentExchangeRate } from "./currencySettlement";
-import { convertOneWay } from "./currencySettlementMath";
-import { getTransportBalance, type TransportHistoricalBreakdown } from "./transport";
-import { getDriversOutstandingHistorical, generalReportTransportUsd, generalReportTransportUnconvertedCdf } from "./drivers";
+import { type TransportHistoricalBreakdown } from "./transport";
+import { getTransportPayablePosition, generalReportTransportUnconvertedCdf } from "./drivers";
 import type { RateUsage } from "./rateResolution";
+import { partyManagement, type FpAccount, type PartyManagement } from "./financialPosition";
 import { getExpenseReportEndingBalances, getExpenseEndingBalanceBreakdown, type ExpenseHistoricalBreakdown } from "./expenses";
 import { getConfiguredTimezone } from "./timezone";
 import { fmtDateInput, todayInZone, roundCents } from "./format";
@@ -54,6 +55,10 @@ export type ManagementSummary = {
   // Declarers left out of declarerStock because part of their stock has no saved rate into that currency: their native CDF stock (so the report can NAME it as unconverted
   // instead of silently dropping it) and how many declarers each currency left out. Never converted at today's rate.
   declarerStockNotValued: { cdfNative: number; declarersUsd: number; declarersCdf: number };
+  // Central products left out of a currency's total because no recorded historical rate backs their value in it (same rule as Inventory); `cdfNative` = the native CDF value of those left out of USD, named as unconverted.
+  centralStockNotValued: { cdfNative: number; productsUsd: number; productsCdf: number };
+  // Central products whose value includes a part valued at the active Finance → Exchange Rate (no saved rate) — included in centralStock above, flagged here (2026-11-17).
+  centralStockFallback: { productsUsd: number; productsCdf: number };
   // All-time approved Head Office/company expenses (getApprovedCompanyExpensesTotal,
   // lib/metrics.ts) — deliberately NOT branch Daily Report expenses, which are a different figure
   // already shown elsewhere (Finance page); this dashboard's "Expenses" card mirrors what the
@@ -75,6 +80,8 @@ export type ManagementSummary = {
   // summed from each canonical fold's own unconvertedCdf (never re-derived here). The USD-only
   // General Report states these amounts outright instead of silently leaving them out.
   unconvertedCdf: { suppliers: number; branches: number; customers: number; declarers: number };
+  // Which accounts those unconverted CDF amounts belong to (name + signed CDF) — identifies the contributors to the General Report's estimated management view.
+  unconvertedAccounts?: { suppliers: FpAccount[]; branches: FpAccount[]; customers: FpAccount[]; declarers: FpAccount[] };
 };
 
 // `branchIds` (optional) narrows the Branches card to a branch-restricted viewer's own assigned
@@ -101,7 +108,7 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     getCentralBranch(),
     getApprovedCompanyExpensesTotal(),
     getOverallCashCollected(),
-    getTransportBalance(),
+    getTransportPayablePosition(),
   ]);
   const [centralStockRows, cash] = await Promise.all([
     centralBranch ? getWarehouseStockRowsForWarehouses([centralBranch.id]) : Promise.resolve(new Map()),
@@ -113,6 +120,7 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
   const customers = sumBalances(customerBalances);
   const declarers = sumBalances(declarerBalances);
   const sumUnconvertedCdf = (rows: { unconvertedCdf: number }[]) => rows.reduce((a, r) => a + r.unconvertedCdf, 0);
+  const namedUnconverted = (rows: { name: string; unconvertedCdf: number }[]): FpAccount[] => rows.filter((r) => r.unconvertedCdf !== 0).map((r) => ({ name: r.name, cdf: r.unconvertedCdf }));
 
   // 2026-09-18 "Final Stock Currency Report Structure + Historical FX Valuation" — cdf/usd are
   // each a real, historically-correct total, summed directly from every product row's own
@@ -120,14 +128,18 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
   // already computed using the applicable HISTORICAL purchase exchange rate, never today's rate;
   // see that function's own comments). No separate "Combined (≈USD)"/today's-rate figure exists
   // any more — these two sums ARE the two rows ("— FC"/"— USD") the General Report shows.
-  let centralStockCdf = 0, centralStockUsd = 0;
-  for (const rows of centralStockRows.values()) {
-    for (const r of rows) { centralStockCdf += r.stockValueCdf; centralStockUsd += r.stockValueUsd; }
-  }
+  // 2026-11-17 (system-wide reconciliation): the SAME Central Stock rule as Inventory / the Central Stock Report / the Dashboard (centralTotal): a product with no recorded historical rate into a currency is
+  // left out of that currency's total and counted — never summed at a today's-rate figure — and the CDF value of the products left out of USD is reported as unconverted, not dropped silently.
+  const allCentralRows = [...centralStockRows.values()].flat();
+  const ctUsd = centralTotal(allCentralRows, "USD"), ctCdf = centralTotal(allCentralRows, "CDF");
+  const centralStockCdf = ctCdf.total, centralStockUsd = ctUsd.total;
+  const centralNotValuedCdfNative = allCentralRows.filter((r) => r.available !== 0 && centralLandedValue(r, "USD") === null).reduce((a, r) => a + r.stockValueCdf, 0) + 0;
 
   return {
     suppliers, branches, customers, declarers,
     centralStock: { cdf: centralStockCdf, usd: centralStockUsd },
+    centralStockNotValued: { cdfNative: centralNotValuedCdfNative, productsUsd: ctUsd.unvalued, productsCdf: ctCdf.unvalued },
+    centralStockFallback: { productsUsd: ctUsd.fallback, productsCdf: ctCdf.fallback },
     // declarerStock.cdf/usd — the Inventory valuation (see the type's comment): complete declarers only, per currency.
     declarerStock: {
       cdf: declarerStock.filter((g) => g.valueIn.CDF.complete).reduce((a, g) => a + g.valueIn.CDF.total, 0) + 0,
@@ -139,7 +151,9 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
     },
     expenses: { cdf: expenses.cdf, usd: expenses.usd },
     cash: { cdf: cash.cdf, usd: cash.usd },
-    transport: { cdf: transport.cdf, usd: transport.usd },
+    // Transport Payable (owner decision 2026-11-17): the General Report rule (sum of the drivers' balances) — the SAME position the Dashboard shows (lib/drivers.ts getTransportPayablePosition).
+    transport: { cdf: transport.nativeCdf, usd: transport.nativeUsd },
+    unconvertedAccounts: { suppliers: namedUnconverted(supplierBalances), branches: namedUnconverted(branchBalances), customers: namedUnconverted(customerBalances), declarers: namedUnconverted(declarerBalances) },
     unconvertedCdf: { suppliers: sumUnconvertedCdf(supplierBalances), branches: sumUnconvertedCdf(branchBalances), customers: sumUnconvertedCdf(customerBalances), declarers: sumUnconvertedCdf(declarerBalances) },
   };
 }
@@ -161,6 +175,8 @@ export type GeneralReportUsd = {
   // Suppliers/Branches/Customers/Declarers: ManagementSummary.unconvertedCdf (no STORED rate on the
   // transaction or opening balance — independent of today's rate). The other five: the whole CDF
   // pool when no CURRENT rate is configured. The two groups never overlap, so nothing is counted twice.
+  // Management exposure of the four party rows (see lib/financialPosition.ts partyManagement): accounting USD (= the row above), unconverted CDF, ≈ estimated USD at the Finance rate, consolidated USD.
+  management: { suppliers: PartyManagement; branches: PartyManagement; customers: PartyManagement; declarers: PartyManagement };
   unconvertedCdf: { suppliers: number; branches: number; customers: number; declarers: number; centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number };
 };
 
@@ -201,11 +217,11 @@ export async function getGeneralReportExpenses(scope: { range?: { from: Date; to
 
 export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { range?: { from: Date; to: Date }; branchIds?: string[] }): Promise<GeneralReportUsd> {
   const rate = await getCurrentExchangeRate();
-  const toUsd = (amount: CurrencyAmount) => amount.usd + (convertOneWay(amount.cdf, "CDF", rate?.rate ?? null) ?? 0);
-  const suppliers = summary.suppliers.usd;
-  const branches = summary.branches.usd;
-  const customers = summary.customers.usd;
-  const declarers = summary.declarers.usd;
+  // 2026-11-17 (owner decision): the party rows are the Dashboard Financial Position's rows — USD at the saved rates + CDF with no saved rate at the active Finance rate (lib/financialPosition.ts partyUsd);
+  // only what has neither stays in unconvertedCdf below.
+  // The party rows stay on the SAVED-RATE basis, i.e. each row equals its detailed report's Total USD; what has no saved rate is in unconvertedCdf below. The Dashboard's Financial Position (USD) is the
+  // consolidated valuation that also values that CDF at the active Finance rate (lib/financialPosition.ts) — its difference from these rows is exactly its labelled fallback amount.
+  const suppliers = summary.suppliers.usd, branches = summary.branches.usd, customers = summary.customers.usd, declarers = summary.declarers.usd;
   const centralStock = summary.centralStock.usd;
   const declarerStock = summary.declarerStock.usd;
   // Expenses: the Expense Report's final Ending Balances (getGeneralReportExpenses above), whether or not a scope is passed.
@@ -223,14 +239,12 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
   // Approved obligations with no driver and the company-wide Transport Opening Balance are NOT added; that function reports them separately. Each driver's CDF obligation is valued at the
   // rate saved on its source Declarer Dispatch (never the current company rate); a driver opening / Other payment at the labelled Finance fallback; CDF with no rate is reported in
   // `unconvertedCdf`, not converted.
-  const historicalTransport = await getDriversOutstandingHistorical();
+  const transportPosition = await getTransportPayablePosition();
+  const historicalTransport = transportPosition.historical;
   // Company perspective (owner rule 2026-11-05): −(the sum of the drivers' signed balances) — a driver credit is a positive amount, a driver Faraj owes is negative (see generalReportTransportUsd).
-  const transport = generalReportTransportUsd(historicalTransport);
-  // With no current rate, a stock row's `.cdf` is exactly its CDF-native value (the USD→CDF side of
-  // the fallback also converted nothing) and its `.usd` exactly its USD-native value — so `.cdf` IS
-  // the amount the USD figure left out. Expenses/Cash/Transport's `.cdf` is their real CDF pool.
+  const transport = transportPosition.usd;
+  // Central / Declarer Stock: what the USD figure leaves out is the native CDF of what has no recorded historical rate (centralStockNotValued / declarerStockNotValued) — independent of today's rate.
   const rateMissing = !rate || !(rate.rate > 0);
-  const left = (amount: CurrencyAmount) => (rateMissing ? amount.cdf : 0);
   return {
     suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport,
     // Variance — a plain USD sum-check across every row above, never a new accounting rule (same
@@ -239,12 +253,14 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
     // Variance = the sum of the rows AS DISPLAYED (each to the cent), so the page, Print, PDF, Excel and CSV always add up exactly.
     variance: roundCents([suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport].reduce((a, v) => a + roundCents(v), 0)),
     rateMissing,
+    management: (() => { const a = summary.unconvertedAccounts; const m = (usdV: number, unc: number, accts?: FpAccount[]) => partyManagement({ usd: usdV, unconvertedCdf: unc, accounts: accts }, rate?.rate ?? null);
+      return { suppliers: m(summary.suppliers.usd, summary.unconvertedCdf.suppliers, a?.suppliers), branches: m(summary.branches.usd, summary.unconvertedCdf.branches, a?.branches), customers: m(summary.customers.usd, summary.unconvertedCdf.customers, a?.customers), declarers: m(summary.declarers.usd, summary.unconvertedCdf.declarers, a?.declarers) }; })(),
     historicalMissing: { expenses: scopedExpenses.missing, transport: historicalTransport.missing, cash: historicalCash.missing },
     // Which records were valued at the ACTIVE Finance rate because they carry no rate of their own (identified, never silent) and how much CDF each rate level valued.
     rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage }, cash: { fallback: historicalCash.fallback } },
     unconvertedCdf: {
       suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
-      centralStock: left(summary.centralStock), declarerStock: summary.declarerStockNotValued.cdfNative, expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: generalReportTransportUnconvertedCdf(historicalTransport) + 0,
+      centralStock: summary.centralStockNotValued.cdfNative, declarerStock: summary.declarerStockNotValued.cdfNative, expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: generalReportTransportUnconvertedCdf(historicalTransport) + 0,
     },
   };
 }

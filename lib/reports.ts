@@ -4,7 +4,8 @@ import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchPro
 import { getExpenseCategoryBalances, getExpenseEndingBalanceBreakdown } from "./expenses";
 import { getActiveFinanceRate } from "./rateResolution";
 import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "./cashReportLabels";
-import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { managementExposureLines } from "./financialPosition";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -15,6 +16,7 @@ import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, r
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
+import { centralLandedValue, centralTotal } from "./centralStockDisplay";
 import { getDriversOutstandingHistorical, generalReportTransportUsd } from "./drivers";
 import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, foldTransportTotals, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
 import { getDeclarerStockByDeclarer, getDeclarersWithBalances } from "./declarers";
@@ -558,6 +560,8 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   return {
     slug: "general", title: "Faraj General Report", subtitle: scope.subtitle,
     generatedAt: new Date(), columns, rows, totals: ["Variance", fmtUsdCell(usd.variance)], numericCols: [1],
+    // 2026-11-17: the separate management view of the party rows (Accounting USD / Unconverted CDF / ≈ Estimated USD / Consolidated USD) — never part of the rows or the Variance above.
+    notes: managementExposureLines(usd.management, ["suppliers", "branches", "customers", "declarers"], { usd: fmtUsdCell, cdf: fmtCdfCell }),
     resolvedFrom: range?.from, resolvedTo: range?.to,
   };
 }
@@ -737,20 +741,26 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
   // Stock Value USD/CDF stay at [1]/[2] for every existing reader of this table.
   const columns = ["Product", "Stock Value USD", "Stock Value CDF", "Quantity", "Goods Value CDF", "Dispatch Transport CDF", "Goods Value USD", "Dispatch Transport USD"];
 
-  const rows = rows_.map((r) => [r.productName, r.stockValueUsd, r.stockValueCdf, r.available, r.goodsValueCdf, r.dispatchTransportValueCdf, r.goodsValueUsd, r.dispatchTransportValueUsd]);
+  // 2026-11-17 (system-wide reconciliation): ONE Central Stock valuation rule everywhere — lib/centralStockDisplay.ts centralLandedValue / centralTotal, the rule the Inventory screen, its downloads and the
+  // Dashboard already use. A product whose value in a currency is not backed by a recorded historical rate for every inflow (rateGapUsd / rateGapCdf) shows "—" in that currency's columns and is left out
+  // of that currency's total (counted in the subtitle) — it used to be summed here at today's-rate figures, so this report and the General Report disagreed with Inventory.
+  const unvaluedFor = (r: (typeof rows_)[number], c: "USD" | "CDF") => centralLandedValue(r, c) === null;
+  const cell = (r: (typeof rows_)[number], c: "USD" | "CDF", v: number): string | number => (unvaluedFor(r, c) ? "—" : v);
+  const rows = rows_.map((r) => [r.productName, cell(r, "USD", r.stockValueUsd), cell(r, "CDF", r.stockValueCdf), r.available, cell(r, "CDF", r.goodsValueCdf), cell(r, "CDF", r.dispatchTransportValueCdf), cell(r, "USD", r.goodsValueUsd), cell(r, "USD", r.dispatchTransportValueUsd)]);
   const rowIds = rows_.map((r) => r.productId);
 
   // Grand totals — summed from each row's own stockValueUsd/stockValueCdf directly, never by
   // re-deriving from a blanket current-rate conversion (avoids double-converting the
   // purchase-sourced bucket, which already carries its own per-purchase historical rate).
-  const totalUsd = rows_.reduce((a, r) => a + r.stockValueUsd, 0);
-  const totalCdf = rows_.reduce((a, r) => a + r.stockValueCdf, 0);
-  const sum = (f: (r: (typeof rows_)[number]) => number) => rows_.reduce((a, r) => a + f(r), 0);
-  const totals: (string | number)[] = ["Total", totalUsd, totalCdf, "", sum((r) => r.goodsValueCdf), sum((r) => r.dispatchTransportValueCdf), sum((r) => r.goodsValueUsd), sum((r) => r.dispatchTransportValueUsd)];
+  const tUsd = centralTotal(rows_, "USD"), tCdf = centralTotal(rows_, "CDF");
+  const sumIn = (c: "USD" | "CDF", f: (r: (typeof rows_)[number]) => number) => rows_.reduce((a, r) => a + (unvaluedFor(r, c) ? 0 : f(r)), 0);
+  const totals: (string | number)[] = ["Total", tUsd.total, tCdf.total, "", sumIn("CDF", (r) => r.goodsValueCdf), sumIn("CDF", (r) => r.dispatchTransportValueCdf), sumIn("USD", (r) => r.goodsValueUsd), sumIn("USD", (r) => r.dispatchTransportValueUsd)];
+  const unvaluedNote = [tUsd.fallback > 0 ? `${tUsd.fallback} product${tUsd.fallback === 1 ? "" : "s"} valued in USD at the active Finance exchange rate (fallback — no saved rate for part of the cost)` : null, tCdf.fallback > 0 ? `${tCdf.fallback} product${tCdf.fallback === 1 ? "" : "s"} valued in CDF at the active Finance exchange rate (fallback)` : null,
+    tUsd.unvalued > 0 ? `${tUsd.unvalued} product${tUsd.unvalued === 1 ? "" : "s"} not valued in USD (no recorded exchange rate)` : null, tCdf.unvalued > 0 ? `${tCdf.unvalued} product${tCdf.unvalued === 1 ? "" : "s"} not valued in CDF (no recorded exchange rate)` : null].filter(Boolean).join(" · ");
 
   return {
     slug: "central-stock", title: "Central Stock Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Landed valuation, at inventory cost: Goods Value (supplier price + declaration fee + purchase transport) + Declarer Dispatch Transport (FC stock converted at its own purchase's historical exchange rate where applicable)`,
+    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Landed valuation, at inventory cost: Goods Value (supplier price + declaration fee + purchase transport) + Declarer Dispatch Transport (FC stock converted at its own purchase's historical exchange rate where applicable)${unvaluedNote ? ` — ${unvaluedNote}` : ""}`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2, 3, 4, 5, 6, 7],
   };
 }

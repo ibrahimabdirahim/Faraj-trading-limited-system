@@ -228,7 +228,7 @@ describe("source — where each flow's inventory cost actually comes from (no pu
       const q = loader.slice(loader.indexOf(sel === "customerSaleLines" ? "prisma.customerSaleLine.findMany" : "prisma.supplierGoodsSettlementLine.findMany"));
       assert.doesNotMatch(q.slice(0, q.indexOf("})")), /unitPrice|unitValue|lineTotal|baseCost/, `${sel}: the OUT query reads quantity and dates only`);
     }
-    assert.match(loader, /cost = l\.settlement\.goodsAccounted && productCurrency && l\.unitCost > 0\s*\? costFrom\(l\.unitCost, l\.settlement\.currency, productCurrency, l\.settlement\.exchangeRate \?\? null\)/, "Branch Goods Settlement is Central IN at the accepted value — the established incoming rule, kept");
+    assert.match(loader, /cost = l\.settlement\.goodsAccounted && productCurrency && l\.unitCost > 0\s*\? costFrom\(l\.unitCost, l\.settlement\.currency, productCurrency, l\.settlement\.exchangeRate \?\? undefined\)/, "Branch Goods Settlement is Central IN at the accepted value — the established incoming rule, kept");
   });
   test("Branch Goods Dispatch snapshots the carrying cost from the one canonical reader, under WAREHOUSE_STOCK, before the status flip — never from a line price or the client", () => {
     const b = fnBody(actions, "approveBranchGoodsDispatch");

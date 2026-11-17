@@ -40,7 +40,7 @@ export function unconvertedCdfNote(rows: { name: string; unconvertedCdf: number 
   const hit = rows.filter((r) => Math.round(r.unconvertedCdf) !== 0);
   if (hit.length === 0) return "";
   const list = hit.slice(0, 6).map((r) => `${r.name} ${Math.round(r.unconvertedCdf).toLocaleString("en-US")} FC`).join(", ") + (hit.length > 6 ? ` +${hit.length - 6} more` : "");
-  return ` — CDF with no stored exchange rate (in the CDF column only, not converted to USD): ${list}`;
+  return ` — CDF with no stored exchange rate (in the CDF column only, not converted to USD in this report; the General Report and Dashboard Financial Position value it at the active Finance exchange rate, or list it as unconverted when none is set): ${list}`;
 }
 
 export async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {

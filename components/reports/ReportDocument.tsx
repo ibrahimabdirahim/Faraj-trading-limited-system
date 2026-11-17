@@ -179,6 +179,12 @@ export default function ReportDocument({ table, settings, meta, userName, filter
           </>
         )}
       </table>
+      {/* Report notes (e.g. the General Report's management view of the party rows) — the same lines the screen, Excel, PDF and CSV carry. */}
+      {!bs && (table.notes?.length ?? 0) > 0 && (
+        <div data-testid="report-notes" style={{ marginTop: 10, fontSize: 10.5, lineHeight: 1.5, color: DOC_THEME.muted }}>
+          {table.notes!.map((n, i) => <div key={i} style={{ marginBottom: 3 }}>{n}</div>)}
+        </div>
+      )}
 
       {bs ? (
         <>

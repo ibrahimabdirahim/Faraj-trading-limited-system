@@ -2,7 +2,8 @@ import Link from "next/link";
 import CashFlowPanel, { type CashFlowRow } from "./CashFlowPanel";
 import GeneralReportActions from "./GeneralReportActions";
 import GeneralReportPeriodToolbar from "./GeneralReportPeriodToolbar";
-import { fmtUsdCell, roundCents } from "@/lib/format";
+import { fmtUsdCell, fmtCdfCell, roundCents } from "@/lib/format";
+import { MGMT_LABELS, PARTY_LABELS, type PartyKey } from "@/lib/financialPosition";
 import type { GeneralReportUsd } from "@/lib/managementSummary";
 
 // Every row is exactly one USD figure (2026-09-19 "General Report — USD Only") — `usd`
@@ -95,6 +96,38 @@ export default function ManagementDashboard({
           </table>
         </div>
       </div>
+
+      {/* Management view of the party rows (owner decision 2026-11-17): four separate numbers per party — the Accounting USD Balance above (unchanged, = the detailed report), the CDF with no saved rate, its ≈ estimate at the
+          active Finance → Exchange Rate, and the Consolidated USD Management Value. Estimates are never added to the accounting balance. */}
+      {(() => {
+        const keys = (["suppliers", "branches", "customers", "declarers"] as PartyKey[]).filter((k) => ({ suppliers: canSuppliers, branches: canBranches, customers: canCustomers, declarers: canDeclarers })[k]);
+        const m = usd.management; const acc = keys.reduce((a, k) => a + m[k].accountingUsd, 0), con = keys.reduce((a, k) => a + m[k].consolidatedUsd, 0);
+        const rate = keys.map((k) => m[k].financeRate).find((r) => r != null) ?? null;
+        const neg = (n: number) => (n < 0 ? " mgmt-neg" : "");
+        return (
+          <div className="mgmt-sheet" style={{ marginTop: 14 }} data-testid="gr-management-view">
+            <div className="mgmt-sheet-title" style={{ fontSize: 15 }}>Management USD Exposure — Suppliers, Branches, Customers, Declarers</div>
+            <div className="mgmt-sheet-subtitle" style={{ fontSize: 11.5 }}>Estimates (≈) are not accounting balances. {rate ? `CDF without a saved rate is estimated at the active Finance → Exchange Rate (${rate} CDF per USD).` : "No valid Finance → Exchange Rate is set — unconverted CDF cannot be estimated and is shown as NOT CONVERTED."}</div>
+            <hr className="mgmt-sheet-rule" />
+            <div className="mgmt-table-scroll">
+              <table className="mgmt-worksheet">
+                <thead><tr><th className="mgmt-desc-col">Party</th><th className="num">{MGMT_LABELS.accounting}</th><th className="num">{MGMT_LABELS.unconverted}</th><th className="num">{MGMT_LABELS.estimated} ≈</th><th className="num">{MGMT_LABELS.consolidated}</th></tr></thead>
+                <tbody>
+                  {keys.map((k) => { const v = m[k]; return (
+                    <tr key={k} data-testid={`gr-mgmt-${k}`}>
+                      <td className="mgmt-desc-col">{PARTY_LABELS[k].toUpperCase()}{v.accounts.length > 0 && <div className="t-sub" style={{ fontSize: 10, textTransform: "none", whiteSpace: "normal" }}>{v.accounts.slice(0, 6).map((a) => `${a.name} ${fmtCdfCell(a.cdf)}`).join(", ")}{v.accounts.length > 6 ? ` +${v.accounts.length - 6} more` : ""}</div>}</td>
+                      <td className={`num${neg(v.accountingUsd)}`}>{fmtUsdCell(v.accountingUsd)}</td>
+                      <td className={`num${neg(v.unconvertedCdf)}`}>{v.unconvertedCdf === 0 && v.accounts.length === 0 ? "—" : fmtCdfCell(v.unconvertedCdf)}</td>
+                      <td className={`num${v.estimatedUsd != null ? neg(v.estimatedUsd) : " mgmt-neg"}`}>{v.unconvertedCdf === 0 && v.accounts.length === 0 ? "—" : v.estimatedUsd == null ? "NOT CONVERTED" : `≈ ${fmtUsdCell(v.estimatedUsd)}`}</td>
+                      <td className={`num${neg(v.consolidatedUsd)}`} style={{ fontWeight: 700 }}>{fmtUsdCell(v.consolidatedUsd)}</td>
+                    </tr>); })}
+                </tbody>
+                <tfoot><tr className="mgmt-worksheet-total-row"><td>Total</td><td className={`num${neg(acc)}`}>{fmtUsdCell(roundCents(acc))}</td><td></td><td></td><td className={`num${neg(con)}`}>{fmtUsdCell(roundCents(con))}</td></tr></tfoot>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       <CashFlowPanel initialFrom={cashFlowInitialFrom} initialTo={cashFlowInitialTo} initialRows={cashFlowInitialRows} openingEffective={cashFlowOpeningEffective} currentLabel={cashFlowCurrentLabel} />
     </>

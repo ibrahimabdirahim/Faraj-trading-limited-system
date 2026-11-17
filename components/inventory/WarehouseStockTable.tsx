@@ -12,7 +12,7 @@ import SetStockPriceModal from "./SetStockPriceModal";
 import type { ProductRow } from "@/components/products/ProductsTable";
 import CurrencySelect from "@/components/shared/CurrencySelect";
 import type { CurrencyCode } from "@/lib/currencyOptions";
-import { centralLandedValue, centralTotal, centralUnitPrice } from "@/lib/centralStockDisplay";
+import { centralLandedValue, centralFallback, centralTotal, centralUnitPrice } from "@/lib/centralStockDisplay";
 import { filterCentralRows } from "@/lib/inventoryExport";
 import InventoryDownloadMenu, { type DownloadScope } from "@/components/inventory/InventoryDownloadMenu";
 import { getCentralStockExport } from "@/app/actions";
@@ -91,7 +91,7 @@ export default function WarehouseStockTable({
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
   // The summary total = the Landed Stock Value column summed in the SAME currency; products with no recorded historical rate are left out and counted.
-  const { total, unvalued } = useMemo(() => centralTotal(rows, currency), [rows, currency]);
+  const { total, unvalued, fallback } = useMemo(() => centralTotal(rows, currency), [rows, currency]);
 
   const downloadScopes: DownloadScope[] = [
     ...(q.trim() ? [{ id: "filtered", label: `Filtered results — “${q.trim()}” (${rows.length})`, fetchSheet: () => getCentralStockExport({ currency, search: q }) }] : []),
@@ -115,7 +115,7 @@ export default function WarehouseStockTable({
         {/* Download: the COMPLETE Central Stock in the selected currency, built on the server; with a search active, the filtered list is offered as well — each option says which it is. */}
         <InventoryDownloadMenu menuLabel="Download" scopes={downloadScopes} />
         <div style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)" }}>
-          Total ({currency}): <b style={{ color: "var(--text)" }}>{money(total, currency)}</b>{unvalued > 0 && <> · <span title={`${unvalued} product${unvalued === 1 ? "" : "s"} with no recorded historical exchange rate into ${currency} — shown as "—" and not counted`}>{unvalued} of {rows.length} not valued in {currency}</span></>}
+          Total ({currency}): <b style={{ color: "var(--text)" }}>{money(total, currency)}</b>{fallback > 0 && <> · <span data-testid="central-fallback-note" title={`${fallback} product${fallback === 1 ? "" : "s"} include a cost with no saved exchange rate — that part is valued at the active Finance → Exchange Rate (fallback), marked ≈`}>{fallback} valued at the Finance rate (fallback) ≈</span></>}{unvalued > 0 && <> · <span title={`${unvalued} product${unvalued === 1 ? "" : "s"} with no saved exchange rate into ${currency} and no active Finance exchange rate — shown as "—" and not counted`}>{unvalued} of {rows.length} not valued in {currency}</span></>}
         </div>
       </div>
       {rows_.length === 0 ? (
@@ -133,6 +133,7 @@ export default function WarehouseStockTable({
                 const product = productById.get(r.productId);
                 const value = centralLandedValue(r, currency);
                 const price = centralUnitPrice(r, currency);
+                const viaFinance = centralFallback(r, currency);
                 return (
                   <tr key={r.productId}>
                     <td className="t-name">{r.productName}</td>
@@ -140,12 +141,12 @@ export default function WarehouseStockTable({
                     <td className="num">
                       {price == null
                         ? <span className="t-sub" title={r.costed === false ? "No recorded cost for this product yet" : `No saved exchange rate to express this product's cost in ${currency} (nothing is estimated)`}>—</span>
-                        : unitMoney(price, currency)}
+                        : <>{unitMoney(price, currency)}{viaFinance && centralLandedValue(r, currency) != null && r.costCurrency !== currency ? <span title="Includes a cost valued at the active Finance exchange rate (no saved rate)"> ≈</span> : null}</>}
                     </td>
                     <td className="num" style={{ fontWeight: 640 }}>
                       {value == null
                         ? <span className="t-sub" title={`No recorded historical exchange rate for this product's cost — its value can't be expressed in ${currency} (nothing is estimated)`}>—</span>
-                        : money(value, currency)}
+                        : <>{money(value, currency)}{viaFinance ? <span title="Includes a cost valued at the active Finance exchange rate (no saved rate) — Finance-rate fallback"> ≈</span> : null}</>}
                     </td>
                     <td>{product && <StatusBadge status={product.status} tone={product.status === "Active" ? "approved" : product.status === "Low" ? "pending" : "missing"} />}</td>
                     <td style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>

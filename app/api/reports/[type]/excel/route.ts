@@ -325,6 +325,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     });
     cursor += 1;
   }
+  // Report notes (the General Report's management view of the party rows) — same lines as the screen, Print, PDF and CSV; one merged, wrapped row each.
+  if ((table.notes?.length ?? 0) > 0) {
+    cursor += 1;
+    for (const note of table.notes!) {
+      ws.mergeCells(cursor, 1, cursor, Math.max(1, colCount));
+      const c = ws.getCell(cursor, 1); c.value = note; c.alignment = { wrapText: true, vertical: "top" }; c.font = { size: 9, color: { argb: "FF555555" } };
+      ws.getRow(cursor).height = Math.max(15, Math.ceil(note.length / 95) * 13);
+      cursor += 1;
+    }
+  }
 
   for (const section of [sec, table.branchPerformance, table.missingReportsPanel, table.branchGoodsSection, table.expenseBalanceSection]) {
     if (!section) continue;

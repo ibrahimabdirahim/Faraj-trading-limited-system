@@ -112,7 +112,7 @@ export default function TopBranchesTable({ rows, label, canViewBranchDetail, tz 
                       <span className="mbl-perf" style={{ color }}>{r.performanceScore}</span>
                     </div>
                     <div className="mbl-row-bottom">
-                      <span>Cash: {r.revenueCdf === null ? MASKED_AMOUNT : compact(r.revenueCdf)}</span>
+                      <span>Cash: {r.revenueCdf === null ? MASKED_AMOUNT : compact(r.revenueCdf)} · {r.revenueUsd === null ? MASKED_AMOUNT : `$${compact(r.revenueUsd)}`}</span>
                       <span style={{ color: trendUp ? "var(--good)" : "var(--crit)" }}>{trendUp ? "▲" : "▼"} {Math.abs(r.trendPct).toFixed(0)}%</span>
                     </div>
                   </button>

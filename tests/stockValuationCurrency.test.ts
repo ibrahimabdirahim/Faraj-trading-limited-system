@@ -19,6 +19,8 @@
 // historical stock valuation) does so by INSERTING a new, later-effectiveAt row (which is how a
 // real rate change works in this app) and deleting it again in `finally`, never overwriting an
 // existing row.
+import { getActiveFinanceRate } from "../lib/rateResolution";
+import { centralLandedValue, centralFallback } from "../lib/centralStockDisplay";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -142,10 +144,13 @@ describe("Central Stock — FC-only / USD-only / mixed-currency (3 tests, §21)"
       getManagementSummary(),
       getWarehouseStockRowsForWarehouses([central.id]).then((m) => m.get(central.id) ?? []),
     ]);
-    const expectedCdf = rows.reduce((a, r) => a + r.stockValueCdf, 0);
-    const expectedUsd = rows.reduce((a, r) => a + r.stockValueUsd, 0);
-    assert.ok(Math.abs(summary.centralStock.cdf - expectedCdf) < 0.01, "centralStock.cdf must be the exact sum of every row's stockValueCdf");
-    assert.ok(Math.abs(summary.centralStock.usd - expectedUsd) < 0.01, "centralStock.usd must be the exact sum of every row's stockValueUsd");
+    // 2026-11-17 (system-wide reconciliation): the SAME rule as the Inventory screen — a row whose value in that currency has no recorded historical rate is left out (and counted), never summed at a today's-rate figure.
+    // 2026-11-17 owner rule: a rate-gap value is shown at the active Finance rate (flagged) when one exists; only with no Finance rate is it left out.
+    const expectedCdf = rows.reduce((a, r) => a + (centralLandedValue(r, "CDF") ?? 0), 0);
+    const expectedUsd = rows.reduce((a, r) => a + (centralLandedValue(r, "USD") ?? 0), 0);
+    assert.ok(Math.abs(summary.centralStock.cdf - expectedCdf) < 0.01, "centralStock.cdf must be the exact sum of every VALUED row's stockValueCdf");
+    assert.ok(Math.abs(summary.centralStock.usd - expectedUsd) < 0.01, "centralStock.usd must be the exact sum of every VALUED row's stockValueUsd");
+    assert.equal(summary.centralStockNotValued.productsUsd, rows.filter((r) => r.available !== 0 && centralLandedValue(r, "USD") === null).length, "the products left out are counted");
   });
 });
 
@@ -317,7 +322,10 @@ describe("Historical FX valuation (6 tests, §21/§22) — the core of this tick
       const row = await centralRowFor(fx.product.id);
       assert.ok(row, "expected a Central Stock row");
       assert.equal(row!.stockValueCdf, 1_000_000, "native FC value must still be correct even with no historical rate");
-      assert.equal(row!.stockValueUsd, 0, "with no historical rate and no fallback, USD contribution must be exactly 0 — never a fabricated/guessed figure");
+      // 2026-11-17: a saved rate wins; with none the active Finance → Exchange Rate is used (flagged); with neither the USD contribution is exactly 0 — never a guessed figure.
+      const fb = await getActiveFinanceRate();
+      if (fb) { assert.ok(Math.abs(row!.stockValueUsd - 1_000_000 / fb) < 1e-6, "valued at the active Finance rate"); assert.equal(centralFallback(row!, "USD"), true, "and flagged as a fallback"); }
+      else assert.equal(row!.stockValueUsd, 0, "no saved rate and no Finance rate: USD contribution is exactly 0 and the row is unvalued");
     } finally { await fx.cleanup(); }
   });
 });

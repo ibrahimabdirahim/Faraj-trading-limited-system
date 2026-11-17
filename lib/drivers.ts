@@ -183,4 +183,25 @@ export async function getDriversOutstandingHistorical(): Promise<DriversOutstand
 // COMPANY's perspective, like Suppliers (assets positive, liabilities negative — which is also what makes its Variance a net position): General Report Transport = −(the sum of all drivers' signed balances), AFTER
 // each CDF amount has been valued at its rate. Not an absolute value — a driver credit of −240,000 FC becomes a positive amount, a driver Faraj owes becomes negative, and mixed drivers net. `+ 0` avoids a "-0".
 export const generalReportTransportUsd = (h: { usdEquivalent: number }): number => -h.usdEquivalent + 0;
+
+// THE Transport Payable position (owner decision 2026-11-17): the Faraj General Report's Transport rule — the sum of every driver's final balance (getDriversOutstandingHistorical, which resolves every
+// CDF amount through lib/rateResolution.ts: saved source rate → active Finance → Exchange Rate (named fallback) → unconverted) — and NOTHING ELSE. The Dashboard, the Financial Position panel, the
+// Management summary and the General Report all call this one function, so they cannot show different Transport Payable figures. Company perspective (negative = Faraj owes), like Suppliers.
+//   usd            — the General Report figure: the drivers' balance valued in USD.
+//   nativeCdf/Usd  — the drivers' CDF-denominated and USD-denominated balances, company perspective (the native amounts stay visible).
+//   unconvertedCdf — native CDF that could not be valued (no saved rate and no Finance rate), company perspective; excluded from `usd`, never shown as 0.
+//   separate       — what the Drivers List does NOT contain (obligations with no driver, the company-wide opening balance): reported next to the figure, never added silently.
+export type TransportPayablePosition = {
+  usd: number; nativeCdf: number; nativeUsd: number; unconvertedCdf: number;
+  fallbackCount: number; missingCount: number; driversWithBalance: number;
+  separate: DriversOutstandingHistorical["separate"];
+  historical: DriversOutstandingHistorical;
+};
+export async function getTransportPayablePosition(): Promise<TransportPayablePosition> {
+  const h = await getDriversOutstandingHistorical();
+  return {
+    usd: generalReportTransportUsd(h), nativeCdf: -h.outstanding.CDF + 0, nativeUsd: -h.outstanding.USD + 0, unconvertedCdf: generalReportTransportUnconvertedCdf(h),
+    fallbackCount: h.fallback.length, missingCount: h.missing.length, driversWithBalance: h.driversWithBalance, separate: h.separate, historical: h,
+  };
+}
 export const generalReportTransportUnconvertedCdf = (h: { unconvertedCdf: number }): number => -h.unconvertedCdf + 0;

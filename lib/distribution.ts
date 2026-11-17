@@ -430,6 +430,8 @@ export type WarehouseStockRow = {
   // blended into the price (computeMovingAverageGaps) — the figure above is then today's-rate/understated, so a screen that must not use
   // a current rate shows "—" instead. false for a currency whose value needed no conversion or only recorded rates. Never changes a figure.
   rateGapCdf: boolean; rateGapUsd: boolean;
+  // 2026-11-17: an active Finance → Exchange Rate existed when this row was valued — a rate-gap part is then valued at it (Finance-rate fallback, flagged), not dropped to 0. See lib/centralStockDisplay.ts.
+  financeRate: boolean;
   // 2026-10-01 — a BREAKDOWN of the same landed figures above, never a second valuation: the part
   // of unitCost/stockValue that is Declarer Dispatch transport (walked through the identical moving
   // average, see getWarehouseStockRowsForWarehouses), and the goods remainder — which already holds
@@ -609,8 +611,9 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       for (const pu of r.goodsReceipt?.purchases ?? []) for (const l of pu.lines) {
         if (l.productId !== r.productId || l.quantity <= 0) continue;
         const transportCurrency = pu.transports[0]?.currency ?? pu.currency;
-        const unitWithTransport = l.unitCost + transportPerUnit(l, pu.currency, transportCurrency, pu.exchangeRate ?? null);
-        const c = costFrom(unitWithTransport, pu.currency, productCurrency, pu.exchangeRate ?? null);
+        // 2026-11-17 owner rule: a saved rate always wins; a purchase with NONE is valued at the active Finance rate (`undefined` → costFrom's `rate`), flagged by costGap below — never dropped to 0.
+        const unitWithTransport = l.unitCost + transportPerUnit(l, pu.currency, transportCurrency, pu.exchangeRate ?? rate);
+        const c = costFrom(unitWithTransport, pu.currency, productCurrency, pu.exchangeRate ?? undefined);
         lotGap = orGap(lotGap, costGap(unitWithTransport, pu.currency, pu.exchangeRate), transportGap(l, pu.currency, transportCurrency, pu.exchangeRate));
         qty += l.quantity; sum.native += l.quantity * c.native; sum.cdf += l.quantity * c.cdf; sum.usd += l.quantity * c.usd;
       }
@@ -627,8 +630,8 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     const productCurrency = l.productId ? productById.get(l.productId)?.currency : undefined;
     if (productCurrency) {
       const transportCurrency = l.purchase.transports[0]?.currency ?? l.purchase.currency;
-      const unitWithTransport = l.unitCost + transportPerUnit(l, l.purchase.currency, transportCurrency, l.purchase.exchangeRate ?? null);
-      push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(unitWithTransport, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? null), undefined,
+      const unitWithTransport = l.unitCost + transportPerUnit(l, l.purchase.currency, transportCurrency, l.purchase.exchangeRate ?? rate);
+      push(l.productId, l.quantity, l.purchase.date, l.purchase.createdAt, "supplier purchase (own unit cost)", costFrom(unitWithTransport, l.purchase.currency, productCurrency, l.purchase.exchangeRate ?? undefined), undefined,
         orGap(costGap(unitWithTransport, l.purchase.currency, l.purchase.exchangeRate), transportGap(l, l.purchase.currency, transportCurrency, l.purchase.exchangeRate)));
     }
   }
@@ -661,7 +664,7 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
     // false) keeps the catalog base cost exactly as before, so no existing valuation changes.
     const productCurrency = l.productId ? productById.get(l.productId)?.currency : undefined;
     const cost = l.settlement.goodsAccounted && productCurrency && l.unitCost > 0
-      ? costFrom(l.unitCost, l.settlement.currency, productCurrency, l.settlement.exchangeRate ?? null)
+      ? costFrom(l.unitCost, l.settlement.currency, productCurrency, l.settlement.exchangeRate ?? undefined)
       : undefined;
     push(l.productId, l.quantity, l.settlement.date, l.settlement.createdAt, cost ? "branch goods settlement (return, at accepted unit value)" : "branch goods settlement (return)", cost, undefined, cost ? costGap(l.unitCost, l.settlement.currency, l.settlement.exchangeRate) : undefined);
   }
@@ -737,6 +740,7 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
         productId: p.id, productName: p.name, unit: p.unit, available, unitCost: unit.native, costCurrency: p.currency, costed: average !== undefined,
         stockValue: available * unit.native, stockValueCdf: available * unit.cdf, stockValueUsd: available * unit.usd,
         // No costed history (or not Central): the catalog cost's other currency was valued at today's rate — a gap whenever it is nonzero.
+        financeRate: rate != null,
         rateGapCdf: average ? (gaps.get(p.id)?.cdf ?? false) : p.currency !== "CDF" && p.baseCost !== 0, rateGapUsd: average ? (gaps.get(p.id)?.usd ?? false) : p.currency !== "USD" && p.baseCost !== 0,
         goodsUnitCost: unit.native - tUnit.native, goodsValue: available * (unit.native - tUnit.native), goodsValueCdf: available * (unit.cdf - tUnit.cdf), goodsValueUsd: available * (unit.usd - tUnit.usd),
         dispatchTransportUnitCost: tUnit.native, dispatchTransportValue: available * tUnit.native, dispatchTransportValueCdf: available * tUnit.cdf, dispatchTransportValueUsd: available * tUnit.usd,

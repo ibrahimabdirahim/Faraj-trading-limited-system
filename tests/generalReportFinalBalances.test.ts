@@ -191,7 +191,7 @@ describe("source pins: no second formula, no current rate", () => {
   const src = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
   test("the General Report values Expenses / Transport through the historical breakdowns", () => {
     const m = src("lib/managementSummary.ts");
-    assert.match(m, /getExpenseEndingBalanceBreakdown\(asOf, scope\.branchIds\)/); assert.match(m, /getDriversOutstandingHistorical\(\)/);
+    assert.match(m, /getExpenseEndingBalanceBreakdown\(asOf, scope\.branchIds\)/); assert.match(m, /getTransportPayablePosition\(\)/); // 2026-11-17: the one position built on getDriversOutstandingHistorical (lib/drivers.ts)
     assert.doesNotMatch(m.slice(m.indexOf("export async function getGeneralReportExpenses"), m.indexOf("export async function getGeneralReportUsd")), /getCurrentExchangeRate/, "Expenses never read the current rate");
     const e = src("lib/expenses.ts"), seg = e.slice(e.indexOf("export async function getExpenseEndingBalanceBreakdown"));
     assert.doesNotMatch(seg.slice(0, seg.indexOf("\n}\n")), /getCurrentExchangeRate|ExchangeRate\b/, "the breakdown never reads the current rate");
@@ -212,11 +212,11 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     const dash = src("components/reports/ManagementDashboard.tsx");
     assert.doesNotMatch(dash, /missingRateNote|unconvertedEntries|role="alert"|CDF amounts not included/);
     const rep = src("lib/reports.ts");
-    assert.doesNotMatch(rep.slice(rep.indexOf("async function generalTable"), rep.indexOf("async function dailyTable")), /tableCaption|notes:|rateNote/);
+    const gt = rep.slice(rep.indexOf("async function generalTable"), rep.indexOf("async function dailyTable")); assert.doesNotMatch(gt, /tableCaption|rateNote/); assert.equal((gt.match(/notes:/g) ?? []).length, 1, "the only notes: is the 2026-11-17 management view"); assert.match(gt, /notes: managementExposureLines\(/);
     if (!ready) return t.skip(skip);
     const table = await getReportTable("general", {});
-    assert.equal(table.tableCaption, undefined); assert.equal(table.notes, undefined);
-    assert.doesNotMatch(JSON.stringify(table), /CDF amounts not included|exchange rate/i);
+    assert.equal(table.tableCaption, undefined); assert.ok((table.notes ?? []).every((n) => /^(Management view|Suppliers:|Branches:|Customers:|Declarers:|All shown parties:)/.test(n)), "only the 2026-11-17 management view");
+    assert.doesNotMatch(JSON.stringify({ ...table, notes: undefined }), /CDF amounts not included|exchange rate/i); assert.doesNotMatch(JSON.stringify(table), /CDF amounts not included/);
   });
 
   test("1-5 Suppliers / Branches / Customers / Declarers = their detailed report's Total USD; Expenses / Transport = their historical valuations", async (t) => {

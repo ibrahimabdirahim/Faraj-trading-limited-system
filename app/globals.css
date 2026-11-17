@@ -3173,3 +3173,121 @@ table.txf-table.txf-table-sm{min-width:640px}
 .ledger-wrap thead th{position:sticky;top:0;z-index:2;background:var(--surface-2);box-shadow:0 1px 0 var(--border)}
 .ledger-table th,.ledger-table td{padding:9px 10px}
 .ledger-table td.num,.ledger-table th.num{text-align:right;font-variant-numeric:tabular-nums}
+
+/* ===== Dashboard redesign (2026-11-17) — presentation only ===================================================================================================
+   Compact enterprise look: white cards, 14px radius, thin borders, subtle shadow; dark-green brand header on Financial Position and Net Position; light-green Total Value band; red negatives.
+   Nothing here changes a figure: every number still comes from the same components / loaders. The exchange-rate explanations moved into hover / focus / tap tooltips (.fp-info) — still in the page. */
+.dash-fit{gap:12px}
+.dash-content-row{gap:12px}
+.dash-content-row.r1{grid-template-columns:42fr 30fr 28fr}
+.report-chart-card.compact{border-radius:14px; box-shadow:var(--shadow); padding:12px 14px 10px}
+.report-chart-card.compact .report-section-title{font-size:13px; font-weight:700; color:var(--text); letter-spacing:0; text-transform:none}
+.dash-kpi-row .kpi-v2.compact, .dash-kpi-row .card.kpi-v2{border-radius:14px; box-shadow:var(--shadow)}
+
+/* Info tooltip (pure CSS: hover, keyboard focus, or tap-to-focus) */
+.fp-info{position:relative; display:inline-flex; align-items:center; margin-left:4px; cursor:help; outline:none; flex:none}
+.fp-info-dot{display:inline-flex; align-items:center; justify-content:center; width:14px; height:14px; border-radius:50%; border:1px solid var(--border-strong); color:var(--muted); font:italic 700 9px/1 var(--sans); background:var(--surface)}
+.fp-info-dot.warn{border-color:var(--crit); color:var(--crit); background:var(--crit-soft)}
+.fp-info-dot.light{border-color:rgba(255,255,255,.7); color:#fff; background:transparent}
+.fp-tip{display:none; position:absolute; z-index:40; top:calc(100% + 6px); right:-4px; width:290px; max-width:70vw; padding:8px 10px; border-radius:10px; background:var(--text); color:var(--surface); box-shadow:var(--shadow-lg); font:400 11px/1.45 var(--sans); text-align:left; white-space:normal}
+.fp-tip.fp-tip-up{top:auto; bottom:calc(100% + 6px)}
+.fp-tip-line{display:block}
+.fp-tip-line + .fp-tip-line{margin-top:5px}
+.fp-info:hover .fp-tip, .fp-info:focus .fp-tip, .fp-info:focus-within .fp-tip{display:block}
+.fp-approx{color:var(--muted); font-weight:600; cursor:help}
+.fp-warn{color:var(--crit); cursor:help}
+
+/* Financial Position (USD) */
+.fp-card{padding:0 !important; overflow:visible}
+.fp-head{display:flex; align-items:center; gap:8px; padding:9px 14px; background:var(--brand-2); color:#fff; border-radius:14px 14px 0 0}
+.fp-head-icon{font-size:14px; opacity:.9}
+.fp-title{font-size:13.5px; font-weight:700}
+.fp-info-head{margin-left:auto}
+.fp-body{display:flex; flex-direction:column; gap:1px; padding:8px 14px 12px; flex:1}
+.fp-line{display:flex; align-items:center; gap:2px; border-bottom:1px solid var(--border)}
+.fp-line .fin-pos-row{flex:1; font-size:12.5px; padding:5px 4px; align-items:center}
+.fp-label{color:var(--text-2)}
+.fp-amt{font-weight:700; text-align:right}
+.fp-line .fp-info{margin-left:0}
+.fp-totals{margin-top:6px; background:var(--surface-2); border:1px solid var(--border); border-radius:10px; padding:3px 8px}
+.fp-total{font-size:12.5px !important; font-weight:700; padding:4px 0 !important}
+.fin-pos-row.fp-net{margin:8px 0 0; padding:9px 12px; border-radius:10px; background:var(--brand-2); color:#fff; font-size:13.5px; font-weight:800; align-items:center}
+.fin-pos-row.fp-net:hover{background:var(--brand-2); filter:brightness(1.08)}
+.fin-pos-row.fp-net .fp-amt{color:#fff !important}
+.fp-alert{margin-top:6px; padding:5px 8px; border-radius:8px; background:var(--crit-soft); color:var(--crit); font-size:10.5px; line-height:1.35}
+.fp-alert.muted{background:var(--surface-2); color:var(--muted)}
+
+/* Inventory Position */
+.ip-card{display:flex; flex-direction:column}
+.ip-head{display:flex; align-items:center; gap:8px; margin-bottom:8px}
+.ip-head-icon{color:var(--brand); font-size:15px}
+.ip-link{margin-left:auto; font-size:11px; font-weight:600; color:var(--brand-2); text-decoration:none; padding:4px 9px; border:1px solid var(--border-strong); border-radius:999px; white-space:nowrap}
+.ip-link:hover{background:var(--brand-tint)}
+.ip-body{display:flex; flex-direction:column; gap:2px; flex:1}
+.ip-row{display:flex; justify-content:space-between; align-items:baseline; padding:6px 2px; border-bottom:1px solid var(--border); font-size:12.5px}
+.ip-label{color:var(--text-2)}
+.ip-val{font-weight:700}
+.ip-total{display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; padding:10px 12px; border-radius:10px; background:var(--good-soft); border:1px solid rgba(22,163,74,.18)}
+.ip-total-label{font-size:12.5px; font-weight:800}
+.ip-total-amt{font-size:15px; font-weight:800; text-align:right; display:flex; flex-direction:column; align-items:flex-end; line-height:1.15}
+.ip-cdf{font-size:10px; font-weight:500; color:var(--muted)}
+.ip-meta{display:flex; align-items:center; gap:8px; margin-top:4px; min-height:16px}
+.ip-flag{font-size:10.5px; color:var(--warn)}
+.ip-pills{display:flex; gap:6px; flex-wrap:wrap; margin-top:auto; padding-top:8px}
+.ip-pill{font-size:10.5px; font-weight:600; padding:3px 9px; border-radius:999px; border:1px solid var(--border)}
+.ip-pill.ok{color:var(--muted); background:var(--surface-2)}
+.ip-pill.warn{color:var(--warn); background:var(--warn-soft); border-color:transparent}
+.ip-pill.crit{color:var(--crit); background:var(--crit-soft); border-color:transparent}
+
+/* Cash Flow — desktop chart + three-stat summary */
+.dash-cashflow-bar-slot{flex:1; width:100%; display:flex; align-items:flex-end}
+@media (min-width:769px){
+  .dash-cashflow-chart{display:flex; align-items:stretch; gap:10px; flex:1; min-height:128px; height:auto; margin:6px 0 10px; padding:8px 2px 0; border-bottom:1px solid var(--border); background:linear-gradient(to top, transparent calc(50% - .5px), var(--border) calc(50% - .5px), var(--border) calc(50% + .5px), transparent calc(50% + .5px))}
+  .dash-cashflow-bar-col{flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:flex-end}
+  .dash-cashflow-bar-slot{max-width:40px}
+  .dash-cashflow-bar{width:100%; border-radius:4px 4px 0 0; min-height:4px}
+  .dash-cashflow-bar-label{height:14px; font-size:9.5px; color:var(--muted); white-space:nowrap; margin-top:3px}
+}
+.dash-cashflow-bar-label{display:none}
+@media (min-width:769px){ .dash-cashflow-bar-label{display:block} }
+.cf-stats{display:grid; grid-template-columns:repeat(2,1fr); gap:8px}
+.cf-stat{min-width:0; padding:7px 10px; border:1px solid var(--border); border-radius:10px; background:var(--surface)}
+.cf-stat-label{font-size:9.5px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.03em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.cf-stat-val{font-size:14.5px; font-weight:700}
+
+/* Recent Activity / Top Branches — tighter */
+.dash-table.recent-activity-table tbody td{padding:6px 6px}
+.dash-table.branch-table-desktop tbody td{padding:7px 10px}
+@media (max-width:1280px){ .dash-content-row.r1{grid-template-columns:1fr 1fr} .dash-content-row.r1 > :first-child{grid-column:1 / -1} }
+/* KPI row (2026-11-17): equal-height cards, six across on wide screens, two/three across on medium, stacked two-up on phones (the existing auto-fit grid; only alignment changes) */
+.kpi-grid-v2.dash{align-items:stretch}
+.kpi-grid-v2.dash > .kpi-v2{height:100%}
+@media (min-width:1100px){ .kpi-grid-v2.dash{grid-template-columns:repeat(6,minmax(0,1fr))} }
+
+/* ===== Final polish (2026-11-17, round 2) — spacing, chart proportions, bottom-panel balance, touch tooltips ===== */
+/* Inventory Position: stock rows share the free height evenly; Total Value, note and pills sit together at the bottom */
+.ip-head{min-height:30px}
+.ip-rows{display:flex; flex-direction:column; flex:1; justify-content:space-evenly}
+.ip-rows .ip-row{flex:1; align-items:center; padding:4px 2px}
+.ip-rows .ip-row:last-child{border-bottom:none}
+.ip-total{margin-top:6px}
+.ip-meta{margin-top:2px}
+.ip-pills{margin-top:0; padding-top:6px}
+.ip-meta .fp-tip{left:-4px; right:auto}
+/* Bottom panels: headings on one baseline, equal row heights, no overlap between Description and Entity */
+.dash-content-row.r2 > .report-chart-card.compact > :first-child{min-height:38px; display:flex; align-items:center}
+.dash-table.branch-table-desktop tbody td, .dash-table.recent-activity-table tbody td{height:34px; padding-top:5px; padding-bottom:5px}
+.dash-table.recent-activity-table tbody td:nth-child(3){padding-right:12px}
+/* Touch: tooltips open on tap (focus) and stay inside the viewport */
+@media (hover:none){ .fp-info{cursor:pointer} .fp-info-dot{width:18px; height:18px; font-size:11px} }
+@media (max-width:560px){ .fp-tip{position:fixed; left:12px; right:12px; top:auto; bottom:72px; width:auto; max-width:none; z-index:80} .ip-meta .fp-tip{left:12px} }
+@media (max-width:768px) { .dash-cashflow-chart{height:96px} .dash-cashflow-bar-label{display:block; height:12px; font-size:8.5px} }
+/* round 2b — Inventory rows stay compact (Total Value group anchored to the bottom); Recent Activity gets enough width for its Description */
+.ip-rows{flex:none; justify-content:flex-start}
+.ip-rows .ip-row{flex:none; padding:9px 2px}
+.ip-total{margin-top:auto}
+.dash-content-row.r2.split{grid-template-columns:58fr 42fr}
+/* round 2c — chart columns stack bar + label at every width (the bar's % height needs a sized slot); on phones every other label is hidden so labels never collide */
+.dash-cashflow-bar-col{flex-direction:column; align-items:center; justify-content:flex-end}
+.dash-cashflow-bar-slot{flex:1; min-height:0}
+@media (max-width:560px){ .dash-cashflow-chart{margin:6px 0 10px; height:104px; align-items:stretch} .dash-cashflow-bar-col:nth-child(even) .dash-cashflow-bar-label{visibility:hidden} .dash-cashflow-bar-slot{max-width:none} }

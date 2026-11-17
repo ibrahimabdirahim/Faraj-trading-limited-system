@@ -185,8 +185,9 @@ export default function DashboardFilteredSection({
         {canSuppliers && (
           <DualCurrencyStat
             icon={<Truck size={15} />} iconBg="var(--crit-soft)" iconColor="var(--crit)" label="Supplier Outstanding"
-            cdf={`${overview.suppliers.cdf < 0 ? "-" : ""}${fmt(Math.abs(overview.suppliers.cdf))}`}
-            usd={`${overview.suppliers.usd < 0 ? "-$" : "$"}${fmt(Math.abs(overview.suppliers.usd))}`}
+            cdf={overview.suppliers.cdf < 0 ? `(${fmt(Math.abs(overview.suppliers.cdf))})` : fmt(overview.suppliers.cdf)}
+            usd={overview.suppliers.usd < 0 ? `($${fmt(Math.abs(overview.suppliers.usd))})` : `$${fmt(overview.suppliers.usd)}`}
+            caption="Current balance — not period-filtered"
             cdfNegative={overview.suppliers.cdf < 0} usdNegative={overview.suppliers.usd < 0}
             href="/reports/operations?slug=outstanding-balance&auto=1"
           />
@@ -194,8 +195,9 @@ export default function DashboardFilteredSection({
         {canBranches && (
           <DualCurrencyStat
             icon={<Building2 size={15} />} iconBg="var(--brand-soft)" iconColor="var(--brand)" label="Branch Outstanding"
-            cdf={`${overview.branches.cdf < 0 ? "-" : ""}${fmt(Math.abs(overview.branches.cdf))}`}
-            usd={`${overview.branches.usd < 0 ? "-$" : "$"}${fmt(Math.abs(overview.branches.usd))}`}
+            cdf={overview.branches.cdf < 0 ? `(${fmt(Math.abs(overview.branches.cdf))})` : fmt(overview.branches.cdf)}
+            usd={overview.branches.usd < 0 ? `($${fmt(Math.abs(overview.branches.usd))})` : `$${fmt(overview.branches.usd)}`}
+            caption="Current balance — not period-filtered"
             cdfNegative={overview.branches.cdf < 0} usdNegative={overview.branches.usd < 0}
             href="/reports/operations?slug=branch-settlement&auto=1"
           />
@@ -204,6 +206,7 @@ export default function DashboardFilteredSection({
           <DualCurrencyStat
             icon={<Boxes size={15} />} iconBg="var(--cdf-soft)" iconColor="var(--cdf)" label="Total Stock Value"
             cdf={fmt(overview.totalStockValue.cdf)} usd={`$${fmt(overview.totalStockValue.usd)}`}
+            caption="Current stock position — valued at saved rates"
             href="/reports/inventory"
           />
         )}

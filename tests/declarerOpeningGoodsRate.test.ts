@@ -5,6 +5,7 @@
 //  • The Declarer Stock Report / General Report keep their documented company-rate convention; their
 //    totals must reconcile to the rows they sum (an owner decision on changing that convention is open).
 // Skips cleanly when the column is not yet applied locally (see the schema check in before()).
+import { getActiveFinanceRate } from "../lib/rateResolution";
 import { setSessionToken, restoreNextStub } from "./nextRequestStub";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -88,7 +89,10 @@ describe("Opening Goods exchange rate — persistence, validation, valuation", (
     assert.deepEqual([beans.quantity, beans.stockValue, beans.currency, beans.valueAtPurchaseRates.CDF, beans.valueAtPurchaseRates.USD], [10, 20_000, "CDF", 20_000, null]);
     const group = (await getDeclarerStockByDeclarer()).find((g) => g.declarerId === fx!.declarerId)!;
     assert.deepEqual([group.valueIn.CDF.complete, group.valueIn.CDF.total], [true, 20_000 + 190_000], "CDF: complete, exact");
-    assert.deepEqual([group.valueIn.USD.complete, group.valueIn.USD.unconvertibleRows], [false, 1], "USD: incomplete because of the un-rated opening line — never a partial total");
+    // 2026-11-17 owner rule (already how Declarer Stock is valued): the un-rated opening line is valued at the ACTIVE Finance rate and marked estimated; with no Finance rate the USD valuation is incomplete — never a partial total.
+    const fb = await getActiveFinanceRate();
+    if (fb) assert.deepEqual([group.valueIn.USD.complete, group.valueIn.USD.unconvertibleRows, group.valueIn.USD.estimatedRows >= 1], [true, 0, true], "USD: complete, the un-rated line shown as a Finance-rate estimate");
+    else assert.deepEqual([group.valueIn.USD.complete, group.valueIn.USD.unconvertibleRows], [false, 1], "USD: incomplete because of the un-rated opening line — never a partial total");
   });
   test("3: zero, negative, NaN and infinite rates are refused by the server before anything is written", async (t) => {
     if (skip(t)) return;

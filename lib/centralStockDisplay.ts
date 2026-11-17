@@ -4,26 +4,34 @@
 // (purchase rate, the rate captured when a Declarer Dispatch entered Central Stock, a settlement's or price change's stored rate) —
 // never today's. Choosing a currency picks the value in that currency; nothing is recalculated here.
 //
-// UNAVAILABLE, NEVER INVENTED. When any inflow still blended into a product's price had no usable recorded rate in the currency
-// being shown (the loader flags it: rateGapCdf / rateGapUsd), that value is not backed by a historical rate — it was today's company
-// rate or dropped to 0 — so it is reported as unavailable (null → "—") instead of being displayed, and is left out of the total
-// (which says how many products it left out). A product with nothing on hand has no value to express: its 0 is a real 0.
+// RATE RESOLUTION (owner decision 2026-11-17): a saved historical rate always wins. When any inflow still blended into a product's price had no
+// usable recorded rate in the currency being shown (the loader flags it: rateGapCdf / rateGapUsd) the loader valued that part at the ACTIVE
+// Finance → Exchange Rate (never an external or invented rate) — the figure is then SHOWN and counted, and flagged as a Finance-rate fallback
+// (centralFallback; screens mark it, downloads footnote it). Only when no Finance rate exists at all is the value unavailable (null → "—", left
+// out of the total and counted, never a silent 0). A product with nothing on hand has no value to express: its 0 is a real 0.
 export type CentralDisplayCurrency = "CDF" | "USD";
-export type CentralDisplayRow = { available: number; stockValueCdf: number; stockValueUsd: number; rateGapCdf?: boolean; rateGapUsd?: boolean };
+// financeRate = an active Finance exchange rate existed when the row was valued (so a rate-gap part was valued at it rather than dropped to 0).
+export type CentralDisplayRow = { available: number; stockValueCdf: number; stockValueUsd: number; rateGapCdf?: boolean; rateGapUsd?: boolean; financeRate?: boolean };
 
 export function centralLandedValue(r: CentralDisplayRow, currency: CentralDisplayCurrency): number | null {
   const value = currency === "USD" ? r.stockValueUsd : r.stockValueCdf;
   const gap = currency === "USD" ? r.rateGapUsd : r.rateGapCdf;
-  if (gap && r.available !== 0) return null;
+  if (gap && r.available !== 0 && !r.financeRate) return null;
   return value;
+}
+
+// True when the value shown for this row/currency includes a part valued at the active Finance rate (no saved rate) — the screen/report/download marks it.
+export function centralFallback(r: CentralDisplayRow, currency: CentralDisplayCurrency): boolean {
+  const gap = currency === "USD" ? r.rateGapUsd : r.rateGapCdf;
+  return !!gap && r.available !== 0 && !!r.financeRate;
 }
 
 // The summary total: the Landed Stock Value column summed in the chosen currency over the rows that CAN be expressed in it;
 // `unvalued` counts the rows left out so the screen can say so.
-export function centralTotal(rows: CentralDisplayRow[], currency: CentralDisplayCurrency): { total: number; unvalued: number } {
-  let total = 0, unvalued = 0;
-  for (const r of rows) { const v = centralLandedValue(r, currency); if (v == null) unvalued++; else total += v; }
-  return { total: total + 0, unvalued };
+export function centralTotal(rows: CentralDisplayRow[], currency: CentralDisplayCurrency): { total: number; unvalued: number; fallback: number } {
+  let total = 0, unvalued = 0, fallback = 0;
+  for (const r of rows) { const v = centralLandedValue(r, currency); if (v == null) unvalued++; else { total += v; if (centralFallback(r, currency)) fallback++; } }
+  return { total: total + 0, unvalued, fallback };
 }
 
 // PRICE PER PRODUCT (2026-11-17) — the Central landed unit cost, in ONE currency (screen, Excel/CSV/PDF/Print all call this).

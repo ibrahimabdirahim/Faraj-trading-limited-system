@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
 import { impliedPoolRate } from "../lib/centralSourceRate";
-import { centralLandedValue, centralTotal } from "../lib/centralStockDisplay";
+import { centralLandedValue, centralFallback, centralTotal } from "../lib/centralStockDisplay";
 import { getDeclarerStockRows } from "../lib/declarers";
 import type { LandedCostLine } from "../lib/declarerStockCost";
 
@@ -84,16 +84,16 @@ describe("through the real Central Stock loader (real database, a WRONG company 
     if (!ok) return t.skip(why); const r = await rows();
     assert.equal(r.usdOrigin.available, 5); near(centralLandedValue(r.usdOrigin, "USD"), 100); near(centralLandedValue(r.usdOrigin, "CDF"), 100 * 2_900);
   });
-  test("a source with no recorded rate stays '—' in USD (nothing invented, the 9,999 rate is NOT used) and keeps its real CDF value", async (t) => {
+  test("a source with no recorded rate is valued at the active Finance rate (here 9,999 — 2026-11-17 owner rule), flagged as a fallback, and keeps its real CDF value", async (t) => {
     if (!ok) return t.skip(why); const r = await rows();
-    assert.equal(centralLandedValue(r.noRate, "USD"), null); assert.equal(centralLandedValue(r.noRate, "CDF"), 3_000); assert.equal(r.noRate.rateGapUsd, true);
+    near(centralLandedValue(r.noRate, "USD"), 3_000 / 9_999); assert.equal(centralFallback(r.noRate, "USD"), true); assert.equal(centralLandedValue(r.noRate, "CDF"), 3_000); assert.equal(r.noRate.rateGapUsd, true);
   });
-  test("both currency views list the SAME products with the SAME quantities; totals add only what is backed and count the rest", async (t) => {
+  test("both currency views list the SAME products with the SAME quantities; totals add the saved-rate values plus the flagged Finance-rate fallback ones", async (t) => {
     if (!ok) return t.skip(why); const r = await rows(); const mine = Object.values(r);
     assert.deepEqual(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.available])), { cdfOne: 4, mixed: 10, usdOrigin: 5, noRate: 6 });
     const cdf = centralTotal(mine, "CDF"), usd = centralTotal(mine, "USD");
     near(cdf.total, 4_000 + 15_000 + 290_000 + 3_000); assert.equal(cdf.unvalued, 0);
-    near(usd.total, 4_000 / 2_800 + 10 * (10_000 / 2_800 + 20_000 / 3_000) / 20 + 100); assert.equal(usd.unvalued, 1);
+    near(usd.total, 4_000 / 2_800 + 10 * (10_000 / 2_800 + 20_000 / 3_000) / 20 + 100 + 3_000 / 9_999); assert.equal(usd.unvalued, 0); assert.equal(usd.fallback, 1);
   });
   test("Declarer Stock is untouched: its rows for this declarer are the same before and after the Central reader has run", async (t) => {
     if (!ok) return t.skip(why);

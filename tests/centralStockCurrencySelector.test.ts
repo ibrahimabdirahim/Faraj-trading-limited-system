@@ -10,7 +10,7 @@ import path from "node:path";
 import { prisma } from "../lib/db";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
 import { computeMovingAverageGaps, computeMovingAverageCosts, type StockCostEvent } from "../lib/stockCosting";
-import { centralLandedValue, centralTotal, type CentralDisplayRow } from "../lib/centralStockDisplay";
+import { centralLandedValue, centralFallback, centralTotal, type CentralDisplayRow } from "../lib/centralStockDisplay";
 import { money } from "../lib/format";
 
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
@@ -58,8 +58,14 @@ describe("centralLandedValue / centralTotal (pure, hand-calculated)", () => {
   });
   test("the total sums the available values in the chosen currency and counts the rows it left out", () => {
     const rows = [row({}), row({ available: 5, stockValueCdf: 290_000, stockValueUsd: 100 }), row({ rateGapUsd: true, stockValueCdf: 5_000, stockValueUsd: 9 })];
-    assert.deepEqual(centralTotal(rows, "CDF"), { total: 305_000, unvalued: 0 });
-    const u = centralTotal(rows, "USD"); near(u.total, 10_000 / 2_800 + 100); assert.equal(u.unvalued, 1); assert.deepEqual(centralTotal([], "USD"), { total: 0, unvalued: 0 });
+    assert.deepEqual(centralTotal(rows, "CDF"), { total: 305_000, unvalued: 0, fallback: 0 });
+    const u = centralTotal(rows, "USD"); near(u.total, 10_000 / 2_800 + 100); assert.equal(u.unvalued, 1); assert.equal(u.fallback, 0); assert.deepEqual(centralTotal([], "USD"), { total: 0, unvalued: 0, fallback: 0 });
+  });
+  test("2026-11-17 owner rule: a rate-gap value is SHOWN (and counted, flagged as a Finance-rate fallback) when an active Finance rate existed; with none it is unavailable", () => {
+    const gap = row({ rateGapUsd: true, stockValueUsd: 1.23, financeRate: true });
+    near(centralLandedValue(gap, "USD"), 1.23); assert.equal(centralFallback(gap, "USD"), true); assert.equal(centralFallback(gap, "CDF"), false, "the CDF value needed no conversion");
+    assert.equal(centralLandedValue(row({ rateGapUsd: true, stockValueUsd: 0, financeRate: false }), "USD"), null, "no Finance rate → never a silent 0");
+    const t = centralTotal([row({}), gap, row({ rateGapUsd: true, financeRate: false })], "USD"); near(t.total, 10_000 / 2_800 + 1.23); assert.equal(t.fallback, 1); assert.equal(t.unvalued, 1);
   });
 });
 
@@ -110,30 +116,31 @@ describe("through the real Central Stock loader (real database, a WRONG company 
   });
   test("a missing historical rate is '—' (null) — in USD only; the CDF value is unaffected; nothing is invented even with a company rate of 9,999 present", async (t) => {
     if (!ok) return t.skip(why); const r = await rows();
-    assert.equal(centralLandedValue(r.P4, "USD"), null); assert.equal(centralLandedValue(r.P4, "CDF"), 5_000); assert.equal(r.P4.rateGapUsd, true); assert.equal(r.P4.rateGapCdf, false);
-    assert.equal(centralLandedValue(r.P5, "USD"), null, "a clean lot blended with an unrated one is not backed either"); assert.equal(centralLandedValue(r.P5, "CDF"), 20_000);
+    // 2026-11-17: no saved rate → the ACTIVE Finance rate (here the deliberate 9,999), shown and flagged as a fallback — never an external rate, and the CDF value is unaffected
+    near(centralLandedValue(r.P4, "USD"), 5_000 / 9_999); assert.equal(centralFallback(r.P4, "USD"), true); assert.equal(centralLandedValue(r.P4, "CDF"), 5_000); assert.equal(r.P4.rateGapUsd, true); assert.equal(r.P4.rateGapCdf, false); assert.equal(centralFallback(r.P4, "CDF"), false);
+    near(centralLandedValue(r.P5, "USD"), 10_000 / 2_800 + 10_000 / 9_999, 1e-6); assert.equal(centralFallback(r.P5, "USD"), true, "a saved-rate lot blended with an unrated one is flagged too"); assert.equal(centralLandedValue(r.P5, "CDF"), 20_000);
   });
   test("a pool consumed to zero starts again: an unrated lot that is gone no longer taints the next recorded-rate lot", async (t) => {
     if (!ok) return t.skip(why); const r = await rows();
     assert.equal(r.P6.available, 5); near(centralLandedValue(r.P6, "USD"), 5_000 / 2_800); assert.equal(r.P6.rateGapUsd, false);
   });
-  test("Declarer Dispatch inflows: the rate CAPTURED at approval backs the USD value; a dispatch with none is '—' even though the loader had today's rate to fall back on", async (t) => {
+  test("Declarer Dispatch inflows: the rate CAPTURED at approval backs the USD value; a dispatch with none is valued at the active Finance rate and flagged (2026-11-17)", async (t) => {
     if (!ok) return t.skip(why); const r = await rows();
     near(centralLandedValue(r.P7, "USD"), 4_000 / 2_800);
-    assert.equal(centralLandedValue(r.P8, "USD"), null); assert.ok(r.P8.stockValueUsd > 0, "the loader's own figure used today's rate (≈ 4,000 ÷ 9,999) — and is NOT shown"); near(r.P8.stockValueUsd, 4_000 / 9_999);
+    near(centralLandedValue(r.P8, "USD"), 4_000 / 9_999); assert.equal(centralFallback(r.P8, "USD"), true); assert.equal(centralFallback(r.P7, "USD"), false, "a captured rate is never a fallback");
   });
   test("totals: CDF sums every product; USD sums only the backed ones and counts the rest; quantities are identical in both views", async (t) => {
     if (!ok) return t.skip(why); const r = await rows(); const mine = Object.values(r);
     const cdf = centralTotal(mine, "CDF"), usd = centralTotal(mine, "USD");
     // P1 10,000 + P2 290,000 + P3 30,000 + P4 5,000 + P5 20,000 + P6 5,000 + P7 4,000 + P8 4,000
     near(cdf.total, 368_000); assert.equal(cdf.unvalued, 0);
-    // USD backed: P1, P2, P3, P6, P7 ; unbacked: P4, P5, P8
-    near(usd.total, 10_000 / 2_800 + 100 + (10_000 / 2_800 + 20_000 / 3_000) + 5_000 / 2_800 + 4_000 / 2_800); assert.equal(usd.unvalued, 3);
+    // USD at a saved rate: P1, P2, P3, P6, P7 ; at the active Finance rate (fallback, flagged): P4, P5 (its unrated lot), P8
+    near(usd.total, 10_000 / 2_800 + 100 + (10_000 / 2_800 + 20_000 / 3_000) + 5_000 / 2_800 + 4_000 / 2_800 + 5_000 / 9_999 + (10_000 / 2_800 + 10_000 / 9_999) + 4_000 / 9_999); assert.equal(usd.unvalued, 0); assert.equal(usd.fallback, 3);
     assert.deepEqual(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.available])), { P1: 10, P2: 5, P3: 20, P4: 10, P5: 20, P6: 5, P7: 4, P8: 4 }, "the quantities are the stock records', whichever currency is chosen");
   });
   test("the rate flags change no stored figure: every row's CDF/USD values are exactly the loader's (flag-only)", async (t) => {
     if (!ok) return t.skip(why); const r = await rows();
-    assert.equal(r.P4.stockValueCdf, 5_000); assert.equal(r.P4.stockValueUsd, 0, "the loader's no-rate contribution is 0 — unchanged, merely no longer shown as if it were a value");
+    assert.equal(r.P4.stockValueCdf, 5_000); near(r.P4.stockValueUsd, 5_000 / 9_999); // 2026-11-17: no saved rate → valued at the active Finance rate (flagged), no longer dropped to 0
   });
 });
 
@@ -152,7 +159,7 @@ describe("wiring (source)", () => {
     assert.match(code("components/inventory/DeclarerStockTable.tsx"), /id="declarer-stock-currency"/);
   });
   test("value, sort key and total follow the chosen currency through the pure helper; '—' for an unbacked value; search, status and the row actions are intact", () => {
-    assert.match(table, /centralLandedValue\(r, currency\)/); assert.match(table, /const \{ total, unvalued \} = useMemo\(\(\) => centralTotal\(rows, currency\), \[rows, currency\]\);/);
+    assert.match(table, /centralLandedValue\(r, currency\)/); assert.match(table, /const \{ total, unvalued, fallback \} = useMemo\(\(\) => centralTotal\(rows, currency\), \[rows, currency\]\);/);
     assert.match(table, /stockValue: \(r: StockRow\) => centralLandedValue\(r, currency\) \?\? undefined/); assert.match(table, /not valued in \{currency\}/);
     assert.match(table, /<SearchInput value=\{q\} onChange=\{setQ\}/); assert.match(table, /<StatusBadge status=\{product\.status\}/);
     for (const s of ["View stock details", "Set New Price", "<EditProductForm", "<DeleteProductButton", "<SetStockPriceModal", "<ProductDetailModal"]) assert.ok(table.includes(s), s);

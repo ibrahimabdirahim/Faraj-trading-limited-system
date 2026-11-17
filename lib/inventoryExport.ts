@@ -6,7 +6,7 @@
 import { fmt, money, unitMoney } from "./format";
 import { declarerValuationIn, valuationCell, usableRate } from "./declarerStockCost";
 import { convertOneWay } from "./currencySettlementMath";
-import { centralLandedValue, centralTotal, centralUnitPrice } from "./centralStockDisplay";
+import { centralLandedValue, centralFallback, centralTotal, centralUnitPrice } from "./centralStockDisplay";
 import type { DeclarerStockGroup } from "./declarers";
 import type { CurrencyCode } from "./currencyOptions";
 
@@ -80,49 +80,55 @@ export function declarerLayerExtraLabel(r: UnitCostLabelRow, field: "declaration
 // The View All table, the product detail and the downloads show Purchase Unit Price and Landed Unit Cost in the currency selected on the Declarer Stock card — like Stock Value always has.
 // A batch bought in the selected currency is shown exactly as recorded; a batch bought in the OTHER currency is converted at ITS OWN saved exchange rate (the rate saved on its purchase /
 // opening line) — never today's company rate, never an invented one: with no usable saved rate the cell says "—" (cannot be converted). The recorded amounts themselves are never changed.
-export type CostLayerIn = { remaining: number; costKnown: boolean; currency: string; exchangeRate: number | null; unitCost?: number; landedUnitCost: number; declarationFee?: number; transportCost?: number; valueRemaining?: number };
+export type CostLayerIn = { remaining: number; costKnown: boolean; currency: string; exchangeRate: number | null; fallbackRate?: number | null; unitCost?: number; landedUnitCost: number; declarationFee?: number; transportCost?: number; valueRemaining?: number };
 export type UnitCostRowIn = { unitCost: number; currency: string; mixedCurrency?: boolean; unknownCostQuantity?: number; layers?: CostLayerIn[] };
-const layerValueIn = (amount: number, from: string, to: CurrencyCode, rate: number | null): number | null => {
+// Rate resolution (owner decision 2026-11-17): the layer's SAVED rate always wins; with none, the active Finance → Exchange Rate carried on the layer (fallbackRate) is used and the cell is flagged "*";
+// with neither, null ("—", cannot be converted). Never an external or invented rate, never written back.
+const layerValueIn = (amount: number, from: string, to: CurrencyCode, rate: number | null, fallback?: number | null): number | null => {
   if (from === to) return amount; if (amount === 0) return 0;
-  const r = usableRate(rate); return r == null ? null : convertOneWay(amount, from === "USD" ? "USD" : "CDF", r);
+  const r = usableRate(rate) ?? usableRate(fallback ?? null); return r == null ? null : convertOneWay(amount, from === "USD" ? "USD" : "CDF", r);
 };
+const viaFinance = (l: CostLayerIn, to: CurrencyCode): boolean => l.currency !== to && usableRate(l.exchangeRate) == null && usableRate(l.fallbackRate ?? null) != null;
+const FINANCE_MARK = "*";
 const sameAmount = (a: number, b: number) => Math.round(a * 1e6) === Math.round(b * 1e6);
 export function declarerPurchasePriceIn(r: UnitCostRowIn, currency: CurrencyCode): { text: string; unavailable: boolean } {
   const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown && l.unitCost != null);
   if (known.length === 0) return { text: "—", unavailable: false };
-  const vals = known.map((l) => layerValueIn(l.unitCost as number, l.currency, currency, l.exchangeRate));
+  const vals = known.map((l) => layerValueIn(l.unitCost as number, l.currency, currency, l.exchangeRate, l.fallbackRate));
   if (vals.some((v) => v == null)) return { text: "—", unavailable: true };
+  const mark = known.some((l) => viaFinance(l, currency)) ? FINANCE_MARK : "";
   const lo = Math.min(...(vals as number[])), hi = Math.max(...(vals as number[]));
-  return { text: sameAmount(lo, hi) ? unitMoney(lo, currency) : `${unitMoney(lo, currency)} – ${unitMoney(hi, currency)}`, unavailable: false };
+  return { text: (sameAmount(lo, hi) ? unitMoney(lo, currency) : `${unitMoney(lo, currency)} – ${unitMoney(hi, currency)}`) + mark, unavailable: false };
 }
 // The remaining stock's value in the selected currency from its layers: each batch exact in its own currency, another currency's batches at THEIR saved rate; null when any has none.
 export function declarerLayersValueIn(r: UnitCostRowIn, currency: CurrencyCode): number | null {
   let total = 0;
-  for (const l of (r.layers ?? []).filter((x) => x.remaining > 0 && x.costKnown)) { const v = layerValueIn(l.valueRemaining ?? l.remaining * l.landedUnitCost, l.currency, currency, l.exchangeRate); if (v == null) return null; total += v; }
+  for (const l of (r.layers ?? []).filter((x) => x.remaining > 0 && x.costKnown)) { const v = layerValueIn(l.valueRemaining ?? l.remaining * l.landedUnitCost, l.currency, currency, l.exchangeRate, l.fallbackRate); if (v == null) return null; total += v; }
   return total + 0;
 }
 // Declaration fee / transport per unit of the remaining batches, in the selected currency (same rules; "—" when none applies or a batch cannot be converted).
 export function declarerExtraIn(r: UnitCostRowIn, field: "declarationFee" | "transportCost", currency: CurrencyCode): string {
   const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown);
-  const vals = known.map((l) => layerValueIn(l[field] ?? 0, l.currency, currency, l.exchangeRate));
+  const vals = known.map((l) => layerValueIn(l[field] ?? 0, l.currency, currency, l.exchangeRate, l.fallbackRate));
   if (vals.some((v) => v == null)) return "—";
   const nums = vals as number[]; if (nums.length === 0 || Math.max(...nums) <= 0) return "—";
   const lo = Math.min(...nums), hi = Math.max(...nums);
-  return sameAmount(lo, hi) ? unitMoney(lo, currency) : `${unitMoney(lo, currency)} – ${unitMoney(hi, currency)}`;
+  const mark = known.some((l) => viaFinance(l, currency)) ? FINANCE_MARK : "";
+  return (sameAmount(lo, hi) ? unitMoney(lo, currency) : `${unitMoney(lo, currency)} – ${unitMoney(hi, currency)}`) + mark;
 }
 export function declarerLandedCostIn(r: UnitCostRowIn, currency: CurrencyCode): { text: string; note: string | null; unavailable: boolean } {
   const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown);
   const unk = r.unknownCostQuantity ?? 0;
   const unkNote = unk > 0 ? `${fmt(unk)} unit${unk === 1 ? "" : "s"} with no cost source (counted, not valued)` : null;
   if (known.length === 0) return { text: r.currency === currency && !r.mixedCurrency ? unitMoney(r.unitCost, currency) : "—", note: unkNote, unavailable: false };
-  const vals = known.map((l) => layerValueIn(l.landedUnitCost, l.currency, currency, l.exchangeRate));
-  if (vals.some((v) => v == null)) return { text: "—", note: ["no saved exchange rate on one of the batches — cannot be converted", unkNote].filter(Boolean).join(" · "), unavailable: true };
+  const vals = known.map((l) => layerValueIn(l.landedUnitCost, l.currency, currency, l.exchangeRate, l.fallbackRate));
+  if (vals.some((v) => v == null)) return { text: "—", note: ["no saved exchange rate on one of the batches and no active Finance rate — cannot be converted", unkNote].filter(Boolean).join(" · "), unavailable: true };
   const qty = known.reduce((a, l) => a + l.remaining, 0);
   const avg = known.reduce((a, l, i) => a + l.remaining * (vals[i] as number), 0) / qty;
   const differ = (vals as number[]).some((v) => !sameAmount(v, vals[0] as number));
-  const converted = known.some((l) => l.currency !== currency);
-  const note = [known.length > 1 && differ ? `${known.length} cost layers (FIFO)` : null, converted ? "converted at each batch's saved rate" : null, unkNote].filter(Boolean).join(" · ") || null;
-  return { text: differ ? `≈ ${unitMoney(avg, currency)}` : unitMoney(vals[0] as number, currency), note, unavailable: false };
+  const converted = known.some((l) => l.currency !== currency); const fin = known.some((l) => viaFinance(l, currency));
+  const note = [known.length > 1 && differ ? `${known.length} cost layers (FIFO)` : null, converted ? "converted at each batch's saved rate" : null, fin ? `${FINANCE_MARK} a batch with no saved rate is at the active Finance exchange rate (fallback)` : null, unkNote].filter(Boolean).join(" · ") || null;
+  return { text: (differ ? `≈ ${unitMoney(avg, currency)}` : unitMoney(vals[0] as number, currency)) + (fin ? FINANCE_MARK : ""), note, unavailable: false };
 }
 
 export function declarerUnitCostLabel(r: UnitCostLabelRow): { text: string; note: string | null; purchase: string } {
@@ -229,7 +235,7 @@ export function buildCentralStockExport(opts: { rows: CentralExportRow[]; curren
   const filtered = search.length > 0;
   const rows = single ? opts.rows.filter((r) => r.productId === opts.productId) : filterCentralRows(opts.rows, search);
   // Same total the table shows: the Landed Stock Value column summed in the chosen currency over the products that CAN be expressed in it.
-  const { total, unvalued } = centralTotal(rows, currency);
+  const { total, unvalued, fallback } = centralTotal(rows, currency);
   const totalQuantity = rows.reduce((a, r) => a + r.available, 0);
 
   const priceFor = (r: CentralExportRow) => { const u = centralUnitPrice(r, currency); return u == null ? "—" : unitMoney(u, currency); };
@@ -240,7 +246,7 @@ export function buildCentralStockExport(opts: { rows: CentralExportRow[]; curren
       r.productName, r.category ?? "—", fmt(r.available), r.unit,
       // Price per Product in the SELECTED currency only (centralUnitPrice: never the catalogue base cost, never a mixed-currency figure; "—" when it cannot be expressed from saved rates).
       priceFor(r),
-      value == null ? "—" : money(value, currency),
+      value == null ? "—" : `${money(value, currency)}${centralFallback(r, currency) ? " ≈" : ""}`,
       r.status,
     ];
   });
@@ -251,7 +257,8 @@ export function buildCentralStockExport(opts: { rows: CentralExportRow[]; curren
     `Products: ${rows.length}`, `Total quantity: ${fmt(totalQuantity)}`, `Total stock value: ${money(total, currency)}`,
     ...(single && rows[0] ? [`Product: ${rows[0].productName}`] : []),
     ...(filtered ? [`Filtered by: "${search}"`] : []),
-    ...(unvalued > 0 ? [`${unvalued} product${unvalued === 1 ? "" : "s"} not valued in ${currency} (no recorded historical exchange rate) — shown as — and not counted`] : []),
+    ...(fallback > 0 ? [`≈ ${fallback} product${fallback === 1 ? "" : "s"} valued at the active Finance exchange rate (Finance rate, fallback — no saved rate for part of the cost)`] : []),
+    ...(unvalued > 0 ? [`${unvalued} product${unvalued === 1 ? "" : "s"} not valued in ${currency} (no saved exchange rate and no active Finance rate) — shown as — and not counted`] : []),
     ...(unpriced > 0 ? [`${unpriced} product${unpriced === 1 ? "" : "s"} with no price in ${currency} (no recorded cost or no saved exchange rate) — shown as —`] : []),
   ];
   return {

@@ -169,7 +169,8 @@ describe("B. every current-cash screen resolves the same window and the same sou
     assert.match(panel, /win === "current" \? currentFrom : /); assert.match(panel, /win === "current" \? currentTo : todayInZone\(tz\)/);
     assert.match(panel, /isCurrent \? CASH_POSITION_LABEL : "Period Closing \(not Available Cash\)"/);
     assert.doesNotMatch(panel, /"Running Balance"/, "a rolling period's closing figure is never presented as a running cash balance");
-    assert.match(codeOnly(read("components/dashboard/FinancialPositionPanel.tsx")), /overview\.cash\.cdf, usd: overview\.cash\.usd/);
+    // 2026-11-17: the Financial Position (USD) cash row is the General Report's historical valuation of the same canonical ledger (getCashHistorical), built in lib/financialPosition.ts
+    assert.match(codeOnly(read("lib/dashboardOverview.ts")), /cash: \{ usd: cashHist\.generalReportUsd/); assert.match(codeOnly(read("components/dashboard/FinancialPositionPanel.tsx")), /overview\.financialPosition/);
     assert.match(codeOnly(read("lib/dashboardOverview.ts")), /getAvailableCash\(overallCash\)/);
   });
   test("Cash Flow worksheet, Finance page and the General Report share the same window/label and the same source", () => {
@@ -190,7 +191,7 @@ describe("B. every current-cash screen resolves the same window and the same sou
     }
   });
   test("12. Dashboard → Cash Flow navigation opens the canonical current mode (no dates in the link, empty filters auto-generate)", () => {
-    for (const f of ["components/dashboard/FinancialPositionPanel.tsx", "components/dashboard/DashboardCashFlowPanel.tsx", "components/reports/ManagementDashboard.tsx"]) {
+    for (const f of ["lib/financialPosition.ts", "components/dashboard/DashboardCashFlowPanel.tsx", "components/reports/ManagementDashboard.tsx"]) {
       const links = [...codeOnly(read(f)).matchAll(/"(\/reports\/operations\?slug=cash[^"]*)"/g)].map((m) => m[1]);
       assert.ok(links.length > 0, f);
       for (const l of links) assert.equal(l, "/reports/operations?slug=cash&auto=1");
