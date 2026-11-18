@@ -12,7 +12,7 @@ const code = strip(table);
 describe("Manage Expense Categories table", () => {
   test("header: Category, Code, Status, Balance, Created By, Created, Actions — in that order, no Description column anywhere", () => {
     const head = code.match(/<thead>[\s\S]*?<\/thead>/)![0];
-    const order = ['h("Category", "name")', 'h("Code", "code")', 'h("Status", "status")', 'h("Balance", "balance", "num")', 'h("Created By", "user")', 'h("Created", "created")', ">Actions</th>"].map((t) => head.indexOf(t));
+    const order = ['h("Category", "name")', 'h("Code", "code")', 'h("Status", "status")', 'h(`Balance (${currency})`, "balance", "num")', 'h("Created By", "user")', 'h("Created", "created")', ">Actions</th>"].map((t) => head.indexOf(t));
     assert.ok(order.every((i) => i >= 0), `all seven headers present: ${order}`);
     assert.deepEqual(order, [...order].sort((a, b) => a - b), "in the required order");
     assert.doesNotMatch(head, /Description/);
@@ -62,7 +62,8 @@ describe("Manage Expense Categories table", () => {
     assert.match(actionsSrc, /export async function reactivateExpenseCategory\(id: string\) \{\s*const user = await requirePermission\("expense-management", "edit"\);\s*const c = await prisma\.expenseCategory\.update\(\{ where: \{ id \}, data: \{ status: "Active"/);
   });
   test("search, status filter, sorting and the Balance column are unchanged", () => {
-    assert.match(code, /useUrlFilters\(FILTER_DEFAULTS\)/); assert.match(code, /useSortableRows\(filtered, SORTERS\)/);
-    assert.match(code, /c\.balances\.map\(\(b\) => <div key=\{b\.currency\}>\{money\(b\.amount, b\.currency\)\}<\/div>\)/);
+    assert.match(code, /useUrlFilters\(FILTER_DEFAULTS\)/); assert.match(code, /useSortableRows\(filtered, SORTERS\[currency\]\)/);
+    // 2026-11-18: ONE amount per category in the selected currency (the per-currency lines stay in the Details view)
+    assert.match(code, /<BalanceCell c=\{c\} currency=\{currency\} \/>/); assert.match(code, /d\.balances\.map\(\(b\) => <div key=\{b\.currency\}>/);
   });
 });

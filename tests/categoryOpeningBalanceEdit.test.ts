@@ -213,7 +213,7 @@ describe("source: the Edit form's Opening Balance section (no session available 
   test("the categories page filters getExpenseOpeningBalances to branchId === null before grouping by category, and threads openingBalances + tz all the way to the row's own edit form", () => {
     const page = strip(read("app/(app)/finance/expenses/categories/page.tsx"));
     assert.match(page, /if \(o\.branchId !== null\) continue;/);
-    assert.match(page, /const categories = categoryRows\.map\(\(c\) => \(\{ \.\.\.c, openingBalances: openingBalancesByCategory\.get\(c\.id\) \?\? \[\], balances: totals\.get\(c\.id\) \?\? \[\] \}\)\);/);
+    assert.match(page, /const categories = categoryRows\.map\(\(c\) => \(\{ \.\.\.c, openingBalances: openingBalancesByCategory\.get\(c\.id\) \?\? \[\], balances: totals\.get\(c\.id\) \?\? \[\], display: /); // 2026-11-18: + the one-currency display balances
     const table = strip(read("components/expenses/CategoriesTable.tsx"));
     assert.match(table, /openingBalances=\{row\.openingBalances\} tz=\{tz\}/);
   });

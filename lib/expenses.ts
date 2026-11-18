@@ -402,3 +402,39 @@ export async function getExpenseEndingBalanceBreakdown(asOf: string, branchIds?:
   }
   return { balance, usdEquivalent: balance.USD + converted, convertedCdf, unconvertedCdf: balance.CDF - convertedCdf, missing, fallback, financeRate, rateUsage };
 }
+
+// Manage Categories — the Balance column in ONE chosen display currency (2026-11-18, owner request: one amount per category, not two). PURE PRESENTATION of the same canonical balances
+// (getExpenseCategoryTotals): amounts already in the chosen currency are exact; an amount in the OTHER currency is converted with the central resolution rule (lib/rateResolution.ts) —
+//   1. the rate saved on ITS OWN expense (never recomputed), else 2. (an Opening Balance stores no rate) the ACTIVE Finance → Exchange Rate, flagged `estimated`, else 3. left out and reported in `notConverted`
+// (native amount, signed) — never invented, never a silent 0. Same signs as the category balance (expenseReportEffect). Rates are CDF per 1 USD.
+export type CategoryDisplayAmount = { amount: number; estimated: boolean; notConverted: number; notConvertedCurrency: "CDF" | "USD" };
+export type CategoryDisplayBalances = Map<string, { CDF: CategoryDisplayAmount; USD: CategoryDisplayAmount; native: { CDF: number; USD: number } }>;
+export function convertCategoryLines(lines: { categoryId: string; currency: "CDF" | "USD"; amount: number; rate: unknown }[], financeRate: number | null): CategoryDisplayBalances {
+  const out: CategoryDisplayBalances = new Map();
+  const blank = (c: "CDF" | "USD"): CategoryDisplayAmount => ({ amount: 0, estimated: false, notConverted: 0, notConvertedCurrency: c === "CDF" ? "USD" : "CDF" });
+  for (const l of lines) {
+    if (!l.amount) continue;
+    const cur = out.get(l.categoryId) ?? { CDF: blank("CDF"), USD: blank("USD"), native: { CDF: 0, USD: 0 } };
+    out.set(l.categoryId, cur); cur.native[l.currency] += l.amount;
+    for (const target of ["CDF", "USD"] as const) {
+      const t = cur[target];
+      if (l.currency === target) { t.amount += l.amount; continue; }
+      const r = resolveRate({ own: l.rate, fallback: financeRate });
+      if (!r.rate) { t.notConverted += l.amount; continue; }
+      t.amount += l.currency === "CDF" ? l.amount / r.rate : l.amount * r.rate; if (r.source === "finance-fallback") t.estimated = true;
+    }
+  }
+  return out;
+}
+export async function getExpenseCategoryDisplayBalances(): Promise<CategoryDisplayBalances> {
+  const today = startOfToday(await getConfiguredTimezone());
+  const [openings, expenses, financeRate] = await Promise.all([
+    prisma.expenseOpeningBalance.findMany({ select: { categoryId: true, currency: true, amount: true } }),
+    prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: addDays(today, 1) } }, select: { categoryId: true, amount: true, currency: true, exchangeRate: true, balanceEffect: true, affectsBranchBalance: true } }),
+    getActiveFinanceRate(),
+  ]);
+  return convertCategoryLines([
+    ...openings.map((o) => ({ categoryId: o.categoryId, currency: o.currency as "CDF" | "USD", amount: o.amount, rate: null })),
+    ...expenses.map((e) => ({ categoryId: e.categoryId, currency: e.currency as "CDF" | "USD", amount: expenseReportEffect(e), rate: e.exchangeRate })),
+  ], financeRate);
+}

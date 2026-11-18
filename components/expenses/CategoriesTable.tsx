@@ -14,6 +14,9 @@ import { useUrlFilters } from "@/lib/useUrlFilters";
 import { archiveExpenseCategory, reactivateExpenseCategory, deleteExpenseCategory, getExpenseCategoryDetailAction } from "@/app/actions";
 import { formatLocalDate } from "@/lib/timezone";
 import { money } from "@/lib/format";
+import CurrencySelect from "@/components/shared/CurrencySelect";
+import type { CurrencyCode } from "@/lib/currencyOptions";
+import type { CategoryDisplayAmount } from "@/lib/expenses";
 import NewCategoryForm from "./NewCategoryForm";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
@@ -27,6 +30,8 @@ export type CategoryRow = {
   openingBalances: { id: string; currency: string; amount: number; effectiveDate: string; notes: string }[];
   // The category's total balance, one line per currency (getExpenseCategoryTotals); empty = no opening balance and no approved expense.
   balances: { currency: "CDF" | "USD"; amount: number }[];
+  // The same balance in each display currency (undefined = no opening balance and no approved expense → 0): the table shows ONE of them (2026-11-18).
+  display?: { CDF: CategoryDisplayAmount; USD: CategoryDisplayAmount };
 };
 
 // Category Details (View): the category's complete description is the focus of the dialog (it is deliberately not a table column). The row's own values show
@@ -159,13 +164,35 @@ function RowActions({ row, allCategories, canEdit, canDelete, tz }: { row: Categ
 
 // Sort keys read each row's UNDERLYING value (never the formatted cell). Module-level so the
 // reference is stable across renders, as useSortableRows requires.
-const SORTERS = {
+const BASE_SORTERS = {
   name: (c: CategoryRow) => c.name, code: (c: CategoryRow) => c.code, status: (c: CategoryRow) => c.status,
-  balance: (c: CategoryRow) => c.balances.find((b) => b.currency === "CDF")?.amount ?? c.balances[0]?.amount ?? 0, user: (c: CategoryRow) => c.createdByName, created: (c: CategoryRow) => new Date(c.createdAt).getTime(),
+  user: (c: CategoryRow) => c.createdByName, created: (c: CategoryRow) => new Date(c.createdAt).getTime(),
+};
+// The Balance column sorts by the amount in the currency being shown (one stable map per currency, as useSortableRows requires).
+const SORTERS: Record<CurrencyCode, typeof BASE_SORTERS & { balance: (c: CategoryRow) => number }> = {
+  CDF: { ...BASE_SORTERS, balance: (c) => c.display?.CDF.amount ?? 0 },
+  USD: { ...BASE_SORTERS, balance: (c) => c.display?.USD.amount ?? 0 },
 };
 
-export default function CategoriesTable({ categories, canEdit, canDelete, tz }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean; tz: string }) {
+// ONE amount per category in the selected currency. Converted amounts use the saved rate of each expense, else the active Finance rate (≈, tooltip); a part that has neither is NEVER invented — a category whose
+// whole balance could not be converted reads "Not converted", a partly converted one keeps its figure with a ⚠ naming the native amount left out.
+function BalanceCell({ c, currency }: { c: CategoryRow; currency: CurrencyCode }) {
+  const d = c.display?.[currency];
+  if (!d) return <>{money(0, currency)}</>;
+  if (d.notConverted !== 0 && d.amount === 0) return <span style={{ color: "var(--muted)" }} title={`${money(d.notConverted, d.notConvertedCurrency)} has no saved exchange rate and no Finance rate is set`}>Not converted</span>;
+  return (
+    <>
+      {money(d.amount, currency)}
+      {d.estimated && <span className="fp-approx" title="Includes an amount converted at the active Finance exchange rate (no saved rate)"> ≈</span>}
+      {d.notConverted !== 0 && <span className="fp-warn" title={`${money(d.notConverted, d.notConvertedCurrency)} not converted (no saved rate and no Finance rate) — not in this figure`}> ⚠</span>}
+    </>
+  );
+}
+
+export default function CategoriesTable({ categories, canEdit, canDelete, tz, defaultCurrency = "CDF" }: { categories: CategoryRow[]; canEdit: boolean; canDelete: boolean; tz: string; defaultCurrency?: CurrencyCode }) {
   const [{ q, status }, setFilter] = useUrlFilters(FILTER_DEFAULTS);
+  // View state only (the shared CurrencySelect); starts at the company's Primary currency.
+  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency);
 
   const filtered = useMemo(() => categories.filter((c) => {
     if (q && !c.name.toLowerCase().includes(q.toLowerCase())) return false;
@@ -174,7 +201,7 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
   }), [categories, q, status]);
 
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS);
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS[currency]);
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   if (categories.length === 0) {
     return <EmptyState icon="coins" title="No categories yet" description="Create categories like Rent, Salaries, and Utilities to organize Head Office expenses." />;
@@ -192,11 +219,15 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
             <label className="field-label">Status</label>
             <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "Active", label: "Active" }, { value: "Inactive", label: "Inactive" }]} />
           </div>
+          <div className="fg" style={{ minWidth: 120 }}>
+            <label className="field-label">Balance currency</label>
+            <CurrencySelect value={currency} onChange={setCurrency} id="expense-categories-currency" />
+          </div>
         </div>
       </div>
       <div className="card table-wrap">
         <table>
-          <thead><tr>{h("Category", "name")}{h("Code", "code")}{h("Status", "status")}{h("Balance", "balance", "num")}{h("Created By", "user")}{h("Created", "created")}<th style={{ textAlign: "right" }}>Actions</th></tr></thead>
+          <thead><tr>{h("Category", "name")}{h("Code", "code")}{h("Status", "status")}{h(`Balance (${currency})`, "balance", "num")}{h("Created By", "user")}{h("Created", "created")}<th style={{ textAlign: "right" }}>Actions</th></tr></thead>
           <tbody>
             {sorted.map((c) => (
               <tr key={c.id}>
@@ -208,8 +239,8 @@ export default function CategoriesTable({ categories, canEdit, canDelete, tz }: 
                 </td>
                 <td className="t-sub">{c.code || "—"}</td>
                 <td><StatusBadge status={c.status} tone={c.status === "Active" ? "approved" : "missing"} /></td>
-                {/* One line per currency — CDF and USD are never added together; a category with no opening balance and no approved expense reads 0. */}
-                <td className="num">{c.balances.length === 0 ? money(0, "CDF") : c.balances.map((b) => <div key={b.currency}>{money(b.amount, b.currency)}</div>)}</td>
+                {/* ONE amount in the selected currency (2026-11-18); the category's full per-currency balance stays in its Details view. */}
+                <td className="num" data-col="balance"><BalanceCell c={c} currency={currency} /></td>
                 <td className="t-sub">{c.createdByName}</td>
                 <td className="num">{formatLocalDate(c.createdAt, tz)}</td>
                 <td style={{ whiteSpace: "nowrap" }}><RowActions row={c} allCategories={categories} canEdit={canEdit} canDelete={canDelete} tz={tz} /></td>

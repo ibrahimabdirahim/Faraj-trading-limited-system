@@ -23,9 +23,9 @@ describe("sumCategoryBalances (pure)", () => {
 describe("the page and table", () => {
   const table = read("components/expenses/CategoriesTable.tsx"), page = read("app/(app)/finance/expenses/categories/page.tsx");
   test("the bill count is gone from the column; the balance is shown per currency; actions, filters and delete rules are unchanged", () => {
-    assert.match(table, /h\("Balance", "balance", "num"\)/);
+    assert.match(table, /h\(`Balance \(\$\{currency\}\)`, "balance", "num"\)/);
     assert.doesNotMatch(table, /h\("Expenses", "expenses"\)|\{c\.expenseCount\}/);
-    assert.match(table, /c\.balances\.map\(\(b\) => <div key=\{b\.currency\}>\{money\(b\.amount, b\.currency\)\}<\/div>\)/);
+    assert.match(table, /<BalanceCell c=\{c\} currency=\{currency\} \/>/, "2026-11-18: one amount in the selected currency");
     assert.match(table, /row\.expenseCount === 0 && row\.openingBalanceCount === 0/, "Delete is still gated on the real counts");
     assert.match(page, /getExpenseCategoryTotals\(\)/);
     assert.match(page, /checkPageAccess\("expense-management", "view"\)/);
