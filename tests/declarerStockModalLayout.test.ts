@@ -28,7 +28,7 @@ const src = readFileSync(new URL("../components/inventory/DeclarerStockGroupModa
 const rule = (sel: string) => { const m = css.match(new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`)); return m ? m[1] : ""; };
 
 const mkRow = (i: number, over: Record<string, unknown> = {}) => ({
-  productId: `p${i}`, productName: `Item ${i}`, unit: "Piece", quantity: 5, unitCost: 10, currency: "CDF", unitCostSource: "purchase", stockValue: 50, supplierPrice: 10, declarationFee: 0, transportCost: 0, landedCost: 10, landedCurrency: "CDF",
+  productId: `p${i}`, productName: `Item ${i}`, unit: "Piece", quantity: 5, stockIn: 5, stockOut: 0, unitCost: 10, currency: "CDF", unitCostSource: "purchase", stockValue: 50, supplierPrice: 10, declarationFee: 0, transportCost: 0, landedCost: 10, landedCurrency: "CDF",
   stockValueCdf: 50, stockValueUsd: 0, valueAtPurchaseRates: { CDF: 50, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: 50, USD: null }, priceSet: null, layers: [], slices: [], mixedCurrency: false, nativeByCurrency: { CDF: 0, USD: 0 }, unknownCostQuantity: 0, deficitQuantity: 0, category: "General", status: "Active", deficit: false, ...over,
 });
 const groupOf = (rows: ReturnType<typeof mkRow>[], name = "JEDO") => ({ declarerId: "d1", declarerName: name, rows, totalQuantity: rows.reduce((a, r) => a + r.quantity, 0), totalValueByCurrency: new Map(), valueIn: { CDF: declarerValuationIn(rows as never, "CDF"), USD: declarerValuationIn(rows as never, "USD") } });
@@ -47,8 +47,10 @@ describe("Declarer Stock View All — structure", () => {
 
   test("2 every column is present with its heading, plus Actions; the TOTAL row and Download All are rendered", () => {
     const html = render([mkRow(1)], "CDF");
-    for (const h of ["Product", "Category", "Quantity", "Unit Cost", "Stock Value (CDF)", "Status"]) assert.ok(html.includes(h), h);
-    assert.ok(html.includes("<tfoot") && html.includes("Total (CDF) — JEDO") && html.includes("Download Inventory"));
+    // 2026-11-18 simplified view: Product, Purchase Unit Price, Landed Unit Cost, Stock In, Stock Out, Balance (+ actions)
+    for (const h of ["Product", "Purchase Unit Price (CDF)", "Landed Unit Cost (CDF)", "Stock In", "Stock Out", "Balance"]) assert.ok(html.includes(h), h);
+    for (const gone of ["Category", "Stock Value", "Status"]) assert.ok(!html.includes(`>${gone}`), `${gone} column removed from the simplified view`);
+    assert.ok(html.includes("<tfoot") && html.includes("Total — JEDO") && html.includes("Download Inventory"));
     assert.ok(html.includes('class="stock-actions"') && html.includes("View stock details") && html.includes("Set New Price") && html.includes("Edit product") && html.includes("Download product inventory"));
   });
 
@@ -59,17 +61,17 @@ describe("Declarer Stock View All — structure", () => {
     assert.ok(html.includes("very long descriptive name very long") && html.includes("1,234,567"), "full names and big numbers are in the markup, not truncated by the component");
     assert.ok(render([mkRow(1), mkRow(2)]).includes("Item 2"));
     const usd = render([mkRow(1, { currency: "USD", stockValue: 125.5, unitCost: 2.51, valueAtPurchaseRates: { CDF: 300_000, USD: 125.5 } })], "USD");
-    assert.ok(usd.includes("Stock Value (USD)") && usd.includes("$125.50") && usd.includes("$2.51") && usd.includes("Total (USD) — JEDO"));
+    assert.ok(usd.includes("Purchase Unit Price (USD)") && usd.includes("Landed Unit Cost (USD)") && usd.includes("Total — JEDO"), "2026-11-18: the price columns carry the selected currency; a row with no layers shows — (never an invented price)");
   });
 });
 
 describe("Declarer Stock View All — uncosted stock, deficits and the two cost figures stay visible", () => {
   test("9 units with no cost source and units in deficit are named in the TOTAL row — a zero value never hides them — and each row shows the Purchase price beside the Landed cost", () => {
     const html = render([mkRow(1, { unknownCostQuantity: 5, layers: [{ key: "l", kind: "purchase", date: "2026-10-01", supplierName: "S", invoiceNumber: "", purchaseId: "p", purchaseLineId: "pl", originalQuantity: 5, remaining: 5, consumed: 0, unitCost: 8, declarationFee: 1, transportCost: 1, landedUnitCost: 10, currency: "CDF", exchangeRate: null, costKnown: true, valueRemaining: 50 }] }), mkRow(2, { quantity: -7, stockValue: 0, unitCost: 0, deficit: true, deficitQuantity: 7 })]);
-    assert.ok(html.includes("5 units not valued (no cost source)") && html.includes("7 units in deficit"), "both are stated next to the total");
+    assert.ok(html.includes("5 Piece with no recorded cost") && html.includes("More was dispatched than was received"), "uncosted units and the deficit stay visible as small ⚠ markers (tooltips), not as long text");
     // 2026-11-17: Purchase Unit Price is its OWN column beside Landed Unit Cost (no longer a note under it).
-    assert.ok(/Purchase Unit Price[\s\S]*?<\/th>[\s\S]*Landed Unit Cost/.test(html) && html.includes('data-col="purchase-unit-price">8 FC<'), "the supplier's price is its own column"); assert.ok(html.includes("Landed Unit Cost"));
-    assert.ok(html.includes("(Deficit)"), "the deficit row stays flagged");
+    assert.ok(/Purchase Unit Price[\s\S]*?<\/th>[\s\S]*Landed Unit Cost/.test(html) && html.includes('data-col="purchase-unit-price">8 FC'), "the supplier's price is its own column"); assert.ok(html.includes("Landed Unit Cost"));
+    assert.ok(/color:var\(--crit\)[^>]*>-7/.test(html) || html.includes("More was dispatched"), "the deficit row stays flagged (red balance + ⚠)");
   });
 });
 
@@ -101,7 +103,7 @@ describe("Declarer Stock View All — CSS (size, scrolling, responsiveness)", ()
   });
 
   test("8 the layout change touched no calculation: the modal still renders figures from the canonical group, the shared per-row rule, and keeps Download All / row downloads / Set Price / Edit", () => {
-    assert.match(src, /declarerRowValueIn\(r, currency\)/); assert.match(src, /valuationCell\(group\.valueIn\[currency\], money\)/);
+    assert.match(src, /declarerPurchasePriceIn\(r, currency\)/); assert.match(src, /declarerLandedCostIn\(r, currency\)/); assert.match(src, /group\.totalQuantity/); // the same canonical helpers and group totals as before
     for (const keep of ["getDeclarerStockExport({ declarerId: group.declarerId, currency })", "productId: r.productId", "<SetStockPriceModal", "<EditProductForm", "<DeclarerStockDetailModal"]) assert.ok(src.includes(keep), keep);
   });
 });

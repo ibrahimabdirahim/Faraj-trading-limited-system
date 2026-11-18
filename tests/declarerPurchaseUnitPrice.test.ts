@@ -110,7 +110,7 @@ describe("Purchase Unit Price vs Landed Unit Cost — the africa / ubunto exampl
   test("9 source pins: View All has the two columns (the price is visible text, not only a tooltip); the dispatch form shows the purchase price of the layers a line draws; costing code untouched", async () => {
     const fs = await import("node:fs"); const read = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
     const modal = read("components/inventory/DeclarerStockGroupModal.tsx");
-    assert.match(modal, /h\(`Purchase Unit Price \(\$\{currency\}\)`, "purchase", "num"\)/); assert.match(modal, /data-col="purchase-unit-price">\{declarerPurchasePriceIn\(r, currency\)\.text\}<\/td>/);
+    assert.match(modal, /h\(`Purchase Unit Price \(\$\{currency\}\)`, "purchase", "num"\)/); assert.match(modal, /data-col="purchase-unit-price">\{pp\.text\}\{mark\}<\/td>/);
     assert.match(read("components/suppliers/DeclarerDispatchForm.tsx"), /Purchase price \{c\.purchaseLabel\}/);
     assert.match(read("lib/inventoryExport.ts"), /g\.lo = Math\.min\(g\.lo, p\); g\.hi = Math\.max\(g\.hi, p\)/);
   });

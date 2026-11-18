@@ -137,7 +137,8 @@ describe("UI — Central Stock / Branch Stock / Declarer Stock tables now render
     // row's valueAtPurchaseRates (each pool line at ITS recorded purchase rate — lib/declarerStockCost.ts),
     // not stockValueCdf/stockValueUsd, which keep their company-rate convention for the reports.
     assert.match(fs.readFileSync(path.join(__dirname, "../lib/inventoryExport.ts"), "utf8"), /const v = r\.valueAtPurchaseRates\[currency\];/); // the shared per-row rule (2026-11-07)
-    assert.match(declarerGroupModalSrc, /declarerRowValueIn\(r, currency\)/);
+    // 2026-11-18: the simplified View All shows prices + Stock In/Out/Balance; the per-row value rule (declarerRowValueIn) stays shared by the card and the Download
+    assert.match(declarerGroupModalSrc, /declarerPurchasePriceIn\(r, currency\)/);
     assert.match(declarerGroupModalSrc, /stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.CDF/); assert.match(declarerGroupModalSrc, /stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.USD/);
     assert.doesNotMatch(declarerGroupModalSrc, /fmt\(r\.stockValueUsd, 2\)|r\.stockValueCdf : r\.stockValueUsd/);
   });

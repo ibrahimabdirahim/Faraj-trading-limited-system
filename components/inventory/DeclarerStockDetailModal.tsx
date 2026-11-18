@@ -41,6 +41,28 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
             <div style={{ color: "var(--muted)", fontSize: 13, padding: "30px 0", textAlign: "center" }}>Not found.</div>
           ) : (
             <>
+              {/* Simplified view (2026-11-18): management sees price, Stock In, Stock Out and Balance first. Everything technical (opening / purchases / FIFO layers / cost notes / histories) is kept, unchanged,
+                  one click away under "Cost & movement history" — nothing was removed or recalculated. Balance = Stock In − Stock Out (the same FIFO replay's totals). */}
+              {(() => {
+                const dcur = (currency ?? (detail.currency === "USD" ? "USD" : "CDF")) as CurrencyCode;
+                const none = detail.unitCostSource === "no-purchase-history";
+                const pp = declarerPurchasePriceIn(detail, dcur), lc = declarerLandedCostIn(detail, dcur);
+                const warn = detail.unknownCostQuantity > 0 ? `${fmt(detail.unknownCostQuantity)} ${detail.unit} with no recorded cost — counted in the balance, not valued` : none ? "No price recorded" : pp.unavailable || lc.unavailable ? `No saved exchange rate to show this price in ${dcur}` : null;
+                const mark = warn ? <span className="decl-warn" title={warn} aria-label={warn}> ⚠</span> : null;
+                return (
+                  <div className="decl-summary" data-testid="decl-summary">
+                    <div className="review-line"><span className="rl">Product</span><span className="rv">{detail.productName}</span></div>
+                    <div className="review-line"><span className="rl">Purchase Unit Price ({dcur})</span><span className="rv num" data-col="summary-purchase">{none ? "—" : pp.text}{mark}</span></div>
+                    <div className="review-line"><span className="rl">Landed Unit Cost ({dcur})</span><span className="rv num" data-col="summary-landed">{none ? "—" : lc.text}</span></div>
+                    <div className="review-line"><span className="rl">Stock In</span><span className="rv num" data-col="summary-in">{fmt(detail.stockIn)} {detail.unit}</span></div>
+                    <div className="review-line"><span className="rl">Stock Out</span><span className="rv num" data-col="summary-out">{fmt(detail.stockOut)} {detail.unit}</span></div>
+                    <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}><span className="rl" style={{ fontWeight: 700 }}>Balance</span><span className="rv num" data-col="summary-balance" style={{ fontWeight: 700, color: detail.quantity < 0 ? "var(--crit)" : undefined }}>{fmt(detail.quantity)} {detail.unit}</span></div>
+                  </div>
+                );
+              })()}
+              <details className="decl-more" data-testid="decl-more" style={{ marginTop: 12 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12.5, fontWeight: 600, color: "var(--brand-2)" }}>Cost &amp; movement history</summary>
+                <div style={{ marginTop: 10 }}>
               <div className="review-block">
                 <div className="review-line"><span className="rl">Declarer</span><span className="rv">{detail.declarerName}</span></div>
                 <div className="review-line"><span className="rl">Category</span><span className="rv">{detail.category ?? "—"}</span></div>
@@ -164,6 +186,8 @@ export default function DeclarerStockDetailModal({ declarerId, productId, onClos
                   </table>
                 </div>
               )}
+                </div>
+              </details>
             </>
           )}
         </div>

@@ -52,7 +52,8 @@ const buy = (declarerId: string, p: { id: string; name: string }, date: string, 
 const dispatch = async (declarerId: string, productId: string, date: string, qty: number, unitCost: number, currency: string) => { const d = await prisma.declarerDispatch.create({ data: { declarerId, date: D(date), status: "approved", locked: true, notes: tag, lines: { create: [{ productId, quantity: qty, unitCost, currency, transportCost: 0 }] } } as never }); dispatches.push(d.id); };
 const modal = (g: Awaited<ReturnType<typeof getDeclarerStockByDeclarer>>[number], currency: "CDF" | "USD") => renderToStaticMarkup(createElement(GroupModal as never, { group: g, currency, productCatalog: [], categories: [], canEdit: false, canSetPrice: false, onClose() {}, tz: "Africa/Lubumbashi" }));
 const cell = (html: string, col: string, name: string) => { const r = html.split("<tr").find((x) => x.includes(`${tag} ${name}`)) ?? ""; return (new RegExp(`data-col="${col}"[^>]*>([\\s\\S]*?)</td>`).exec(r)?.[1] ?? "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim(); };
-const valueCell = (html: string, name: string) => { const r = html.split("<tr").find((x) => x.includes(`${tag} ${name}`)) ?? ""; const tds = [...r.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()); return tds[5]; };
+// 2026-11-18: the simplified screen no longer shows Stock Value — the value check reads the SAME per-row value from the Download (buildDeclarerStockExport), the authoritative cells.
+const sheetValue = (g: Parameters<typeof buildDeclarerStockExport>[0]["group"], cur: "USD" | "CDF", name: string) => String(buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now" }).rows.find((x) => String(x[0]).endsWith(name))![6]).split(" ≈")[0];
 
 describe("View All follows the selected display currency", () => {
   test("1–3 every monetary column is in the selected currency; native batches exact, other-currency batches at THEIR saved rate; mixed batches ranged; values hand-computed; no company rate", async (t) => {
@@ -68,25 +69,25 @@ describe("View All follows the selected display currency", () => {
     // A — CDF-bought product
     assert.equal(cell(usd, "purchase-unit-price", "a-cdf"), unitMoney(1_000 / 2300, "USD")); assert.equal(cell(usd, "landed-unit-cost", "a-cdf"), unitMoney(1_100 / 2300, "USD"));
     assert.equal(cell(cdf, "purchase-unit-price", "a-cdf"), "1,000 FC"); assert.equal(cell(cdf, "landed-unit-cost", "a-cdf"), "1,100 FC");
-    assert.equal(valueCell(usd, "a-cdf"), money(110_000 / 2300, "USD")); assert.equal(valueCell(cdf, "a-cdf"), "110,000 FC");
+    assert.equal(sheetValue(g, "USD", "a-cdf"), money(110_000 / 2300, "USD")); assert.equal(sheetValue(g, "CDF", "a-cdf"), "110,000 FC");
     // B — USD-bought product
     assert.equal(cell(usd, "purchase-unit-price", "b-usd"), "$5"); assert.equal(cell(usd, "landed-unit-cost", "b-usd"), "$6");
     assert.equal(cell(cdf, "purchase-unit-price", "b-usd"), "12,000 FC"); assert.equal(cell(cdf, "landed-unit-cost", "b-usd"), "14,400 FC");
-    assert.equal(valueCell(usd, "b-usd"), "$240"); assert.equal(valueCell(cdf, "b-usd"), "576,000 FC");
+    assert.equal(sheetValue(g, "USD", "b-usd"), "$240"); assert.equal(sheetValue(g, "CDF", "b-usd"), "576,000 FC");
     // C — mixed-currency batches: each converted at ITS OWN saved rate (2,400 for the USD batch, 2,300 for the CDF batch)
     assert.equal(cell(usd, "purchase-unit-price", "c-mixed"), `${unitMoney(11_000 / 2300, "USD")} – ${unitMoney(5, "USD")}`);
     assert.equal(cell(usd, "landed-unit-cost", "c-mixed"), "$5", "$5 and 11,500 FC ÷ 2,300 = $5 — equal, so one plain value");
-    assert.match(usd, /unit-price-conversion-note[^>]*>Purchase Unit Price and Landed Unit Cost are shown in USD\. Batches bought in the other currency are converted at each batch/, "one line explains the conversion above the table");
+    assert.match(usd, /unit-price-conversion-note[^>]*>Prices are shown in USD\. A batch bought in the other currency is converted at the exchange rate saved on its own purchase/, "2026-11-18: the conversion explanation is a small ⓘ tooltip above the table, not a visible paragraph"); assert.match(usd, /class="fp-info"/);
     assert.equal(cell(cdf, "purchase-unit-price", "c-mixed"), `${unitMoney(11_000, "CDF")} – ${unitMoney(12_000, "CDF")}`);
     assert.match(cell(cdf, "landed-unit-cost", "c-mixed"), new RegExp(`^≈ ${unitMoney((10 * 12_000 + 20 * 11_500) / 30, "CDF").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-    assert.equal(valueCell(usd, "c-mixed"), money(10 * 5 + 20 * 11_500 / 2300, "USD")); assert.equal(valueCell(cdf, "c-mixed"), money(10 * 12_000 + 20 * 11_500, "CDF"));
+    assert.equal(sheetValue(g, "USD", "c-mixed"), money(10 * 5 + 20 * 11_500 / 2300, "USD")); assert.equal(sheetValue(g, "CDF", "c-mixed"), money(10 * 12_000 + 20 * 11_500, "CDF"));
     // no mixing: USD view has no FC in any unit cell, CDF view has no "$"
     for (const n of ["a-cdf", "b-usd", "c-mixed"]) for (const col of ["purchase-unit-price", "landed-unit-cost"]) { assert.doesNotMatch(cell(usd, col, n), /FC/); assert.doesNotMatch(cell(cdf, col, n), /\$/); }
     assert.match(usd, /Purchase Unit Price \(USD\)/); assert.match(usd, /Landed Unit Cost \(USD\)/); assert.match(cdf, /Purchase Unit Price \(CDF\)/);
     // reconciles with the authoritative FIFO valuation: remaining units × landed (converted per layer) == the row's valuation
     for (const cur of ["USD", "CDF"] as const) for (const r of g.rows) near(declarerLayersValueIn(r, cur)!, declarerRowValueIn(r, cur).value!, 1e-6 * Math.max(1, declarerRowValueIn(r, cur).value!));
-    // the declarer total in the modal footer is the selected currency's group total
-    assert.match(usd, new RegExp(money(g.valueIn.USD.total, "USD").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))); assert.match(cdf, new RegExp(money(g.valueIn.CDF.total, "CDF").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    // 2026-11-18: the simplified dialog footer totals quantities (Stock In / Out / Balance); the currency valuation total stays on the card above and in the Download
+    assert.match(usd, /Total — /);
   });
 
   test("4/7 the recorded purchase lines, currencies and saved rates are exactly what was entered after the screens were built (nothing rewritten); partial dispatch keeps the remaining batch's converted price", async (t) => {
@@ -94,7 +95,7 @@ describe("View All follows the selected display currency", () => {
     const p = await declarer("PRINCE"); const d = await product("d-partial");
     await buy(p, d, "2026-10-05", 100, 1_000, "CDF", 2300, 100); await dispatch(p, d.id, "2026-10-06", 40, 1_100, "CDF");
     const g = (await getDeclarerStockByDeclarer()).find((x) => x.declarerId === p)!; const html = modal(g, "USD");
-    assert.equal(cell(html, "purchase-unit-price", "d-partial"), unitMoney(1_000 / 2300, "USD")); assert.equal(valueCell(html, "d-partial"), money(60 * 1_100 / 2300, "USD"), "60 units left");
+    assert.equal(cell(html, "purchase-unit-price", "d-partial"), unitMoney(1_000 / 2300, "USD")); assert.equal(sheetValue(g, "USD", "d-partial"), money(60 * 1_100 / 2300, "USD"), "60 units left");
     const line = await prisma.supplierPurchaseLine.findFirstOrThrow({ where: { productId: d.id }, include: { purchase: true } });
     assert.deepEqual([line.unitCost, line.declarationFee, line.purchase.currency, line.purchase.exchangeRate, line.quantity], [1_000, 100, "CDF", 2300, 100]);
   });
@@ -122,7 +123,6 @@ describe("View All follows the selected display currency", () => {
       for (const r of g.rows) {
         const name = r.productName.replace(`${tag} `, ""); const exp = sheet.rows.find((x) => x[0] === r.productName)!;
         assert.equal(exp[4], cell(html, "purchase-unit-price", name)); assert.equal(String(exp[5]).split(" — ")[0], cell(html, "landed-unit-cost", name).replace(/ \d+ cost layers.*$/, ""));
-        assert.equal(exp[6], valueCell(html, name));
         const one = buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now", productId: r.productId }); assert.equal(one.rows[0][4], exp[4]); assert.equal(one.rows[0][5], exp[5]); assert.equal(one.rows[0][6], exp[6]);
       }
     }

@@ -105,7 +105,8 @@ describe("the wording (pure)", () => {
   });
   test("UI wiring: the dialog row's visible note and tooltip use the cause; the table keeps its pinned 'no valuation in <currency>' note and shows the cause in the tooltip", () => {
     const modal = read("components/inventory/DeclarerStockGroupModal.tsx"), table = read("components/inventory/DeclarerStockTable.tsx");
-    assert.match(modal, /rateGapLabel\(r\.rateGap\)/); assert.match(modal, /rateGapExplanation\(r\.rateGap\)/);
+    // 2026-11-18 simplified View All: the cause moved into the small ⚠ tooltip (warn text) — the long per-row note is gone; the table itself keeps its cause tooltip
+    assert.match(modal, /const warn = r\.unknownCostQuantity > 0/); assert.match(modal, /className="decl-warn" title=\{warn\}/);
     assert.match(table, /title=\{c\.note \?\? undefined\}/); assert.match(table, /no valuation in \{currency\}/);
   });
 });

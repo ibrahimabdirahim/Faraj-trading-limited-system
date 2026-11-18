@@ -124,13 +124,13 @@ describe("known-value cases — rows as the reader produces them", () => {
   });
   test("table and dialog use the SAME group valuation and the SAME per-row purchase-rate value; the ONLY fallback is the marked company-rate estimate (owner decision 2026-10-20)", () => {
     const table = code("components/inventory/DeclarerStockTable.tsx"), modal = code("components/inventory/DeclarerStockGroupModal.tsx");
-    assert.match(table, /valuationCell\(g\.valueIn\[currency\], money\)/); assert.match(modal, /const totalCell = valuationCell\(group\.valueIn\[currency\], money\);/);
+    assert.match(table, /valuationCell\(g\.valueIn\[currency\], money\)/); assert.match(modal, /group\.totalQuantity/); // 2026-11-18: the simplified dialog shows quantities (Stock In / Out / Balance); the valuation total stays on the card above
     // the recorded purchase-rate value always wins; only when it is null does the row fall back to the current company rate, marked "estimated"
     // the rule now lives ONCE in lib/inventoryExport.ts (declarerRowValueIn), shared by this dialog and the Download export (2026-11-07) — same logic, same order of precedence
     assert.match(code("lib/inventoryExport.ts"), /const v = r\.valueAtPurchaseRates\[currency\];\s*if \(v == null\) \{[\s\S]*?const e = r\.valueAtCompanyRate\??\.?\[currency\];\s*if \(e != null && Number\.isFinite\(e\)\) return \{ value: e, basis: "company-rate" \};\s*return \{ value: null, basis: "missing" \};\s*\}\s*return \{ value: v, basis: "converted" \};/);
-    assert.match(modal, /const v = declarerRowValueIn\(r, currency\);/); assert.match(modal, /basis === "company-rate" \? \{ estimated: true \}/);
+    // 2026-11-18: the simplified dialog shows prices and quantities; the per-row value rule stays in lib/inventoryExport.ts (declarerRowValueIn) for the card and the Download
     // 2026-11-17: the words "company rate" are no longer shown in Declarer Stock; the estimate is still marked (basis unchanged)
-    assert.doesNotMatch(modal, />at company rate</); assert.doesNotMatch(table, /at company rate/); assert.match(modal, /valuation-note">estimated</); assert.match(table, /estimated<\/span>/);
+    assert.doesNotMatch(modal, />at company rate</); assert.doesNotMatch(table, /at company rate/); assert.match(table, /estimated<\/span>/);
     assert.doesNotMatch(modal, /rateAvailable|stockValueCdf : r\.stockValueUsd/);
     assert.doesNotMatch(modal, /reduce\(\(a, r\) => a \+ r\.stockValue/, "the dialog never re-sums rows itself");
   });
@@ -161,7 +161,7 @@ describe("currency selection", () => {
     // The detail dialog follows the same selection.
     assert.match(table, /<DeclarerStockGroupModal group=\{openGroup\} currency=\{currency\}/);
     const modal = code("components/inventory/DeclarerStockGroupModal.tsx");
-    assert.match(modal, /h\(`Stock Value \(\$\{currency\}\)`, "stockValue", "num"\)/);
+    assert.match(modal, /h\(`Purchase Unit Price \(\$\{currency\}\)`, "purchase", "num"\)/); assert.match(modal, /h\(`Landed Unit Cost \(\$\{currency\}\)`, "unitCost", "num"\)/);
     assert.doesNotMatch(modal, /\$\{fmt\(r\.stockValueUsd, 2\)\}/, "no second currency under the first in one cell");
     assert.match(modal, /CDF: \{ \.\.\.BASE_SORTERS, stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.CDF \?\? Number\.NEGATIVE_INFINITY \},\s*USD: \{ \.\.\.BASE_SORTERS, stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.USD \?\? Number\.NEGATIVE_INFINITY \},/, "sorting follows the shown currency's purchase-rate value, stable sorter objects");
   });

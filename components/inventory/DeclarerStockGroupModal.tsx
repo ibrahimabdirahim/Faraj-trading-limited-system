@@ -2,14 +2,12 @@
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
-import { fmt, money } from "@/lib/format";
-import { valuationCell, rateGapLabel, rateGapExplanation } from "@/lib/declarerStockCost";
-import { declarerRowValueIn, declarerPurchasePriceIn, declarerLandedCostIn, declarerLayersTooltip } from "@/lib/inventoryExport";
+import { fmt } from "@/lib/format";
+import { declarerPurchasePriceIn, declarerLandedCostIn } from "@/lib/inventoryExport";
 import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
 import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
 import Icon from "@/components/shared/Icon";
-import StatusBadge from "@/components/shared/StatusBadge";
 import EditProductForm from "@/components/products/EditProductForm";
 import DeclarerStockDetailModal from "./DeclarerStockDetailModal";
 import SetStockPriceModal from "./SetStockPriceModal";
@@ -28,7 +26,7 @@ type Option = { id: string; name: string };
 type Row = DeclarerStockGroup["rows"][number];
 const BASE_SORTERS = {
   product: (r: Row) => r.productName, category: (r: Row) => r.category,
-  quantity: (r: Row) => r.quantity, unitCost: (r: Row) => r.unitCost,
+  quantity: (r: Row) => r.quantity, unitCost: (r: Row) => r.unitCost, stockIn: (r: Row) => r.stockIn, stockOut: (r: Row) => r.stockOut,
   // Purchase Unit Price: the lowest supplier price still on hand (display order only; the cell shows the full range / each currency).
   purchase: (r: Row) => { const p = r.layers.filter((l) => l.remaining > 0 && l.costKnown && l.unitCost != null).map((l) => l.unitCost as number); return p.length ? Math.min(...p) : Number.NEGATIVE_INFINITY; },
   status: (r: Row) => (r.deficit ? "deficit" : r.status),
@@ -57,17 +55,6 @@ export default function DeclarerStockGroupModal({
   const [pricing, setPricing] = useState<Row | null>(null);
   // Display order only (see lib/useSortableRows.ts) — no initial sort, so the page opens in its existing order.
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(group.rows, SORTERS[currency]);
-  // One row in the selected currency: exact when its pool is in that currency; a nonzero pool in the
-  // other currency through the RECORDED PURCHASE RATES of its own lines (row.valueAtPurchaseRates —
-  // lib/declarerStockCost.ts landedCostInOtherCurrency), "—" when any of those lines has no usable
-  // recorded rate; a zero pool is 0 in any currency. Never the company's current rate.
-  const rowCell = (r: Row): { text: string; converted: boolean; missing: boolean; estimated?: boolean } => {
-    // The rule itself lives in lib/inventoryExport.ts (declarerRowValueIn) so this dialog and the Download export share ONE copy.
-    const v = declarerRowValueIn(r, currency);
-    if (v.value == null) return { text: "—", converted: false, missing: true };
-    return { text: money(v.value, currency), converted: v.basis === "converted", missing: false, ...(v.basis === "company-rate" ? { estimated: true } : {}) };
-  };
-  const totalCell = valuationCell(group.valueIn[currency], money);
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
   const productById = new Map(productCatalog.map((p) => [p.id, p]));
 
@@ -80,33 +67,36 @@ export default function DeclarerStockGroupModal({
           {/* Download — the COMPLETE stock of this ONE declarer in the selected currency, built on the server from the same canonical rows as this table (never just what is scrolled into view). */}
           <div className="stock-tools">
             <InventoryDownloadMenu menuLabel="Download Inventory" scopes={[{ id: "all", label: `All stock — ${group.declarerName} (${currency})`, fetchSheet: () => getDeclarerStockExport({ declarerId: group.declarerId, currency }) }]} />
+                      {/* Simplified view (2026-11-18): the currency explanation is a small ⓘ, not a paragraph — the text stays in the page (tooltip). */}
+          {group.rows.some((r) => r.layers.some((l) => l.remaining > 0 && l.currency !== currency)) && (
+            <span className="fp-info" tabIndex={0} role="button" aria-label="Currency note"><span className="fp-info-dot">i</span>
+              <span className="fp-tip fp-tip-wide" role="tooltip"><span className="fp-tip-line" data-testid="unit-price-conversion-note">Prices are shown in {currency}. A batch bought in the other currency is converted at the exchange rate saved on its own purchase; where none was saved the price shows — (⚠).</span></span>
+            </span>
+          )}
           </div>
-          {group.rows.some((r) => r.layers.some((l) => l.remaining > 0 && l.currency !== currency)) && <div className="t-sub" data-testid="unit-price-conversion-note" style={{ margin: "0 0 8px", fontSize: 12 }}>Purchase Unit Price and Landed Unit Cost are shown in {currency}. Batches bought in the other currency are converted at each batch&apos;s own saved exchange rate; the recorded amounts are unchanged (hover a row or open View for the original prices).</div>}
           <div className="stock-scroll">
-            <table>
-              <thead><tr>{h("Product", "product")}{h("Category", "category")}{h("Quantity", "quantity", "num")}{h(`Purchase Unit Price (${currency})`, "purchase", "num")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h(`Stock Value (${currency})`, "stockValue", "num")}{h("Status", "status")}<th></th></tr></thead>
+            <table className="decl-simple">
+              <thead><tr>{h("Product", "product")}{h(`Purchase Unit Price (${currency})`, "purchase", "num")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h("Stock In", "stockIn", "num")}{h("Stock Out", "stockOut", "num")}{h("Balance", "quantity", "num")}<th></th></tr></thead>
               <tbody>
                 {sorted.map((r) => {
                   const product = productById.get(r.productId);
+                  // Prices: the same helpers as before (saved rate, original purchase price vs landed cost). A product with no recorded cost shows "—" and a small ⚠ — never 0, never an invented price; its quantity still counts.
+                  const pp = declarerPurchasePriceIn(r, currency), lc = declarerLandedCostIn(r, currency);
+                  const warn = r.unknownCostQuantity > 0 ? `${fmt(r.unknownCostQuantity)} ${r.unit} with no recorded cost` : pp.unavailable || lc.unavailable ? `No saved exchange rate to show this price in ${currency}` : pp.text === "—" && lc.text === "—" ? "No price recorded" : null;
+                  const mark = warn ? <span className="decl-warn" title={warn} aria-label={warn}> ⚠</span> : null;
                   return (
                     <tr key={r.productId}>
-                      <td className="t-name">{r.productName}</td>
-                      <td><span className="prod-cat">{r.category ?? "—"}</span></td>
-                      <td className="num" style={r.deficit ? { color: "var(--crit)", fontWeight: 700 } : undefined}>{fmt(r.quantity)} {r.unit}{r.deficit ? " (Deficit)" : ""}</td>
-                      {/* Declarer Unit Cost (FIFO, 2026-11-16) = the cost of the units still on hand, from their remaining purchase layers (lib/declarerFifo.ts) — server value; several layers show as a labelled weighted equivalent. */}
-                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="purchase-unit-price">{declarerPurchasePriceIn(r, currency).text}</td>
-                      <td className="num" title={declarerLayersTooltip(r.layers) || undefined} data-col="landed-unit-cost">{(() => { const l = declarerLandedCostIn(r, currency); return (() => { const note = l.note?.split(" · ").filter((x) => !/^converted at/.test(x)).join(" · "); return <>{l.text}{note && <div className="txf-cell-note">{note}</div>}</>; })(); })()}{r.priceSet && <div className="txf-cell-note">Price recorded {r.priceSet.date} (reference only)</div>}</td>
-                      {(() => { const c = rowCell(r); return (
-                        <td className="num" style={{ fontWeight: 640 }} title={c.estimated ? `${money(r.stockValue, r.currency as CurrencyCode)} at the current company exchange rate — ${rateGapExplanation(r.rateGap)}` : c.converted ? `${money(r.stockValue, r.currency as CurrencyCode)} converted at the exchange rate(s) recorded on its purchases` : c.missing ? `Priced in ${r.currency} — it can't be expressed in ${currency}: ${rateGapExplanation(r.rateGap)}` : undefined}>
-                          {c.text}{c.estimated && <span className="valuation-note">estimated</span>}{c.missing && <span className="valuation-note">{rateGapLabel(r.rateGap)}</span>}
-                        </td>
-                      ); })()}
-                      <td>{r.deficit ? <StatusBadge status="Deficit" tone="missing" /> : <StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : r.status === "Low" ? "pending" : "missing"} />}</td>
+                      <td className="t-name">{r.productName}{r.deficit && <span className="decl-warn" title="More was dispatched than was received"> ⚠</span>}</td>
+                      <td className="num" data-col="purchase-unit-price">{pp.text}{mark}</td>
+                      <td className="num" data-col="landed-unit-cost">{lc.text}</td>
+                      <td className="num" data-col="stock-in">{fmt(r.stockIn)}</td>
+                      <td className="num" data-col="stock-out">{fmt(r.stockOut)}</td>
+                      <td className="num" data-col="balance" style={{ fontWeight: 700, color: r.deficit ? "var(--crit)" : undefined }}>{fmt(r.quantity)} <span className="unit">{r.unit}</span></td>
                       <td className="stock-actions"><div className="stock-actions-inner">
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
                         {canSetPrice && r.quantity > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
                         {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} declarerPricing={{ declarerId: group.declarerId, declarerName: group.declarerName, unitCost: r.unitCost, currency: r.currency as "CDF" | "USD", quantity: r.quantity }} />}
-                        {/* Download THIS product only (this declarer's own row — its own unit cost), in the currency selected on the card. Download All stays above the table. */}
+                        {/* Download THIS product only (this declarer's own row), in the currency selected on the card. Download All stays above the table. */}
                         <InventoryDownloadMenu variant="icon" scopes={[{ id: r.productId, label: `${r.productName} — ${group.declarerName} (${currency})`, fetchSheet: () => getDeclarerStockExport({ declarerId: group.declarerId, currency, productId: r.productId }) }]} />
                       </div></td>
                     </tr>
@@ -114,9 +104,8 @@ export default function DeclarerStockGroupModal({
                 })}
               </tbody>
               <tfoot><tr className="report-totals-row">
-                <td colSpan={2}>Total ({currency}) — {group.declarerName}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td><td></td>
-                <td className="num" title={totalCell.note ?? undefined}>{totalCell.text}{group.rows.some((r) => r.unknownCostQuantity > 0) && <span className="valuation-note">{fmt(group.rows.reduce((a, r) => a + r.unknownCostQuantity, 0))} units not valued (no cost source)</span>}{group.rows.some((r) => r.deficitQuantity > 0) && <span className="valuation-note" style={{ color: "var(--crit)" }}>{fmt(group.rows.reduce((a, r) => a + r.deficitQuantity, 0))} units in deficit</span>}{!totalCell.missing && group.valueIn[currency].estimatedRows > 0 && <span className="valuation-note">incl. {money(group.valueIn[currency].estimated, currency)} estimated</span>}{totalCell.missing && <span className="valuation-note">no valuation in {currency}</span>}</td>
-                <td colSpan={2}></td>
+                <td>Total — {group.declarerName}</td><td></td><td></td>
+                <td className="num">{fmt(group.rows.reduce((a, r) => a + r.stockIn, 0))}</td><td className="num">{fmt(group.rows.reduce((a, r) => a + r.stockOut, 0))}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
               </tr></tfoot>
             </table>
           </div>

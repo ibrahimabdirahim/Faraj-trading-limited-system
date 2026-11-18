@@ -3291,3 +3291,15 @@ table.txf-table.txf-table-sm{min-width:640px}
 .dash-cashflow-bar-col{flex-direction:column; align-items:center; justify-content:flex-end}
 .dash-cashflow-bar-slot{flex:1; min-height:0}
 @media (max-width:560px){ .dash-cashflow-chart{margin:6px 0 10px; height:104px; align-items:stretch} .dash-cashflow-bar-col:nth-child(even) .dash-cashflow-bar-label{visibility:hidden} .dash-cashflow-bar-slot{max-width:none} }
+
+/* ===== Simplified Declarer Stock product view (2026-11-18) — presentation only ===== */
+.decl-simple td, .decl-simple th{padding-top:8px; padding-bottom:8px}
+.decl-simple .num{text-align:right; font-variant-numeric:tabular-nums}
+.decl-warn{color:var(--warn); cursor:help; font-size:11px}
+.fp-tip.fp-tip-wide{width:300px}
+.decl-summary{border:1px solid var(--border); border-radius:12px; padding:6px 12px; background:var(--surface)}
+.decl-summary .review-line{padding:6px 0; border-bottom:1px solid var(--border)}
+.decl-summary .review-line:last-child{border-bottom:none}
+.decl-more > summary{list-style:none}
+.decl-more > summary::before{content:"▸ "; color:var(--muted)}
+.decl-more[open] > summary::before{content:"▾ "}

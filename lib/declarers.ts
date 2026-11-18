@@ -315,6 +315,9 @@ export type DeclarerStockRow = {
   productId: string; productName: string; unit: string;
   // Remaining units = Σ remaining layer units − any deficit = purchased + opening + adjustments − approved dispatched (the figure getDeclarerStockMap has always produced).
   quantity: number;
+  // Presentation totals (2026-11-18, simplified Declarer Stock view): Stock In = every unit ever received (purchases + opening goods + positive adjustments, i.e. Σ FIFO layer quantities); Stock Out = everything removed
+  // (approved dispatches + negative adjustments, incl. any flagged deficit) = Stock In − Balance. Derived from the SAME replay, never a second calculation: Balance = Stock In − Stock Out always.
+  stockIn: number; stockOut: number;
   // FIFO (2026-11-16): the cost of the units that are actually LEFT, taken from their remaining purchase layers (lib/declarerFifo.ts). When every remaining unit is in ONE currency, unitCost is the quantity-weighted
   // equivalent of those layers in that currency (a single-layer row shows that layer's own cost). When the remaining layers are in MORE THAN ONE currency (`mixedCurrency`), `currency` is the currency holding
   // most units, stockValue is the WHOLE stock expressed in it (layers converted only at their own saved rates; a layer with none at the company rate, flagged in rateGap) and unitCost is that value ÷ the costed
@@ -416,7 +419,7 @@ export function declarerStockRowFromFifo(productId: string, product: { name: str
   const unitCost = !dominant ? 0 : !mixed ? dominant.landedCost : stockValue / knownQty;
   return {
     productId, productName: product?.name ?? "—", unit: product?.unit ?? "Unit",
-    quantity, unitCost, currency, unitCostSource: dominant ? "fifo-remaining-layers" : "no-purchase-history",
+    quantity, stockIn: result.layers.reduce((a, l) => a + l.quantity, 0) + 0, stockOut: result.layers.reduce((a, l) => a + l.quantity, 0) - quantity + 0, unitCost, currency, unitCostSource: dominant ? "fifo-remaining-layers" : "no-purchase-history",
     stockValue: stockValue + 0,
     supplierPrice: dominant?.supplierPrice ?? 0, declarationFee: dominant?.declarationFee ?? 0, transportCost: dominant?.transportCost ?? 0, landedCost: unitCost, landedCurrency: currency,
     stockValueCdf: nativeByCurrency.CDF + (convertOneWay(nativeByCurrency.USD, "USD", rate) ?? 0) + 0, stockValueUsd: nativeByCurrency.USD + (convertOneWay(nativeByCurrency.CDF, "CDF", rate) ?? 0) + 0,
@@ -661,6 +664,8 @@ export type DeclarerProductStockDetail = {
   // Manual Declarer Stock Adjustments for this declarer + product (2026-11-02), newest first — signed quantity, with the on-hand quantity before / after.
   adjustments: { id: string; seq: number; date: Date; quantity: number; quantityBefore: number; quantityAfter: number; reason: string; notes: string }[];
   purchasedQuantity: number; approvedDispatchedQuantity: number; adjustedQuantity: number;
+  // Stock In / Stock Out totals (see DeclarerStockRow) — Stock In − Stock Out = quantity.
+  stockIn: number; stockOut: number;
   // unitCost/stockValue/currency = the Declarer Unit Cost (the Average Landed Purchase Cost);
   // landedCost/landedCurrency are that same figure's components' sum, kept for the audit trail.
   quantity: number; unitCost: number; unitCostSource: DeclarerUnitCostSource; landedCost: number; landedCurrency: string; stockValue: number; currency: string;
@@ -731,6 +736,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     })),
     adjustments: adjustmentRows,
     purchasedQuantity: purchaseLines.reduce((a, l) => a + l.quantity, 0), approvedDispatchedQuantity, adjustedQuantity: adjustmentRows.reduce((a, x) => a + x.quantity, 0),
+    stockIn: fifo.layers.reduce((a, l) => a + l.quantity, 0) + 0, stockOut: fifo.layers.reduce((a, l) => a + l.quantity, 0) - (row?.quantity ?? 0) + 0,
     quantity: row?.quantity ?? 0, unitCost: row?.unitCost ?? 0, unitCostSource: row?.unitCostSource ?? "no-purchase-history", landedCost: row?.landedCost ?? 0, landedCurrency: row?.landedCurrency ?? product.currency,
     priceSet: row?.priceSet ?? null,
     stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,

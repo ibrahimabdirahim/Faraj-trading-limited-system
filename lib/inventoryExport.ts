@@ -120,7 +120,8 @@ export function declarerLandedCostIn(r: UnitCostRowIn, currency: CurrencyCode): 
   const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown);
   const unk = r.unknownCostQuantity ?? 0;
   const unkNote = unk > 0 ? `${fmt(unk)} unit${unk === 1 ? "" : "s"} with no cost source (counted, not valued)` : null;
-  if (known.length === 0) return { text: r.currency === currency && !r.mixedCurrency ? unitMoney(r.unitCost, currency) : "—", note: unkNote, unavailable: false };
+  // No costed layer: the row's own single figure when it is a real cost; a 0 is an UNKNOWN cost (units with no cost source), never shown as a price (2026-11-18).
+  if (known.length === 0) return { text: r.currency === currency && !r.mixedCurrency && r.unitCost > 0 ? unitMoney(r.unitCost, currency) : "—", note: unkNote, unavailable: false };
   const vals = known.map((l) => layerValueIn(l.landedUnitCost, l.currency, currency, l.exchangeRate, l.fallbackRate));
   if (vals.some((v) => v == null)) return { text: "—", note: ["no saved exchange rate on one of the batches and no active Finance rate — cannot be converted", unkNote].filter(Boolean).join(" · "), unavailable: true };
   const qty = known.reduce((a, l) => a + l.remaining, 0);

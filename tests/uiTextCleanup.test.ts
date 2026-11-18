@@ -29,14 +29,14 @@ describe("Declarer Stock values — no redundant notes, indicators kept", () => 
     assert.match(table, /\{c\.missing && <span className="valuation-note">no valuation in \{currency\}<\/span>\}/);
     assert.match(table, /<span className="valuation-note">\{groups\.length - valued\.length\} not valued in \{currency\}<\/span>/);
     assert.match(table, /\$\{valued\.length\} of \$\{groups\.length\} declarers valued/);
-    assert.match(modal, /\{c\.missing && <span className="valuation-note">\{rateGapLabel\(r\.rateGap\)\}<\/span>\}/); // 2026-10-20: the unavailable note names the verified cause ("no Opening Goods rate" / "no purchase rate" / "no price rate")
-    assert.match(modal, /\{totalCell\.missing && <span className="valuation-note">no valuation in \{currency\}<\/span>\}/);
+    // 2026-11-18 simplified View All: an unavailable price shows "—" with a small ⚠ whose tooltip names the cause (no long note in the row, no valuation column / total in the dialog)
+    assert.match(modal, /className="decl-warn" title=\{warn\}/); assert.match(modal, /No saved exchange rate to show this price in/);
   });
 
   test("the on-demand explanations stay as tooltips only (title attributes), never as visible text", () => {
     assert.match(table, /title=\{c\.note \?\? undefined\}/);
     assert.match(table, /converted at the recorded purchase exchange rates`/);
-    assert.match(modal, /converted at the exchange rate\(s\) recorded on its purchases`/);
+    assert.match(modal, /converted at the exchange rate saved on its own purchase/); // 2026-11-18: the dialog explanation is the ⓘ tooltip
   });
 
   test("the per-declarer value cell carries no 'part at company rate' / 'at company rate' line (the hover tooltip explains the basis); the total row keeps an 'incl. … estimated' note (no 'company rate' wording, 2026-11-17)", () => {
