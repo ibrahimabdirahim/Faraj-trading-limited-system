@@ -32,10 +32,15 @@ after(async () => { await prisma.$disconnect(); });
 
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const uniq = () => `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+// DETERMINISTIC TEST CLOCK (2026-11-19): every timestamp below — the session's expiry, its last activity — is derived from this ONE controlled instant, and evaluateSessionValidity is always given it as `now`.
+// Nothing reads the real calendar, so the tests give the same answer on any day. (The 2026-09-23 fixture date used to be compared with the REAL clock in the database test: its "future" expiry, 23 Oct 2026, was already
+// past, so the idle assertion saw `expired` — a fixture defect, never a production one.) The distinction between the two reasons is preserved and tested independently: idle (activity too old, expiry in the future)
+// and expired (expiry in the past, activity fresh).
 const NOW = new Date("2026-09-23T12:00:00.000Z");
 const MIN = 60 * 1000;
 const HARD_EXPIRY_MS = 60 * 60 * 24 * 30 * 1000;
-const futureExpiry = new Date(NOW.getTime() + HARD_EXPIRY_MS);
+const futureExpiry = new Date(NOW.getTime() + HARD_EXPIRY_MS);   // 30 days AFTER the test clock
+const pastExpiry = new Date(NOW.getTime() - MIN);                // 1 minute BEFORE the test clock
 
 function row(lastActivityMinutesAgo: number, opts: { active?: boolean; locked?: boolean; expiresAt?: Date } = {}) {
   return {
@@ -128,15 +133,35 @@ describe("§10.4-7: real database — protected access requires a valid Session 
     const user = await prisma.user.create({ data: { name: `[test] session ${u}`, email: `test-${u}@example.invalid`, username: `test${u}`, passwordHash: "x", roleId: role.id } });
     const token = `test-session-${u}`;
     try {
-      await prisma.session.create({ data: { token, userId: user.id, expiresAt: futureExpiry, lastActivityAt: new Date(Date.now() - 90 * MIN) } });
+      await prisma.session.create({ data: { token, userId: user.id, expiresAt: futureExpiry, lastActivityAt: new Date(NOW.getTime() - 90 * MIN) } });
       const session = await prisma.session.findUnique({ where: { token }, include: { user: { include: { roleRef: true } } } });
       assert.ok(session, "the exact query getCurrentUser() runs still finds the row — presence alone doesn't mean valid");
-      const validity = evaluateSessionValidity(session!, new Date());
+      const validity = evaluateSessionValidity(session!, NOW);   // the controlled clock, never the real one
       assert.deepEqual(validity, { ok: false, reason: "idle" });
       // What getCurrentUser() does next on an invalid session — delete it.
       await prisma.session.delete({ where: { token } });
       const gone = await prisma.session.findUnique({ where: { token } });
       assert.equal(gone, null, "an idle-expired session cannot be replayed/resurrected — the row is gone");
+    } finally {
+      await prisma.session.deleteMany({ where: { userId: user.id } });
+      await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
+  test("independently: a Session row past its HARD expiry (fresh activity) is rejected as `expired`, a fresh unexpired one is accepted, and the two reasons never blur — all on the controlled clock", async (t) => {
+    if (!dbAvailable) return t.skip(dbSkipReason);
+    const u = uniq();
+    const role = await prisma.role.upsert({ where: { key: "viewer" }, update: {}, create: { key: "viewer", name: "Viewer" } });
+    const user = await prisma.user.create({ data: { name: `[test] expiry ${u}`, email: `test-${u}@example.invalid`, username: `test${u}`, passwordHash: "x", roleId: role.id } });
+    try {
+      const load = async (token: string) => (await prisma.session.findUnique({ where: { token }, include: { user: { include: { roleRef: true } } } }))!;
+      await prisma.session.create({ data: { token: `test-exp-${u}`, userId: user.id, expiresAt: pastExpiry, lastActivityAt: new Date(NOW.getTime() - MIN) } });
+      assert.deepEqual(evaluateSessionValidity(await load(`test-exp-${u}`), NOW), { ok: false, reason: "expired" }, "expiry in the past, activity fresh → expired, NOT idle");
+      await prisma.session.create({ data: { token: `test-ok-${u}`, userId: user.id, expiresAt: futureExpiry, lastActivityAt: new Date(NOW.getTime() - 5 * MIN) } });
+      assert.deepEqual(evaluateSessionValidity(await load(`test-ok-${u}`), NOW), { ok: true }, "unexpired and active 5 minutes ago → valid");
+      await prisma.session.create({ data: { token: `test-edge-${u}`, userId: user.id, expiresAt: futureExpiry, lastActivityAt: new Date(NOW.getTime() - 60 * MIN) } });
+      assert.deepEqual(evaluateSessionValidity(await load(`test-edge-${u}`), NOW), { ok: true }, "exactly 60 minutes idle is still valid (the threshold is strictly greater than)");
+      await prisma.session.create({ data: { token: `test-idle-${u}`, userId: user.id, expiresAt: futureExpiry, lastActivityAt: new Date(NOW.getTime() - 60 * MIN - 1) } });
+      assert.deepEqual(evaluateSessionValidity(await load(`test-idle-${u}`), NOW), { ok: false, reason: "idle" }, "one millisecond past 60 minutes → idle");
     } finally {
       await prisma.session.deleteMany({ where: { userId: user.id } });
       await prisma.user.delete({ where: { id: user.id } });
@@ -149,7 +174,7 @@ describe("§10.4-7: real database — protected access requires a valid Session 
     const user = await prisma.user.create({ data: { name: `[test] logout ${u}`, email: `test-${u}@example.invalid`, username: `test${u}`, passwordHash: "x", roleId: role.id } });
     const token = `test-logout-${u}`;
     try {
-      await prisma.session.create({ data: { token, userId: user.id, expiresAt: futureExpiry, lastActivityAt: new Date() } });
+      await prisma.session.create({ data: { token, userId: user.id, expiresAt: futureExpiry, lastActivityAt: NOW } });
       assert.ok(await prisma.session.findUnique({ where: { token } }), "session exists and would currently be valid");
       await prisma.session.deleteMany({ where: { token } }); // destroySession()'s own DB-side effect
       assert.equal(await prisma.session.findUnique({ where: { token } }), null, "logout invalidates immediately, regardless of how recently active the session was");
