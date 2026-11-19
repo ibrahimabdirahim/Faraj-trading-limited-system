@@ -5,7 +5,7 @@
 // The caller (the permission-checked server actions in app/actions.ts) supplies the rows and the formatted "generated at" text.
 import { fmt, money, unitMoney } from "./format";
 import { declarerValuationIn, valuationCell, usableRate } from "./declarerStockCost";
-import { convertOneWay } from "./currencySettlementMath";
+import { convertForReporting } from "./reportingConversion";
 import { centralLandedValue, centralFallback, centralTotal, centralUnitPrice } from "./centralStockDisplay";
 import type { DeclarerStockGroup } from "./declarers";
 import type { CurrencyCode } from "./currencyOptions";
@@ -84,10 +84,8 @@ export type CostLayerIn = { remaining: number; costKnown: boolean; currency: str
 export type UnitCostRowIn = { unitCost: number; currency: string; mixedCurrency?: boolean; unknownCostQuantity?: number; layers?: CostLayerIn[] };
 // Rate resolution (owner decision 2026-11-17): the layer's SAVED rate always wins; with none, the active Finance → Exchange Rate carried on the layer (fallbackRate) is used and the cell is flagged "*";
 // with neither, null ("—", cannot be converted). Never an external or invented rate, never written back.
-const layerValueIn = (amount: number, from: string, to: CurrencyCode, rate: number | null, fallback?: number | null): number | null => {
-  if (from === to) return amount; if (amount === 0) return 0;
-  const r = usableRate(rate) ?? usableRate(fallback ?? null); return r == null ? null : convertOneWay(amount, from === "USD" ? "USD" : "CDF", r);
-};
+const layerValueIn = (amount: number, from: string, to: CurrencyCode, rate: number | null, fallback?: number | null): number | null =>
+  convertForReporting(amount, from === "USD" ? "USD" : "CDF", to, rate, fallback ?? null).value; // the ONE reporting conversion (lib/rateResolution.ts): saved rate → Finance fallback → null
 const viaFinance = (l: CostLayerIn, to: CurrencyCode): boolean => l.currency !== to && usableRate(l.exchangeRate) == null && usableRate(l.fallbackRate ?? null) != null;
 const FINANCE_MARK = "*";
 const sameAmount = (a: number, b: number) => Math.round(a * 1e6) === Math.round(b * 1e6);

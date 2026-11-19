@@ -28,6 +28,7 @@ import { computeStockStatus, type StockStatus } from "./stockStatus";
 import { convertOneWay } from "./currencySettlementMath";
 import { declarerStockNegativeMessages, type DeclarerStockShortfall } from "./stockGuardMessages";
 import { getCurrentExchangeRate } from "./currencySettlement";
+import { convertForReporting, type RateBasis } from "./reportingConversion";
 import { computeMovingAverageCosts, type StockCostEvent, type StockUnitCost, type MovingAverageCost, computeMovingAverageGaps, type RateGap } from "./stockCosting";
 import { branchStockValuation } from "./branchStockValuation";
 import { calculateCentralStockPrice } from "./centralStockPrice";
@@ -880,6 +881,9 @@ export type BranchStockRow = {
   productId: string; productName: string; unit: string; quantity: number;
   unitCost: number; costCurrency: string; stockValue: number;
   stockValueCdf: number; stockValueUsd: number;
+  // How each currency's value was obtained (2026-11-19 Finance-rate fallback policy): SAME_CURRENCY = the native carrying value; FINANCE_FALLBACK = converted at the active Finance rate (the carrying snapshot has no rate of its own) → show "≈";
+  // UNAVAILABLE = no Finance rate → NOT CONVERTED (the number above is 0 only as a placeholder and must not be read as a value).
+  valueBasis?: { CDF: RateBasis; USD: RateBasis };
   costedQuantity: number; uncostedQuantity: number;
   baseCost: number; baseCostCurrency: string;
   sellingPrice: number | null; priceCurrency: string | null;
@@ -1002,12 +1006,14 @@ export async function getBranchStockRowsForBranches(branchIds: string[], client:
       const v = valuationByProduct.get(p.id);
       const valuation = branchStockValuation(v?.inflows ?? [], v?.uncostedIn ?? 0, v?.out ?? 0, p.currency);
       const nativeValue = valuation.value;
-      const stockValueCdf = valuation.currency === "CDF" ? nativeValue : (convertOneWay(nativeValue, "USD", rate) ?? 0);
-      const stockValueUsd = valuation.currency === "USD" ? nativeValue : (convertOneWay(nativeValue, "CDF", rate) ?? 0);
+      // The carrying snapshot has NO saved rate of its own, so the other currency is the ESTIMATED conversion at the active Finance rate (≈) — or NOT CONVERTED when no Finance rate exists (never a silent 0).
+      const valuationCur = valuation.currency === "USD" ? "USD" : "CDF";
+      const toCdf = convertForReporting(nativeValue, valuationCur, "CDF", null, rate), toUsd = convertForReporting(nativeValue, valuationCur, "USD", null, rate);
+      const stockValueCdf = toCdf.value ?? 0, stockValueUsd = toUsd.value ?? 0;
       return {
         productId: p.id, productName: p.name, unit: p.unit, quantity,
         unitCost: valuation.unitCost, costCurrency: valuation.currency, stockValue: nativeValue,
-        stockValueCdf, stockValueUsd,
+        stockValueCdf, stockValueUsd, valueBasis: { CDF: nativeValue === 0 ? "SAME_CURRENCY" : toCdf.basis, USD: nativeValue === 0 ? "SAME_CURRENCY" : toUsd.basis },
         costedQuantity: valuation.costedQuantity, uncostedQuantity: valuation.uncostedQuantity,
         baseCost: p.baseCost, baseCostCurrency: p.currency,
         sellingPrice: price?.sellingPrice ?? null, priceCurrency: price?.currency ?? null,

@@ -1,4 +1,5 @@
 "use client";
+import { FALLBACK_NOTE, NOT_CONVERTED_NOTE } from "@/lib/reportingConversion";
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useMemo, useState } from "react";
@@ -22,6 +23,8 @@ type StockRow = {
   productId: string; productName: string; unit: string; quantity: number;
   unitCost: number; costCurrency: string; stockValue: number;
   stockValueCdf: number; stockValueUsd: number;
+  // 2026-11-19: how each currency's value was obtained — FINANCE_FALLBACK shows "≈", UNAVAILABLE shows NOT CONVERTED (never a silent 0).
+  valueBasis?: { CDF: string; USD: string };
   costedQuantity: number; uncostedQuantity: number;
   sellingPrice: number | null; priceCurrency: string | null;
 };
@@ -157,8 +160,8 @@ export default function BranchStockTable({
                     {r.uncostedQuantity > 0 && <div className="t-sub" style={{ fontSize: 10.5, color: "var(--warn)" }}>Cost unavailable: {fmt(r.uncostedQuantity)} {r.unit}</div>}
                   </td>
                   <td className="num" style={{ fontWeight: 640 }}>
-                    <div>{fmt(r.stockValueCdf)} FC</div>
-                    <div className="t-sub">${fmt(r.stockValueUsd, 2)}</div>
+                    <div>{r.valueBasis?.CDF === "UNAVAILABLE" ? <span className="fp-warn" title={NOT_CONVERTED_NOTE}>NOT CONVERTED</span> : <>{fmt(r.stockValueCdf)} FC{r.valueBasis?.CDF === "FINANCE_FALLBACK" && <span className="fp-approx" title={FALLBACK_NOTE}> ≈</span>}</>}</div>
+                    <div className="t-sub">{r.valueBasis?.USD === "UNAVAILABLE" ? <span className="fp-warn" title={NOT_CONVERTED_NOTE}>NOT CONVERTED</span> : <>${fmt(r.stockValueUsd, 2)}{r.valueBasis?.USD === "FINANCE_FALLBACK" && <span className="fp-approx" title={FALLBACK_NOTE}> ≈</span>}</>}</div>
                   </td>
                   {canViewPricing && <td className="num"><SellingPriceCell branchId={branchId} row={r} editable={editableHere} /></td>}
                 </tr>

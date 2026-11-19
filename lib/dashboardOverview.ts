@@ -58,7 +58,7 @@ export type DashboardOverview = {
   deficitStockCount: number;
 };
 
-export type StockValuationBreakdown = { total: number; central: number; declarer: number; branch: number; unvaluedCentral: number; fallbackCentral: number; unvaluedDeclarers: number; branchEstimated: boolean };
+export type StockValuationBreakdown = { total: number; central: number; declarer: number; branch: number; unvaluedCentral: number; fallbackCentral: number; unvaluedDeclarers: number; branchEstimated: boolean; fallbackBranch: number; unvaluedBranch: number };
 
 function currencyMapToAmount(map: Map<string, number>): CurrencyAmount {
   return { cdf: map.get("CDF") ?? 0, usd: map.get("USD") ?? 0 };
@@ -140,8 +140,8 @@ export const getDashboardOverview = cache(async (branchIds?: string[]): Promise<
     const rows: WarehouseStockRow[] = [...centralStockRows.values()].flat(); const ct = centralTotal(rows, c);
     const declarerValued = declarerStockByDeclarer.filter((g) => g.valueIn[c].complete);
     const declarerTotal = declarerValued.reduce((a, g) => a + g.valueIn[c].total, 0) + 0;
-    let branch = 0; for (const rs of branchStockRowsByBranch.values()) for (const r of rs) branch += c === "USD" ? r.stockValueUsd : r.stockValueCdf;
-    return { total: ct.total + declarerTotal + branch, central: ct.total, declarer: declarerTotal, branch, unvaluedCentral: ct.unvalued, fallbackCentral: ct.fallback, unvaluedDeclarers: declarerStockByDeclarer.length - declarerValued.length, branchEstimated: branchUnits > 0 };
+    let branch = 0, fallbackBranch = 0, unvaluedBranch = 0; for (const rs of branchStockRowsByBranch.values()) for (const r of rs) { branch += c === "USD" ? r.stockValueUsd : r.stockValueCdf; const b = r.valueBasis?.[c]; if (b === "FINANCE_FALLBACK" && r.stockValue !== 0) fallbackBranch++; else if (b === "UNAVAILABLE") unvaluedBranch++; }
+    return { total: ct.total + declarerTotal + branch, central: ct.total, declarer: declarerTotal, branch, unvaluedCentral: ct.unvalued, fallbackCentral: ct.fallback, unvaluedDeclarers: declarerStockByDeclarer.length - declarerValued.length, branchEstimated: fallbackBranch > 0, fallbackBranch, unvaluedBranch };
   };
   const stockValuation = { USD: valuation("USD"), CDF: valuation("CDF") };
   const deficitStockCount = declarerStockByDeclarer.reduce((n, g) => n + g.rows.filter((r) => r.deficit).length, 0);

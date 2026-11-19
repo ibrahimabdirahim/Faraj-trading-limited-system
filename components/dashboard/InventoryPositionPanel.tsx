@@ -19,8 +19,8 @@ export default function InventoryPositionPanel({ overview, asOf, tz }: { overvie
   const totalValueCdf = overview.totalStockValue.cdf;
 
   const u = overview.stockValuation.USD, c = overview.stockValuation.CDF;
-  const fbN = Math.max(u.fallbackCentral, c.fallbackCentral), unvC = Math.max(u.unvaluedCentral, c.unvaluedCentral), unvD = Math.max(u.unvaluedDeclarers, c.unvaluedDeclarers);
-  const parts = [fbN > 0 ? `${fbN} Central product${fbN === 1 ? "" : "s"} valued at the Finance rate (fallback, ≈)` : null, unvC > 0 ? `${unvC} Central product${unvC === 1 ? "" : "s"} not valued (no saved or Finance rate)` : null, unvD > 0 ? `${unvD} declarer${unvD === 1 ? "" : "s"} not valued` : null].filter(Boolean) as string[];
+  const fbN = Math.max(u.fallbackCentral, c.fallbackCentral), unvC = Math.max(u.unvaluedCentral, c.unvaluedCentral), unvD = Math.max(u.unvaluedDeclarers, c.unvaluedDeclarers), fbB = Math.max(u.fallbackBranch, c.fallbackBranch), unvB = Math.max(u.unvaluedBranch, c.unvaluedBranch);
+  const parts = [fbB > 0 ? `${fbB} Branch product${fbB === 1 ? "" : "s"} valued at the Finance rate in the other currency (fallback, ≈)` : null, unvB > 0 ? `${unvB} Branch product${unvB === 1 ? "" : "s"} NOT CONVERTED (no Finance rate)` : null, fbN > 0 ? `${fbN} Central product${fbN === 1 ? "" : "s"} valued at the Finance rate (fallback, ≈)` : null, unvC > 0 ? `${unvC} Central product${unvC === 1 ? "" : "s"} not valued (no saved or Finance rate)` : null, unvD > 0 ? `${unvD} declarer${unvD === 1 ? "" : "s"} not valued` : null].filter(Boolean) as string[];
   const flagged = parts.length > 0;
 
   // Redesign (2026-11-17): compact rows, quantities right-aligned, Total Value on a light-green band (USD first, CDF equivalent beside it), small Low-stock / Deficit pills. The valuation note moved into the ⓘ tooltip

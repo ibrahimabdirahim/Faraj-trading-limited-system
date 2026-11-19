@@ -142,6 +142,6 @@ describe("View All follows the selected display currency", () => {
     assert.match(modalSrc, /declarerPurchasePriceIn\(r, currency\)/); assert.match(modalSrc, /declarerLandedCostIn\(r, currency\)/); assert.match(modalSrc, /currency=\{currency\}/);
     assert.match(detail, /declarerPurchasePriceIn\(detail, currency\)/);
     const lib = read("lib/inventoryExport.ts"); const fn = lib.slice(lib.indexOf("const layerValueIn"), lib.indexOf("export function declarerLandedCostIn"));
-    assert.match(fn, /usableRate\(rate\)/); assert.doesNotMatch(fn, /getCurrentExchangeRate|companyRate|valueAtCompanyRate/, "only the batch's own saved rate");
+    assert.match(fn, /convertForReporting\(amount, from === "USD" \? "USD" : "CDF", to, rate, fallback \?\? null\)/, "2026-11-19: the ONE shared reporting conversion — the batch's own saved rate first, the Finance rate carried on the layer as the marked fallback"); assert.doesNotMatch(fn, /getCurrentExchangeRate|companyRate|valueAtCompanyRate/, "never a rate read here: only the batch's own saved rate / the fallback it carries");
   });
 });

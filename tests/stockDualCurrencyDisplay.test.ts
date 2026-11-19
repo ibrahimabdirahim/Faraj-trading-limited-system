@@ -100,11 +100,12 @@ describe("2: Central Stock — already-computed historically-correct dual curren
   });
 });
 
-describe("7: no exchange rate -> 0, never fabricated (source inspection — avoids mutating shared global ExchangeRate state)", () => {
-  test("Branch Stock's own live-rate conversion falls back to 0 via '?? 0', the same convention getWarehouseStockRowsForWarehouses' own baseCost-only branch already uses", () => {
+describe("7: no exchange rate -> never fabricated (source inspection — avoids mutating shared global ExchangeRate state)", () => {
+  test("Branch Stock's other-currency value goes through the ONE reporting conversion (2026-11-19): Finance rate = estimated ≈, no rate = NOT CONVERTED (basis flag UNAVAILABLE, 0 only as an unreadable placeholder) — never a silent 0 or an invented rate", () => {
     const src = fs.readFileSync(path.join(__dirname, "../lib/distribution.ts"), "utf8");
-    assert.match(src, /const stockValueCdf = valuation\.currency === "CDF" \? nativeValue : \(convertOneWay\(nativeValue, "USD", rate\) \?\? 0\);/);
-    assert.match(src, /const stockValueUsd = valuation\.currency === "USD" \? nativeValue : \(convertOneWay\(nativeValue, "CDF", rate\) \?\? 0\);/);
+    assert.match(src, /const toCdf = convertForReporting\(nativeValue, valuationCur, "CDF", null, rate\), toUsd = convertForReporting\(nativeValue, valuationCur, "USD", null, rate\);/);
+    assert.match(src, /const stockValueCdf = toCdf\.value \?\? 0, stockValueUsd = toUsd\.value \?\? 0;/);
+    assert.match(src, /valueBasis: \{ CDF: nativeValue === 0 \? "SAME_CURRENCY" : toCdf\.basis, USD: nativeValue === 0 \? "SAME_CURRENCY" : toUsd\.basis \}/, "the basis (UNAVAILABLE / FINANCE_FALLBACK) travels with every row, so the 0 placeholder can never be read as a value");
   });
 });
 

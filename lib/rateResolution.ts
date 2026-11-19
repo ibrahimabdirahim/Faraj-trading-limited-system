@@ -9,6 +9,10 @@
 // RateSource so a report can say which level it used. Native USD amounts are never passed through here.
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
+import { validRate } from "./reportingConversion";
+// The typed reporting conversion (SAVED_RATE → FINANCE_FALLBACK → UNAVAILABLE) lives in the pure, client-safe lib/reportingConversion.ts; re-exported here so server code has ONE import for every rate rule.
+export { validRate, convertForReporting, sumConversions, ESTIMATE_MARK, NOT_CONVERTED_LABEL, FALLBACK_NOTE, NOT_CONVERTED_NOTE, RATE_BASIS_LABEL } from "./reportingConversion";
+export type { RateBasis, ReportingConversion } from "./reportingConversion";
 
 export type RateSource = "transaction" | "source" | "finance-fallback" | "none";
 export type ResolvedRate = { rate: number | null; source: RateSource };
@@ -16,13 +20,6 @@ export type ResolvedRate = { rate: number | null; source: RateSource };
 export const RATE_SOURCE_LABEL: Record<RateSource, string> = {
   transaction: "Transaction rate", source: "Source transaction rate", "finance-fallback": "Active Finance rate (fallback)", none: "No rate available",
 };
-
-// A usable rate: a finite number greater than zero. Anything else (0, negative, NaN, Infinity, "", null, text) is "no rate".
-export function validRate(n: unknown): number | null {
-  if (n === null || n === undefined || n === "") return null;
-  const x = typeof n === "number" ? n : Number(n);
-  return Number.isFinite(x) && x > 0 ? x : null;
-}
 
 // Pure — the priority rule itself.
 export function resolveRate(input: { own?: unknown; source?: unknown; fallback?: unknown }): ResolvedRate {
