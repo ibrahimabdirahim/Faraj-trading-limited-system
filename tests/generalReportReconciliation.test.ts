@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
 import { getGeneralReportUsd, getManagementSummary, getGeneralReportExpenses } from "../lib/managementSummary";
-import { getTransportOutstandingHistorical } from "../lib/transport";
 import { getDriversOutstandingHistorical, getDrivers } from "../lib/drivers";
 import { getCashHistorical } from "../lib/metrics";
 import { parseReportMoney } from "../lib/reportCellSort";
@@ -75,13 +74,12 @@ describe("General Report row = the detailed report's final outstanding balance",
 });
 
 describe("View → General Report: the detailed reports state the USD figure the front page shows", () => {
-  test("the Expenses and Transport reports carry the General Report's USD equivalent in their heading (screen, print, PDF, Excel) and as a CSV note — and it is the same number", async (t) => {
+  test("the Expenses report carries the General Report's USD equivalent in its heading (screen, print, PDF, Excel) and as a CSV note — and it is the same number (2026-11-19: the simplified Supplier Transport Report deliberately carries no heading note or extra section — its TOTAL is the authoritative net, reconciled in tests/driverOutstandingAuthoritative.test.ts)", async (t) => {
     if (!ready) return t.skip(skip);
-    const exp = await getReportTable("company-expense", {}), tr = await getReportTable("transport", {});
-    const expCell = await cell("Expenses"), trCell = await cell("Transport");
+    const exp = await getReportTable("company-expense", {});
+    const expCell = await cell("Expenses");
     assert.ok(exp.subtitle!.includes(`as on the Faraj General Report: ${expCell}`), `Expenses heading ${exp.subtitle}`);
-    assert.ok(tr.subtitle!.includes(`as on the Faraj General Report: ${trCell}`), `Transport heading ${tr.subtitle}`);
-    assert.ok(exp.notes?.[0]?.includes(expCell) && tr.notes?.[0]?.includes(trCell), "the CSV (no heading) carries the same line as a Note row");
+    assert.ok(exp.notes?.[0]?.includes(expCell), "the CSV (no heading) carries the same line as a Note row");
   });
 
   test("independent recomputation from the raw rows (no valuation helper) equals both General Report cells", async (t) => {
@@ -248,8 +246,10 @@ describe("Transport: the General Report is the sum of the drivers; no-driver obl
     assert.equal(h.driverCount, drivers.length);
     const rows = await getTransportPayableRows(); const none = rows.filter((r) => !r.driverId && r.outstanding !== 0);
     near(h.separate.unassigned.CDF, none.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.outstanding, 0)); near(h.separate.unassigned.USD, none.filter((r) => r.currency === "USD").reduce((a, r) => a + r.outstanding, 0));
+    // 2026-11-19: the simplified Transport Report lists the no-driver obligations as ordinary rows (no explanatory note) and excludes them from its authoritative TOTAL
     const table = await getReportTable("transport", {});
-    if (none.length) { assert.match(table.subtitle ?? "", /with NO driver/); assert.ok((table.notes ?? []).some((n) => /with NO driver/.test(n)), "also in the CSV notes"); } else assert.doesNotMatch(table.subtitle ?? "", /with NO driver/);
+    for (const r of none) assert.ok(table.rows.some((x) => x[1] === `TR-${1000 + r.seq}`), `${r.seq} is listed`);
+    assert.equal(table.notes, undefined, "no explanatory notes on the simplified report");
     assert.equal(await cell("Transport"), fmtUsdCell(-h.usdEquivalent), "company perspective: the NEGATIVE of the drivers' sum");
   });
 });

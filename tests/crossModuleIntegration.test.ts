@@ -4,6 +4,7 @@
 //   Central/Declarer Stock, Supplier-Purchase availability, driver/company transport balances, Transport Report, cash ledger / Available
 //   Cash, Cash Flow periods (arbitrary start dates), General Report rows, Manage Categories balance, Expenses Report statement.
 // Everything is a DELTA from a baseline read first (the shared test DB holds real data). [test]-tagged rows, removed after.
+import { totalsOf } from "./helpers/transportReport";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import Module from "node:module";
@@ -104,7 +105,7 @@ async function snap() {
     central: (await getCentralStockAvailability())[productId] ?? 0,
     declarerStock: (await getDeclarerStockMap([declarerId])).get(declarerId)?.get(productId) ?? 0,
     transportRows: rows.length, driverOut: fold?.outstanding ?? 0, balCdf: (await getTransportBalance()).cdf,
-    repOutCdf: num(rep.totals![10]), repCostCdf: num(rep.totals![6]), repPaidCdf: num(rep.totals![8]),
+    repOutCdf: totalsOf(rep).outstanding.CDF, repCostCdf: totalsOf(rep).cost.CDF, repPaidCdf: totalsOf(rep).paid.CDF, // simplified report (2026-11-19): amounts with their currency, one cell per TOTAL column
     cashCdf: cash.cdf, cashUsd: cash.usd, genExpenses: rowOf("Expenses"), genTransport: rowOf("Transport"), genCash: rowOf("Cash"),
     catTotals: (await getExpenseCategoryTotals()).get(catId) ?? [],
   };

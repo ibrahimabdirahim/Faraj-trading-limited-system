@@ -276,7 +276,7 @@ export function splitCurrencyParts(raw: string): { text: string; negative: boole
   if (!raw.includes(" · ")) return null;
   const parts = raw.split(" · ").map((p) => p.trim()).filter(Boolean);
   if (parts.length < 2) return null;
-  return parts.map((text) => ({ text, negative: text.includes("-") }));
+  return parts.map((text) => ({ text, negative: text.includes("-") || text.startsWith("(") })); // a report-cell negative is written in parentheses ("(1,000,000 FC)") — a credit reads red too
 }
 
 // CDF and USD as independently-signed parts (CDF always shown; USD only when non-zero) — for

@@ -4,6 +4,7 @@
 // A CDF amount with no stored rate (an opening balance, a rate-less expense / dispatch, an Other driver payment) is NOT converted and NOT guessed: it is listed by record.
 // Every assertion compares against the detailed report's own output on the same database; temporary current-rate rows prove the current rate is ignored.
 // Real local test DB; [test] fixtures removed after.
+import { totalsOf, cellAmounts } from "./helpers/transportReport";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -130,7 +131,7 @@ describe("General Report → Transport at the rate stored on each obligation's s
   const dispatch = async (rate: number | null) => { const d = await prisma.declarerDispatch.create({ data: { declarerId, driverName: tag, date: recent(), status: "approved", locked: true, exchangeRate: rate } as never }); dispatchIds.push(d.id); return d.id; };
   const obligation = (amount: number, currency: string, dispatchId?: string) => prisma.transport.create({ data: { transporterName: tag, amount, currency, date: recent(), dispatchId: dispatchId ?? null } });
   const payment = (transportId: string, amount: number, currency: string, status: string) => prisma.transportPayment.create({ data: { transportId, amount, currency, date: recent(), status } as never });
-  const reportTotal = async () => { const tb = await getReportTable("transport", {}); return { USD: Number(tb.totals![tb.columns.indexOf("Outstanding USD")]), CDF: Number(tb.totals![tb.columns.indexOf("Outstanding CDF")]) }; };
+  const reportTotal = async () => { const o = totalsOf(await getReportTable("transport", {})).outstanding; return { USD: o.USD, CDF: o.CDF }; }; // simplified report (2026-11-19): one Outstanding cell with its currencies
 
   test("3/5/6/8 each Declarer Dispatch's own rate values its own obligation; payments are not revalued; USD native; reconciles with the All Transport total", async (t) => {
     if (!ready) return t.skip(skip);
@@ -258,8 +259,9 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     const dId = (await prisma.declarerDispatch.create({ data: { declarerId, driverName: tag, date: new Date(), status: "approved", locked: true, exchangeRate: null } as never })).id; dispatchIds.push(dId);
     await prisma.transport.create({ data: { transporterName: tag, amount: 9_100, currency: "CDF", date: new Date(), dispatchId: dId } });
     const tr = await getReportTable("transport", {});
-    assert.match(tr.subtitle!, /Valued at the active Finance rate .* \(FALLBACK — no saved rate on the source dispatch\/purchase\)|No exchange rate at all \(kept in CDF, excluded from USD\)/);
-    assert.ok(Number(tr.totals![tr.columns.indexOf("Outstanding CDF")]) >= 9_100, "the full CDF stays in the report");
+    // 2026-11-19: the simplified report carries no valuation note; the unvalued CDF stays in its own row and in the CDF figures (its USD valuation / fallback is the General Report's and the Dashboard's concern)
+    assert.equal(tr.notes, undefined);
+    assert.ok(tr.rows.some((r) => r[3] === tag && cellAmounts(r[6]).CDF >= 9_100), "the full CDF stays in the report row");
     await mk("note-no-rate", { currency: "CDF", amount: 4_200, date: "2031-03-20", rate: null });
     const ex = await getReportTable("company-expense", { from: RANGE.from, to: RANGE.to });
     assert.match(ex.subtitle!, /FALLBACK — no saved rate|No exchange rate at all \(kept in CDF, excluded from USD\)/);

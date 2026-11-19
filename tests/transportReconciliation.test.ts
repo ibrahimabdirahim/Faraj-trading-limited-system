@@ -3,6 +3,7 @@
 // getTransportBalance), the General Report's Transport row and Available Cash. Scenarios: unpaid, partially paid, pending,
 // duplicate payment, fully paid, over-payment, "Other" excess and zero balance, both currencies. Real server actions against the
 // local test DB; every figure is a DELTA from a baseline read first (the shared DB holds real data); skipped otherwise.
+import { totalsOf, cellAmounts } from "./helpers/transportReport";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import Module from "node:module";
@@ -61,7 +62,6 @@ after(async () => {
 });
 
 const pay = (transportId: string, amount: number, currency: "CDF" | "USD") => A().createTransportPayment({ transportId, amount, currency, date: "2026-09-01", method: "Cash" }) as Promise<{ ok: boolean; id?: string; error?: string }>;
-const num = (v: unknown) => Number(String(v).replace(/[^0-9.-]/g, "")) || 0;
 
 // Every reader's view of THIS driver's / the company's CDF and USD figures right now.
 async function snapshot() {
@@ -76,9 +76,10 @@ async function snapshot() {
   return {
     mine, cdfRow: mine.find((r) => r.id === cdfId), usdRow: mine.find((r) => r.id === usdId),
     drvCdf: drv("CDF")?.outstanding ?? 0, drvUsd: drv("USD")?.outstanding ?? 0, drvBeyondCdf: drv("CDF")?.otherBeyondOwed ?? 0,
-    repRowCdf: rep.rows.filter((r) => String(r[4]).includes(tag)).reduce((a, r) => a + num(r[10]), 0),
-    repRowUsd: rep.rows.filter((r) => String(r[4]).includes(tag)).reduce((a, r) => a + num(r[9]), 0),
-    repTotals: { costCdf: num(rep.totals![6]), paidCdf: num(rep.totals![8]), outCdf: num(rep.totals![10]), outUsd: num(rep.totals![9]) },
+    // 2026-11-19 simplified report: Transporter is column 3, one Outstanding cell per row / TOTAL with its currency ("10,000 FC", "$100.00")
+    repRowCdf: rep.rows.filter((r) => String(r[3]).includes(tag)).reduce((a, r) => a + cellAmounts(r[6]).CDF, 0),
+    repRowUsd: rep.rows.filter((r) => String(r[3]).includes(tag)).reduce((a, r) => a + cellAmounts(r[6]).USD, 0),
+    repTotals: { costCdf: totalsOf(rep).cost.CDF, paidCdf: totalsOf(rep).paid.CDF, outCdf: totalsOf(rep).outstanding.CDF, outUsd: totalsOf(rep).outstanding.USD },
     balCdf: bal.cdf, balUsd: bal.usd, cashCdf: cash.cdf, cashUsd: cash.usd,
   };
 }
@@ -152,9 +153,8 @@ describe("transport obligations and payments reconcile across every reader", () 
 
     // 8 the Transport Report's totals row reconciles on the page: Opening + Cost − Paid (obligation payments + ALL Other payments) = Outstanding
     const rep = await getReportTable("transport", {});
-    const cost = num(rep.totals![6]), paid = num(rep.totals![8]), out = num(rep.totals![10]);
-        const opening = (await prisma.transportOpeningBalance.findMany({ where: { currency: "CDF" } })).reduce((a, o) => a + o.amount, 0);
-    assert.equal(cost - paid + opening, out, "the report's own totals reconcile");
+    const tt = totalsOf(rep); const cost = tt.cost.CDF, paid = tt.paid.CDF, out = tt.outstanding.CDF;
+    assert.equal(cost - paid, out, "the report's own TOTAL row reconciles: Cost (obligations + driver openings) − Paid (Transport + Other payments) = Outstanding (the company-wide opening balance is not part of it)");
 
     // 9 unapprove reverses exactly once
     assert.equal((await A().unapproveTransportPayment(p2.id!)).ok, true);

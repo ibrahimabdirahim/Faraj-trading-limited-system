@@ -1,5 +1,6 @@
 // READ-ONLY diagnostic: prints, from the live application calculations, the detailed reports' final totals next to what the General Report
 // shows for Expenses and Transport. Only SELECTs. Usage: npx tsx scripts/diagnoseGeneralReportFinals.ts
+import { parseReportMoney } from "../lib/reportCellSort";
 import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
@@ -14,7 +15,9 @@ const f = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 })
   const exp = { CDF: 0, USD: 0 };
   for (const p of ex.split(" · ")) { const m = /^(CDF|USD) (-?[\d,.]+)$/.exec(p.trim()); if (m) exp[m[1] as "CDF" | "USD"] = Number(m[2].replace(/,/g, "")); }
   const tr = await getReportTable("transport", {});
-  const out = { CDF: Number(tr.totals![tr.columns.indexOf("Outstanding CDF")]), USD: Number(tr.totals![tr.columns.indexOf("Outstanding USD")]) };
+  // 2026-11-19: the simplified Transport Report has ONE Outstanding cell in its TOTAL row, one amount per currency ("1,015,000 FC · $60.00"; a negative in parentheses)
+  const outParts = String(tr.totals![tr.columns.indexOf("Outstanding")] ?? "").split(" · "); const outPick = (re: RegExp) => { const p = outParts.find((x) => re.test(x)); return p ? parseReportMoney(p) ?? 0 : 0; };
+  const out = { CDF: outPick(/FC/), USD: outPick(/\$/) };
   const g = await getGeneralReportUsd(await getManagementSummary());
   const gen = (await getReportTable("general", {})).rows;
   for (const [name, t, shown, value] of [["EXPENSES (Ending Balance)", exp, gen.find((r) => r[0] === "Expenses")![1], g.expenses], ["TRANSPORT (Outstanding)", out, gen.find((r) => r[0] === "Transport")![1], g.transport]] as const) {

@@ -17,9 +17,8 @@ import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { centralLandedValue, centralTotal } from "./centralStockDisplay";
-import { getDriversOutstandingHistorical, generalReportTransportUsd } from "./drivers";
-import { outstandingLabel } from "./driverOutstanding";
-import { getTransportPayableRows, transportNumber, getTransportOpeningBalances, getDriverOtherPayments, foldDriverOtherPayments } from "./transport";
+import { getDriversOutstandingHistorical } from "./drivers";
+import { getTransportPayableRows, transportNumber } from "./transport";
 import { getDeclarerStockByDeclarer, getDeclarersWithBalances } from "./declarers";
 import { declarerRowValueIn } from "./inventoryExport";
 
@@ -1191,76 +1190,34 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   if (filters.currency) transports = transports.filter((t) => t.currency === filters.currency);
 
   const STATUS_LABEL = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" } as const;
-  const side = (t: { currency: string }, amount: number, cur: "USD" | "CDF") => (t.currency === cur ? amount : 0);
-  const columns = ["Date", "Transport #", "Source", "Source Ref", "Transporter", "Cost USD", "Cost CDF", "Paid USD", "Paid CDF", "Outstanding USD", "Outstanding CDF", "Status", "Payments", "Payment History"];
+  // Simplified Supplier Transport Report (2026-11-19, owner decision): ONE compact eight-column table and ONE total row — nothing else. Every amount carries its own currency ("12,000 FC", "$250.00"); the
+  // report-cell convention shows a negative (a driver credit / overpayment) in parentheses, never clamped. No ledger, no measures table, no explanatory notes.
+  const cell = (n: number, cur: string) => (cur === "USD" ? fmtUsdCell(n) : fmtCdfCell(n));
+  const columns = ["Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"];
   const rows = transports.map((t) => [
-    fmtDate(t.date), transportNumber(t.seq), !t.sourceId ? "—" : t.sourceType === "purchase" ? "Purchase" : "Declarer Dispatch", t.sourceLabel, t.transporterName,
-    side(t, t.amount, "USD"), side(t, t.amount, "CDF"), side(t, t.paid, "USD"), side(t, t.paid, "CDF"), side(t, t.outstanding, "USD"), side(t, t.outstanding, "CDF"),
-    STATUS_LABEL[t.status], t.payments.length,
-    t.payments.map((p) => `${fmtDate(p.date)} · ${money(p.amount, p.currency as "CDF" | "USD")} · ${p.method}${p.referenceNumber ? ` · ${p.referenceNumber}` : ""}`).join("; ") || "—",
+    fmtDate(t.date), transportNumber(t.seq), !t.sourceId ? "—" : `${t.sourceType === "purchase" ? "Purchase" : "Declarer Dispatch"} · ${t.sourceLabel}`, t.transporterName,
+    cell(t.amount, t.currency), cell(t.paid, t.currency), cell(t.outstanding, t.currency), STATUS_LABEL[t.status],
   ]);
-  const sum = (pick: (t: (typeof transports)[number]) => number, cur: "USD" | "CDF") => transports.reduce((a, t) => a + side(t, pick(t), cur), 0);
-  // The Transport page's own "Totals (including opening balance)" bar reads foldTransportTotals —
-  // the SAME helper — so the two can never disagree. Only folded in for the company-wide view: a
-  // report scoped to one supplier/declarer is a slice of the company's obligations, and the
-  // Transport Opening Balance (a single company-wide, per-currency fact) does not belong to any
-  // one of them — see TransportOpeningBalance's own schema comment.
   const scoped = !!(filters.supplierId || filters.declarerId);
-  const openingBalances = scoped ? [] : await getTransportOpeningBalances();
-  // Approved "Other" driver payments (2026-10-29) are company-wide facts too, so they join the same unscoped view.
-  const otherAmounts = scoped ? [] : foldDriverOtherPayments(await getDriverOtherPayments());
-  // AUTHORITATIVE NET DRIVER OUTSTANDING (owner decision 2026-11-19): the whole-company, default-window report's Total row is the SAME signed figure as the Transport → Drivers List, the Dashboard and the Faraj General
-  // Report (lib/driverOutstanding.ts via getDriversOutstandingHistorical): Σ of every driver's balance (opening + approved obligations − approved Transport payments − ALL approved Other payments), negatives kept.
-  // A filtered / scoped / date-bounded view is a slice of obligations, so it keeps the slice totals (labelled as such) and names the all-time net separately.
+  // AUTHORITATIVE NET DRIVER OUTSTANDING (owner decision 2026-11-19): the whole-company, default-window report's TOTAL is the SAME signed figure as Transport → Driver Outstanding, the Dashboard and the Faraj General
+  // Report — read from the one shared aggregation (lib/driverOutstanding.ts via getDriversOutstandingHistorical): Σ of every driver's balance (opening + approved obligations − approved Transport payments − ALL approved
+  // Other payments), negatives kept. Cost and Paid on that row are the matching gross figures (obligations + openings; Transport + Other payments) so Cost − Paid = Outstanding. A filtered / scoped / date-bounded
+  // view is a slice: its TOTAL is the plain sum of the LISTED obligations and says so in its label.
   const authoritative = !scoped && !filters.currency && defaulted;
-  const driverHist = await getDriversOutstandingHistorical(); // ALWAYS read: the all-time net is shown (as the Total row or as a comparison note) in every view
-  const dt = driverHist?.driverTotals;
-  // Approved "Other" driver payments (no obligation row of their own) count IN FULL as Paid in the totals row (true net balance, 2026-10-30), so
-  // Opening + Cost − Paid = Outstanding reconciles on the page — a negative Outstanding is an overpayment (driver credit); the split is only a note.
-  const otherApplied = (cur: "USD" | "CDF") => otherAmounts.filter((o) => o.currency === cur).reduce((a, o) => a + o.applied, 0);
-  const otherExcess = (cur: "USD" | "CDF") => otherAmounts.filter((o) => o.currency === cur).reduce((a, o) => a + o.excess, 0);
-  const openingNote = openingBalances.every((o) => o.amount === 0)
-    ? ""
-    : authoritative
-      ? ` — The company-wide Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")}) is NOT part of the Net Driver Outstanding total (it belongs to no driver)`
-      : ` — The company-wide Transport Opening Balance (${openingBalances.map((o) => money(o.amount, o.currency)).join(" · ")}) is not part of this slice (nor of the Net Driver Outstanding)`;
-  // How each CDF obligation was valued in the General Report (central rate resolution, lib/rateResolution.ts): at the rate saved on its source dispatch / purchase, else at the
-  // ACTIVE Finance rate (a fallback — named here), else not at all (named here, excluded from USD). The CDF always stays in the CDF columns.
-  const financeRate = await getActiveFinanceRate();
-  const noSource = transports.filter((t) => t.currency === "CDF" && t.outstanding !== 0 && !(t.sourceExchangeRate && t.sourceExchangeRate > 0));
-  const refs = (rows: typeof noSource) => `${rows.slice(0, 8).map((t) => `${transportNumber(t.seq)} ${money(t.outstanding, "CDF")}`).join(", ")}${rows.length > 8 ? ` +${rows.length - 8} more` : ""}`;
-  // Reconciliation line (2026-11-05): the USD figure the Faraj General Report shows for Transport, so View → General Report can be matched at a glance. Whole-company, default-window views only.
-  const netText = driverHist && dt ? (["CDF", "USD"] as const).map((c) => `${c} ${money(dt[c].net, c)} (${outstandingLabel(dt[c].net)}: gross obligations ${money(dt[c].grossObligations + dt[c].openings, c)} − payments ${money(dt[c].grossApprovedPayments + dt[c].otherPayments, c)}; drivers owed ${money(dt[c].owedTotal, c)}, drivers in credit ${money(dt[c].creditTotal, c)})`).join(" · ") : "";
-  const reconcileNote = !driverHist ? "" : authoritative
-    ? ` — NET DRIVER OUTSTANDING (the Total row): ${netText} — USD equivalent as on the Faraj General Report: ${fmtUsdCell(generalReportTransportUsd(driverHist))} (company perspective: the NEGATIVE of the sum of all drivers' balances, each CDF amount at its source dispatch rate, else the active Finance rate ≈ — negative = Faraj owes the drivers, positive = net credit)`
-    : ` — The Total row sums only the obligations LISTED in this view; the Net Driver Outstanding for ALL time (Drivers List / Dashboard / General Report) is ${netText}`;
-  const noRateNote = reconcileNote + (noSource.length === 0 ? ""
-    : financeRate ? ` — Valued at the active Finance rate ${money(financeRate, "CDF")} per $1 (FALLBACK — no saved rate on the source dispatch/purchase): ${refs(noSource)}`
-    : ` — No exchange rate at all (kept in CDF, excluded from USD): ${refs(noSource)}`);
-  // Unallocated obligations (2026-11-05): outstanding on rows with NO driver (purchase-sourced, unlinked, or a dispatch without a Managed Driver). They are part of THIS report's Outstanding but NOT of the Faraj General Report's
-  // Transport row, which is the sum of the drivers' balances (the Drivers List) — so this line names them for investigation instead of letting them look like an unexplained difference. Informational: no figure changes.
-  const unassignedNote = (() => {
-    const un = transports.filter((t) => !t.driverId && t.outstanding !== 0); if (un.length === 0) return "";
-    const part = (cur: "CDF" | "USD") => { const n = un.filter((t) => t.currency === cur).reduce((a, t) => a + t.outstanding, 0); return n !== 0 ? money(n, cur) : ""; };
-    const amounts = [part("USD"), part("CDF")].filter(Boolean).join(" + ");
-    return ` — ${authoritative ? "Outstanding" : "Of this Outstanding"} of ${amounts} is on ${un.length} obligation(s) with NO driver (${un.slice(0, 6).map((t) => transportNumber(t.seq)).join(", ")}${un.length > 6 ? ` +${un.length - 6} more` : ""}): ${authoritative ? "LISTED above but EXCLUDED from the Net Driver Outstanding total (current rule: obligations with no driver are not part of it)" : "included in this slice's Outstanding, but NOT in the Faraj General Report's Transport row (the sum of the drivers' balances) and on no driver's balance in the Drivers List"} — identified here for investigation`;
-  })();
-  const otherNote = (["CDF", "USD"] as const).flatMap((cur) => (otherApplied(cur) || otherExcess(cur)
-    ? [`${cur}: "Other" driver payments ${money(otherApplied(cur) + otherExcess(cur), cur)}${otherExcess(cur) ? ` (${money(otherExcess(cur), cur)} beyond what was owed → driver credit)` : ""}`] : [])).join("; ");
+  const dt = authoritative ? (await getDriversOutstandingHistorical()).driverTotals : null;
+  const sliceSum = (pick: (t: (typeof transports)[number]) => number, cur: "USD" | "CDF") => transports.filter((t) => (t.currency === "USD" ? "USD" : "CDF") === cur).reduce((a, t) => a + pick(t), 0);
+  const amounts = (cdf: number, usd: number) => { const parts = [...(cdf !== 0 || usd === 0 ? [cell(cdf, "CDF")] : []), ...(usd !== 0 ? [cell(usd, "USD")] : [])]; return parts.join(" · "); };
+  const totalCost = dt ? amounts(dt.CDF.grossObligations + dt.CDF.openings, dt.USD.grossObligations + dt.USD.openings) : amounts(sliceSum((t) => t.amount, "CDF"), sliceSum((t) => t.amount, "USD"));
+  const totalPaid = dt ? amounts(dt.CDF.grossApprovedPayments + dt.CDF.otherPayments, dt.USD.grossApprovedPayments + dt.USD.otherPayments) : amounts(sliceSum((t) => t.paid, "CDF"), sliceSum((t) => t.paid, "USD"));
+  const totalOutstanding = dt ? amounts(dt.CDF.net, dt.USD.net) : amounts(sliceSum((t) => t.outstanding, "CDF"), sliceSum((t) => t.outstanding, "USD"));
   return {
-    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted) + openingNote + noRateNote + unassignedNote + (authoritative && otherNote ? ` — Paid totals include approved Other driver payments (${otherNote})` : ""),
-    ...(noRateNote || unassignedNote ? { notes: [noRateNote, unassignedNote].filter(Boolean).map((n) => n.replace(/^ — /, "")) } : {}),
+    slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted),
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
-    // Authoritative whole-company view: Cost = driver-linked obligations + drivers' opening balances, Paid = approved Transport payments + ALL approved Other payments, Outstanding = the signed NET (Cost − Paid = Outstanding reconciles).
-    // Any other view (filtered / scoped / date-bounded): the plain sum of the LISTED obligations only — no company opening balance, no Other payments — labelled as such; the all-time net is in the note.
-    totals: authoritative && dt
-      ? ["Total — Net Driver Outstanding", "", "", "", "", dt.USD.grossObligations + dt.USD.openings, dt.CDF.grossObligations + dt.CDF.openings, dt.USD.grossApprovedPayments + dt.USD.otherPayments, dt.CDF.grossApprovedPayments + dt.CDF.otherPayments, dt.USD.net, dt.CDF.net, "", transports.reduce((a, t) => a + t.payments.length, 0), ""]
-      : ["Total (listed obligations)", "", "", "", "", sum((t) => t.amount, "USD"), sum((t) => t.amount, "CDF"), sum((t) => t.paid, "USD"), sum((t) => t.paid, "CDF"), sum((t) => t.outstanding, "USD"), sum((t) => t.outstanding, "CDF"), "", transports.reduce((a, t) => a + t.payments.length, 0), ""],
-    numericCols: [5, 6, 7, 8, 9, 10, 12],
+    totals: [authoritative ? "TOTAL" : "TOTAL (listed obligations)", "", "", "", totalCost, totalPaid, totalOutstanding, ""],
+    numericCols: [4, 5, 6],
     resolvedFrom: from, resolvedTo: to,
   };
 }
-
 async function declarerPaymentTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   let payments = await prisma.declarerPayment.findMany({

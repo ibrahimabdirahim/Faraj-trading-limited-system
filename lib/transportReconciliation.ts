@@ -6,13 +6,13 @@
 // Perspective of the table: DRIVERS' (positive = Faraj owes the driver(s), negative = drivers overpaid / Faraj credit). The Dashboard and General Report carry the COMPANY perspective (owed = negative) and are flipped here.
 // Read-only. Nothing here is a calculation of its own — it only reads the four paths and compares them.
 import { getReportTable } from "./reports";
+import { parseReportMoney } from "./reportCellSort";
 import { getDrivers, getTransportPayablePosition } from "./drivers";
 import { aggregateDriverOutstanding, outstandingLabel } from "./driverOutstanding";
 import { getDashboardOverview } from "./dashboardOverview";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 
 export type FourWayRow = { location: string; cdf: number; usd: number; usdValue: number | null; label: string; matchesDriverOutstanding: boolean };
-const num = (v: unknown) => (typeof v === "number" ? v : Number(String(v).replace(/[^0-9.\-]/g, "")) || 0);
 const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
 
 // "$1,557.13" → 1557.13 ; "($1,557.13)" → −1557.13 (the report's USD-equivalent note uses fmtUsdCell)
@@ -22,13 +22,13 @@ export async function getTransportOutstandingFourWay(): Promise<{ rows: FourWayR
   const [report, drivers, overview, summary, position] = await Promise.all([getReportTable("transport", {}), getDrivers({ withTransport: true }), getDashboardOverview(), getManagementSummary(), getTransportPayablePosition()]);
   const general = await getGeneralReportUsd(summary);
   const t = report.totals ?? []; const cols = report.columns;
-  const iUsd = cols.indexOf("Outstanding USD"), iCdf = cols.indexOf("Outstanding CDF");
-  const reportNote = [report.subtitle, ...(report.notes ?? [])].join(" ");
-  const reportUsdValue = (() => { const i = reportNote.indexOf("USD equivalent as on the Faraj General Report:"); return i < 0 ? null : parseUsdCell(reportNote.slice(i + 46)); })();
+  // The simplified report's TOTAL row carries ONE Outstanding cell, one amount per currency joined by " · " ("1,015,000 FC · $60.00"): read each currency back from its own text.
+  const outCell = String(t[cols.indexOf("Outstanding")] ?? ""); const part = (re: RegExp) => { const p = outCell.split(" · ").find((x) => re.test(x)); return p ? parseReportMoney(p) ?? 0 : 0; };
+  const repCdf = part(/FC/), repUsd = part(/\$/);
   const d = aggregateDriverOutstanding(drivers.flatMap((x) => x.transport));
   // The USD value in the drivers' perspective = −(company-perspective figure).
   const rows: FourWayRow[] = [
-    { location: "Supplier Transport Report", cdf: num(t[iCdf]), usd: num(t[iUsd]), usdValue: reportUsdValue == null ? null : -reportUsdValue + 0, label: outstandingLabel(num(t[iCdf])), matchesDriverOutstanding: false },
+    { location: "Supplier Transport Report", cdf: repCdf, usd: repUsd, usdValue: null, label: outstandingLabel(repCdf), matchesDriverOutstanding: false },
     { location: "Driver Outstanding", cdf: d.CDF.net, usd: d.USD.net, usdValue: -position.usd + 0, label: outstandingLabel(d.CDF.net), matchesDriverOutstanding: true },
     { location: "Dashboard Transport", cdf: -overview.transport.cdf + 0, usd: -overview.transport.usd + 0, usdValue: -overview.transport.usdEquivalent + 0, label: outstandingLabel(-overview.transport.cdf), matchesDriverOutstanding: false },
     { location: "Faraj General Report", cdf: -summary.transport.cdf + 0, usd: -summary.transport.usd + 0, usdValue: -general.transport + 0, label: outstandingLabel(-summary.transport.cdf), matchesDriverOutstanding: false },

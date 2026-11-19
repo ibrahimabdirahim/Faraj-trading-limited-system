@@ -47,23 +47,22 @@ describe("Transport report", () => {
 
       const table = await getReportTable("transport", { from: F, to: T, supplierId: supplier.id });
       const col = (name: string) => table.columns.indexOf(name);
+      assert.deepEqual(table.columns, ["Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"], "2026-11-19: the simplified eight-column report");
       assert.equal(table.rows.length, 2, "one row per Transport obligation — a payment is never its own row");
 
       const row = table.rows.find((r) => r[col("Transporter")] === "[test] Kambale")!;
-      assert.equal(row[col("Source")], "Purchase");
-      assert.match(String(row[col("Source Ref")]), /INV-GAP/);
-      assert.equal(row[col("Cost CDF")], 100_000); assert.equal(row[col("Paid CDF")], 40_000); assert.equal(row[col("Outstanding CDF")], 60_000);
-      assert.equal(row[col("Cost USD")], 0); assert.equal(row[col("Paid USD")], 0); assert.equal(row[col("Outstanding USD")], 0);
+      assert.match(String(row[col("Source")]), /^Purchase · .*INV-GAP/);
+      assert.equal(row[col("Cost")], "100,000 FC"); assert.equal(row[col("Paid")], "40,000 FC"); assert.equal(row[col("Outstanding")], "60,000 FC", "every amount carries its own currency");
       assert.equal(row[col("Status")], "Partially Paid");
-      assert.equal(row[col("Payments")], 1);
-      assert.match(String(row[col("Payment History")]), /05 Mar 2026 · .*40,000.* · Mobile Money · MM-1/);
 
       const usd = table.rows.find((r) => r[col("Transporter")] === "[test] USD truck")!;
-      assert.equal(usd[col("Cost USD")], 50); assert.equal(usd[col("Cost CDF")], 0, "USD and CDF are never blended");
-      assert.equal(usd[col("Status")], "Unpaid"); assert.equal(usd[col("Payment History")], "—");
+      assert.equal(usd[col("Cost")], "$50.00"); assert.equal(usd[col("Paid")], "$0.00", "USD and CDF are never blended");
+      assert.equal(usd[col("Status")], "Unpaid");
 
-      assert.equal(table.totals![col("Cost CDF")], 100_000); assert.equal(table.totals![col("Paid CDF")], 40_000); assert.equal(table.totals![col("Outstanding CDF")], 60_000);
-      assert.equal(table.totals![col("Cost USD")], 50); assert.equal(table.totals![col("Outstanding USD")], 50);
+      // a supplier-scoped report is a SLICE: its TOTAL is the sum of the listed obligations, one amount per currency, labelled as such
+      assert.equal(table.totals![0], "TOTAL (listed obligations)");
+      assert.equal(table.totals![col("Cost")], "100,000 FC · $50.00"); assert.equal(table.totals![col("Paid")], "40,000 FC"); assert.equal(table.totals![col("Outstanding")], "60,000 FC · $50.00");
+      assert.equal(table.notes, undefined, "no explanatory notes, ledger or measures section on the simplified report"); assert.equal((table as { transportLedgerSection?: unknown }).transportLedgerSection, undefined);
 
       // filters
       assert.equal((await getReportTable("transport", { from: F, to: T, supplierId: supplier.id, currency: "USD" })).rows.length, 1);

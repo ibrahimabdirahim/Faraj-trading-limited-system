@@ -6,6 +6,7 @@
 //
 // FINAL RECONCILIATION EXAMPLE (§30): Opening Transport Balance 25,000 + Transport Obligation
 // 8,500 − Transport Payment 3,000 = Outstanding 30,500.
+import { totalsOf } from "./helpers/transportReport";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -112,15 +113,14 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
           // TRANSPORT REPORT — same delta check: adding the opening balance moves the report's own
           // Outstanding CDF total by exactly 25,000 (company-wide, unscoped view).
           const reportBefore = await getReportTable("transport", {});
-          const outstandingCdfCol = 10;
-          const reportOutstandingBefore = Number(reportBefore.totals![outstandingCdfCol]);
+          const reportOutstandingBefore = totalsOf(reportBefore).outstanding.CDF;
           // (re-read with the opening balance already applied by the outer withOpeningBalance —
           // compare against the no-opening-balance figure computed via noOpeningBalances nesting)
           await noOpeningBalances(async () => {
             const reportNoOpening = await getReportTable("transport", {});
             // 2026-11-19 owner decision: the report's Total row is the NET DRIVER OUTSTANDING — the company-wide opening balance belongs to no driver, so it is NOT in that total (it is named in the report's note instead).
-            assert.ok(Math.abs(reportOutstandingBefore - Number(reportNoOpening.totals![outstandingCdfCol])) < 1e-6, "TRANSPORT REPORT: the company-wide opening balance is NOT part of the Net Driver Outstanding total");
-            assert.match([reportBefore.subtitle, ...(reportBefore.notes ?? [])].join(" "), /company-wide Transport Opening Balance[\s\S]*NOT part of the Net Driver Outstanding total/);
+            assert.ok(Math.abs(reportOutstandingBefore - totalsOf(reportNoOpening).outstanding.CDF) < 1e-6, "TRANSPORT REPORT: the company-wide opening balance is NOT part of the Net Driver Outstanding total");
+            assert.equal(reportBefore.notes, undefined, "2026-11-19: the simplified report carries no explanatory note");
           });
 
           // GENERAL REPORT — Transport row is getTransportBalance's own CDF figure, negated
@@ -214,8 +214,8 @@ describe("§21: the Transport Report shows every required field", () => {
     const start = reportsSrc.indexOf("async function transportTable(");
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
-    assert.match(fn, /"Date", "Transport #", "Source", "Source Ref", "Transporter", "Cost USD", "Cost CDF", "Paid USD", "Paid CDF", "Outstanding USD", "Outstanding CDF", "Status", "Payments", "Payment History"/);
-    assert.match(fn, /"Total — Net Driver Outstanding"/); assert.match(fn, /"Total \(listed obligations\)"/); assert.match(fn, /dt\.USD\.net, dt\.CDF\.net/);
+    assert.match(fn, /"Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"/);
+    assert.match(fn, /authoritative \? "TOTAL" : "TOTAL \(listed obligations\)"/); assert.match(fn, /amounts\(dt\.CDF\.net, dt\.USD\.net\)/);
   });
 });
 

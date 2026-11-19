@@ -13,10 +13,10 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getTransportPayableRows, getTransportBalance, foldTransportByDriver, foldTransportTotals, getTransportOpeningBalances, getDriverOtherPayments, foldDriverOtherPayments, applyDriverOpeningBalance } from "../lib/transport";
 import { syncLineTransport } from "../lib/lineTransport";
+import { totalsOf } from "./helpers/transportReport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const getReportTable = (slug: string, f: object) => (require("../lib/reports") as typeof import("../lib/reports")).getReportTable(slug as never, f as never);
-const num = (v: unknown) => Number(String(v).replace(/[^0-9.-]/g, "")) || 0;
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -201,11 +201,12 @@ describe("transport ledger: per driver, per obligation, per currency", () => {
       const bal = await getTransportBalance();
       assert.equal(bal.cdf - base.bal.cdf + 0, -(e.xCdf + e.yCdf) + 0, `${label}: General Report / Dashboard transport balance`); assert.equal(bal.usd - base.bal.usd + 0, -e.yUsd + 0);
       const rep = await getReportTable("transport", {});
-      assert.equal(num(rep.totals![10]) - num(base.rep.totals![10]), e.xCdf + e.yCdf, `${label}: Transport Report outstanding CDF`);
-      assert.equal(num(rep.totals![9]) - num(base.rep.totals![9]), e.yUsd, `${label}: Transport Report outstanding USD`);
-      // Opening + Cost − Paid = Outstanding on the page itself
-      const opening = (await prisma.transportOpeningBalance.findMany({ where: { currency: "CDF" } })).reduce((a, o) => a + o.amount, 0);
-      assert.equal(num(rep.totals![6]) - num(rep.totals![8]) + opening, num(rep.totals![10]), `${label}: report totals reconcile`);
+      // 2026-11-19: the simplified report — ONE Outstanding cell per TOTAL row, amounts with their currency ("1,000 FC · $50.00")
+      const tr = totalsOf(rep), tb = totalsOf(base.rep);
+      assert.equal(tr.outstanding.CDF - tb.outstanding.CDF, e.xCdf + e.yCdf, `${label}: Transport Report outstanding CDF`);
+      assert.equal(tr.outstanding.USD - tb.outstanding.USD, e.yUsd, `${label}: Transport Report outstanding USD`);
+      // Cost − Paid = Outstanding on the TOTAL row itself (Cost = obligations + driver openings, Paid = Transport + Other payments)
+      assert.ok(Math.abs(tr.cost.CDF - tr.paid.CDF - tr.outstanding.CDF) < 0.5 && Math.abs(tr.cost.USD - tr.paid.USD - tr.outstanding.USD) < 0.005, `${label}: report totals reconcile`);
     };
     await check("unpaid (positive)", { xCdf: 1_000, yCdf: 800, yUsd: 50 });
     const pend = await otherPay(x.id, 300, "CDF", "advance"); // pending: nothing

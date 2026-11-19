@@ -4,6 +4,7 @@
 // Compared against an INDEPENDENT oracle (raw rows, no lib/transport helper): Drivers List (getDrivers), Driver Profile (getDriverProfile), the Pay Transport
 // form's own fold, the Transport Report (rows and totals), Saved Transport Payment records (obligation room + approved sums), the Transporter Statement,
 // the company total, Dashboard and General Report. Real server actions on the local test DB; company-wide figures are DELTAS from a baseline.
+import { totalsOf, cellAmounts } from "./helpers/transportReport";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import Module from "node:module";
@@ -118,8 +119,8 @@ describe("one driver outstanding on every screen and report", () => {
         const payForm = applyDriverOpeningBalance(foldTransportByDriver(rows).filter((x) => x.driverId === d.id), (await prisma.driverOpeningBalance.findUnique({ where: { driverId: d.id } })) as never, { id: d.id, name: d.name, driverNo: d.driverNo }, otherFold).find((x) => x.currency === cur)?.outstanding ?? 0;
         assert.equal(fromList + 0, want, `${key} ${cur}: Drivers List`); assert.equal(fromProfile + 0, want, `${key} ${cur}: Driver Profile`); assert.equal(payForm + 0, want, `${key} ${cur}: Pay Transport form`);
         // Transport Report rows (obligation level): Σ row Outstanding + driver opening − Other = the driver's net
-        const reportRows = report.rows.filter((r) => String(r[4]) === d.name);
-        const rowsSum = reportRows.reduce((a, r) => a + num(cur === "CDF" ? r[10] : r[9]), 0);
+        const reportRows = report.rows.filter((r) => String(r[3]) === d.name); // simplified report: Transporter is column 3, Outstanding column 6 (amount + currency)
+        const rowsSum = reportRows.reduce((a, r) => a + cellAmounts(r[6])[cur], 0);
         assert.equal(rowsSum, o.rowsOutstanding, `${key} ${cur}: Transport Report rows = Σ obligation − approved payments`);
         assert.equal(rowsSum + o.opening - o.other + 0, want, `${key} ${cur}: report rows + opening − Other = driver net`);
         // Transporter Statement (obligation level) closes on the same rows
@@ -145,8 +146,8 @@ describe("one driver outstanding on every screen and report", () => {
     const obligationNet = async (cur: Cur) => { let s = 0; for (const d of Object.values(drivers)) { const o = await oracle(d.id, cur); s += o.rowsOutstanding - o.other; } return s; };
     // 2026-11-19: the Transport Report's Total row is the NET DRIVER OUTSTANDING = Σ each driver's NET (their own opening balance included), exactly the Drivers List basis.
     const driversNet = async (cur: Cur) => { let s = 0; for (const d of Object.values(drivers)) s += (await oracle(d.id, cur)).net; return s; };
-    assert.equal(num(rep.totals![10]) - num(base.rep.totals![10]), await driversNet("CDF"), "Transport Report Outstanding CDF total (Net Driver Outstanding)");
-    assert.equal(num(rep.totals![9]) - num(base.rep.totals![9]), await driversNet("USD"), "Transport Report Outstanding USD total (Net Driver Outstanding)");
+    assert.equal(totalsOf(rep).outstanding.CDF - totalsOf(base.rep).outstanding.CDF, await driversNet("CDF"), "Transport Report Outstanding CDF total (Net Driver Outstanding)");
+    assert.equal(totalsOf(rep).outstanding.USD - totalsOf(base.rep).outstanding.USD, await driversNet("USD"), "Transport Report Outstanding USD total (Net Driver Outstanding)");
     assert.equal(bal.cdf - base.bal.cdf + 0, -(await obligationNet("CDF")) + 0, "getTransportBalance CDF");
     assert.equal(bal.usd - base.bal.usd + 0, -(await obligationNet("USD")) + 0, "getTransportBalance USD");
     const overview = await getDashboardOverview();

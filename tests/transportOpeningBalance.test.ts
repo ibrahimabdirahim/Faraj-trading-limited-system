@@ -8,6 +8,7 @@
 //
 // Worked example from the ticket: Opening Balance 25,000 + Transport Costs 64,900 − Payments
 // 30,000 = Outstanding 59,900.
+import { totalsOf } from "./helpers/transportReport";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -357,10 +358,10 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
       // deliberately isolated to know the true delta a NEW 25,000 opening balance contributes.
       await noOpeningBalances(async () => {
         const before = await getReportTable("transport", {});
-        const beforeOutstandingCdf = Number(before.totals![10]);
+        const beforeOutstandingCdf = totalsOf(before).outstanding.CDF;
         await withOpeningBalance("CDF", 25_000, async () => {
           const after = await getReportTable("transport", {});
-          const afterOutstandingCdf = Number(after.totals![10]);
+          const afterOutstandingCdf = totalsOf(after).outstanding.CDF;
           // 2026-11-19 owner decision: the report's Total row is the NET DRIVER OUTSTANDING (sum of the drivers' signed balances). The company-wide opening balance belongs to no driver, so the report total does NOT move;
           // the company-wide basis (foldTransportTotals — the Transport page "Totals including opening balance") still moves by exactly the opening balance.
           assert.ok(Math.abs(afterOutstandingCdf - beforeOutstandingCdf) < 1e-6, "the report's Net Driver Outstanding total is unaffected by the company-wide opening balance");
@@ -385,7 +386,7 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
       await noOpeningBalances(async () => {
         await withOpeningBalance("CDF", 25_000, async () => {
           const scoped = await getReportTable("transport", { supplierId: s.id });
-          assert.equal(Number(scoped.totals![10]), 8_500, "outstanding is just this supplier's own transport, no opening balance mixed in");
+          assert.equal(totalsOf(scoped).outstanding.CDF, 8_500, "outstanding is just this supplier's own transport, no opening balance mixed in"); assert.equal(scoped.totals![0], "TOTAL (listed obligations)");
         });
       });
     } finally {
@@ -411,7 +412,7 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
     assert.match(fn, /getTransportPayableRows\(\{ from, to \}\)/);
-    assert.match(fn, /getDriversOutstandingHistorical\(\)/); assert.match(fn, /driverHist\?\.driverTotals/); assert.doesNotMatch(fn, /foldTransportTotals\(/, "the company-wide fold is no longer CALLED by the report total");
+    assert.match(fn, /getDriversOutstandingHistorical\(\)/); assert.match(fn, /getDriversOutstandingHistorical\(\)\)\.driverTotals/); assert.doesNotMatch(fn, /foldTransportTotals\(/, "the company-wide fold is no longer CALLED by the report total");
   });
 });
 

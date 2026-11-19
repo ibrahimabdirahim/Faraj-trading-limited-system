@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { prisma } from "../lib/db";
 import { aggregateDriverOutstanding, outstandingLabel, outstandingState, OUTSTANDING_LABEL } from "../lib/driverOutstanding";
 import { parseUsdCell } from "../lib/transportReconciliation";
+import { totalsOf } from "./helpers/transportReport";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M = Module as any; const origLoad = M._load;
 M._load = function (request: string, ...rest: unknown[]) {
@@ -94,7 +95,7 @@ describe("four locations, one result (tagged fixtures: A +2,000,000 partial with
     for (const [name, snap] of [["baseline", base], ["with fixtures", after1]] as const) {
       assert.ok(snap.four.allMatch, `${name}: ${JSON.stringify(snap.four.rows)}`);
       const [r, dr, db, gr] = snap.four.rows; for (const x of [r, db, gr]) { assert.ok(Math.abs(x.cdf - dr.cdf) < 0.5 && Math.abs(x.usd - dr.usd) < 0.005, `${name} ${x.location}`); }
-      assert.ok(r.usdValue != null && Math.abs(r.usdValue - dr.usdValue!) < 0.005, `${name}: the report's own USD-equivalent note equals the others`);
+      assert.equal(r.usdValue, null, `${name}: the simplified report carries no USD-equivalent note (its TOTAL is the native signed net; the USD value is the Dashboard's / General Report's)`);
     }
   });
   test("4 the overpaid driver stays NEGATIVE on the Drivers List (−1,000,000), the settled one is exactly 0, the partial one +2,000,000 (the pending 500,000 does not reduce it)", async (t) => {
@@ -116,26 +117,25 @@ describe("four locations, one result (tagged fixtures: A +2,000,000 partial with
   });
   test("10 the no-driver obligation (900,000 FC) is LISTED in the report but excluded from the Net Driver Outstanding total, and says so", async (t) => {
     if (!ready) return t.skip("not a local test database");
-    const hasRow = after1.table.rows.some((r) => String(r[4]).includes(`${tag} nobody`)); assert.ok(hasRow, "listed");
-    const notes = [after1.table.subtitle, ...(after1.table.notes ?? [])].join(" "); assert.match(notes, /NO driver[\s\S]*EXCLUDED from the Net Driver Outstanding total/);
+    const hasRow = after1.table.rows.some((r) => String(r[3]).includes(`${tag} nobody`)); assert.ok(hasRow, "listed");
+    assert.equal(after1.table.notes, undefined, "2026-11-19: no explanatory notes on the simplified report");
     assert.equal(Math.round((after1.four.rows[0].cdf - base.four.rows[0].cdf)), 1_000_000, "the report total did not move by 900,000");
   });
-  test("filtered / scoped views: the Total row is labelled 'Total (listed obligations)' and is the plain sum of the LISTED obligations (no opening balance, no Other payments); the all-time Net Driver Outstanding is a separate note and still equals the authoritative figure", async (t) => {
+  test("filtered / scoped views: the TOTAL is labelled 'TOTAL (listed obligations)' and is the plain sum of the LISTED obligations (no opening balance, no Other payments), one amount per currency; the whole-company view's TOTAL is the authoritative net", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const { getReportTable } = await import("../lib/reports");
-    const scoped = await getReportTable("transport", { declarerId: ids.declarer }); const c = scoped.columns; const tt = scoped.totals as (string | number)[]; const g = (n: string) => Number(tt[c.indexOf(n)]);
-    assert.equal(tt[0], "Total (listed obligations)");
-    assert.equal(g("Outstanding CDF"), 2_000_000, "Σ of the listed obligations' own outstanding (A 2,000,000 · B 0 · C 0) — NOT the drivers' net (the −1,000,000 Other-payment credit is not an obligation)"); assert.equal(g("Outstanding USD"), 60);
-    assert.equal(g("Cost CDF"), 10_000_000); assert.equal(g("Paid CDF"), 8_000_000, "approved Transport payments only (the pending 500,000 and the Other payment are not in a slice)");
-    const note = [scoped.subtitle, ...(scoped.notes ?? [])].join(" "); assert.match(note, /The Total row sums only the obligations LISTED in this view; the Net Driver Outstanding for ALL time[^\n]*CDF [^\n]*FC \(Faraj owes the driver/);
-    const net = after1.agg.CDF.net; assert.ok(note.includes(`CDF ${net < 0 ? "-" : ""}${Math.abs(net).toLocaleString("en-US")} FC`), "the comparison note carries the all-time authoritative net");
-    const byCur = await getReportTable("transport", { currency: "CDF" }); assert.equal((byCur.totals as (string | number)[])[0], "Total (listed obligations)"); assert.match([byCur.subtitle, ...(byCur.notes ?? [])].join(" "), /Net Driver Outstanding for ALL time/);
+    const scoped = await getReportTable("transport", { declarerId: ids.declarer }); const s = totalsOf(scoped);
+    assert.equal(s.label, "TOTAL (listed obligations)");
+    assert.equal(s.outstanding.CDF, 2_000_000, "Σ of the listed obligations' own outstanding (A 2,000,000 · B 0 · C 0) — NOT the drivers' net (the −1,000,000 Other-payment credit is not an obligation)"); assert.equal(s.outstanding.USD, 60);
+    assert.equal(s.cost.CDF, 10_000_000); assert.equal(s.paid.CDF, 8_000_000, "approved Transport payments only (the pending 500,000 and the Other payment are not in a slice)"); assert.equal(scoped.notes, undefined);
+    assert.equal((await getReportTable("transport", { currency: "CDF" })).totals![0], "TOTAL (listed obligations)");
+    assert.equal(totalsOf(after1.table).label, "TOTAL");
   });
-  test("the report's Total row IS the net: label, Cost − Paid = Outstanding (signed), CDF and USD", async (t) => {
+  test("the report's TOTAL row IS the net: label TOTAL, Cost − Paid = Outstanding (signed), CDF and USD, equal to the Drivers List aggregate", async (t) => {
     if (!ready) return t.skip("not a local test database");
-    const tt = after1.table.totals as (string | number)[]; const c = after1.table.columns; const g = (n: string) => Number(tt[c.indexOf(n)]);
-    assert.equal(tt[0], "Total — Net Driver Outstanding");
-    for (const cur of ["CDF", "USD"] as const) assert.ok(Math.abs(g(`Cost ${cur}`) - g(`Paid ${cur}`) - g(`Outstanding ${cur}`)) < 0.005, `${cur}: Cost − Paid = Outstanding`);
+    const tt = totalsOf(after1.table); assert.equal(tt.label, "TOTAL");
+    for (const cur of ["CDF", "USD"] as const) { assert.ok(Math.abs(tt.cost[cur] - tt.paid[cur] - tt.outstanding[cur]) < 0.005, `${cur}: Cost − Paid = Outstanding`); assert.ok(Math.abs(tt.outstanding[cur] - after1.agg[cur].net) < 0.005, `${cur}: TOTAL Outstanding == aggregateDriverOutstanding net`); }
+    assert.deepEqual(after1.table.columns, ["Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"]);
   });
   test("12 the exports reproduce the same signed totals: CSV / Excel / PDF are generated straight from the report's Total row (numeric cells keep their sign)", () => {
     for (const f of ["csv", "excel", "pdf"]) { const src = read(`app/api/reports/[type]/${f}/route.ts`); assert.match(src, /getReportTable\(type, filters, access\)|getReportTable\(/); assert.match(src, /table\.totals|totals/); }
