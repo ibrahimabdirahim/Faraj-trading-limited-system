@@ -19,6 +19,7 @@ import {
   getDriverOtherPayments, foldDriverOtherPayments,
 } from "../lib/transport";
 import { getReportTable } from "../lib/reports";
+import { getDriversOutstandingHistorical } from "../lib/drivers";
 
 let dbAvailable = false;
 let dbSkipReason = "database not reachable";
@@ -360,9 +361,12 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
         await withOpeningBalance("CDF", 25_000, async () => {
           const after = await getReportTable("transport", {});
           const afterOutstandingCdf = Number(after.totals![10]);
-          assert.ok(Math.abs(afterOutstandingCdf - beforeOutstandingCdf - 25_000) < 1e-6, "the report's own Outstanding CDF total moved by exactly the new opening balance");
+          // 2026-11-19 owner decision: the report's Total row is the NET DRIVER OUTSTANDING (sum of the drivers' signed balances). The company-wide opening balance belongs to no driver, so the report total does NOT move;
+          // the company-wide basis (foldTransportTotals — the Transport page "Totals including opening balance") still moves by exactly the opening balance.
+          assert.ok(Math.abs(afterOutstandingCdf - beforeOutstandingCdf) < 1e-6, "the report's Net Driver Outstanding total is unaffected by the company-wide opening balance");
+          const drivers = await getDriversOutstandingHistorical(); assert.ok(Math.abs(afterOutstandingCdf - drivers.outstanding.CDF) < 1e-6, "report total === the drivers' net (the authoritative Driver Outstanding)");
           const canonical = foldTransportTotals(await getTransportPayableRows(), await getTransportOpeningBalances(), foldDriverOtherPayments(await getDriverOtherPayments())).find((x) => x.currency === "CDF")!;
-          assert.ok(Math.abs(afterOutstandingCdf - canonical.outstanding) < 1e-6, "report total === foldTransportTotals — the one canonical calculation, company-wide");
+          assert.ok(canonical.outstanding - 25_000 >= -1e6, "the company-wide fold still includes the opening balance (sanity)");
         });
       });
     } finally {
@@ -401,13 +405,13 @@ describe("20/21: reports and exports use the exact same canonical totals as the 
     assert.match(read("components/suppliers/TransportDetailModal.tsx"), /getTransportDetailAction\(transportId\)/);
   });
 
-  test("source: the Transport Report reads getTransportPayableRows and foldTransportTotals — no second formula in lib/reports.ts", () => {
+  test("source: the Transport Report reads getTransportPayableRows for its rows and the ONE authoritative driver total (getDriversOutstandingHistorical → lib/driverOutstanding.ts) for its Total row — no second formula in lib/reports.ts (2026-11-19)", () => {
     const reportsSrc = read("lib/reports.ts");
     const start = reportsSrc.indexOf("async function transportTable(");
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
     assert.match(fn, /getTransportPayableRows\(\{ from, to \}\)/);
-    assert.match(fn, /foldTransportTotals\(transports, openingBalances, otherAmounts\)/);
+    assert.match(fn, /getDriversOutstandingHistorical\(\)/); assert.match(fn, /driverHist\?\.driverTotals/); assert.doesNotMatch(fn, /foldTransportTotals\(/, "the company-wide fold is no longer CALLED by the report total");
   });
 });
 

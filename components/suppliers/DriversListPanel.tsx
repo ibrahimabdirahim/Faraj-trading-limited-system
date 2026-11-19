@@ -8,6 +8,7 @@ import SearchInput from "@/components/shared/SearchInput";
 import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { money } from "@/lib/format";
+import { aggregateDriverOutstanding, outstandingLabel, outstandingState } from "@/lib/driverOutstanding";
 import { foldTransportByDriver, applyDriverOpeningBalance, type TransportPayableRow, type DriverBalanceTotals, type DriverOpeningBalanceRow, type DriverOtherPaymentRow, foldDriverOtherPayments } from "@/lib/transport";
 import DriverForm from "@/components/inventory/DriverForm";
 
@@ -67,6 +68,9 @@ export default function DriversListPanel({ drivers, rows, otherPayments = [], ca
   const [page, setPage] = useState(1);
 
   const list = useMemo(() => buildDriverListRows(drivers, rows, otherPayments), [drivers, rows, otherPayments]);
+  // NET TRANSPORT OUTSTANDING (owner decision 2026-11-19): the signed sum of EVERY driver's balance (all drivers, not just the page / search result) — the same figure the Suppliers → Transport report, the Dashboard and the
+  // Faraj General Report show (lib/driverOutstanding.ts). Drivers' perspective: positive = Faraj owes, negative = drivers overpaid (a credit for Faraj). Gross obligations / payments are shown apart from the net.
+  const net = useMemo(() => aggregateDriverOutstanding(list.flatMap((r) => r.totals)), [list]);
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return needle ? list.filter((r) => `${r.name} ${r.driverNo}`.toLowerCase().includes(needle)) : list;
@@ -89,6 +93,22 @@ export default function DriversListPanel({ drivers, rows, otherPayments = [], ca
         </div>
       </div>
 
+      {drivers.length > 0 && (net.CDF.drivers > 0 || net.USD.drivers > 0) && (
+        <div data-testid="net-transport-outstanding" style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+          {(["CDF", "USD"] as const).filter((c) => net[c].drivers > 0).map((c) => {
+            const t = net[c]; const state = outstandingState(t.net);
+            return (
+              <div key={c} data-currency={c} style={{ flex: "1 1 280px", border: "1px solid var(--border)", borderRadius: 10, padding: "10px 14px" }}>
+                <div className="t-sub">Net Transport Outstanding ({c}) — all {t.drivers} driver{t.drivers === 1 ? "" : "s"}</div>
+                <div className="num" data-col="net" style={{ fontSize: 20, fontWeight: 700, color: state === "owed" ? "var(--crit)" : undefined }}>{money(t.net, c)}</div>
+                <div className="t-sub" data-col="net-label">{outstandingLabel(t.net)}</div>
+                <div className="t-sub" style={{ marginTop: 4 }}>Obligations (incl. opening) {money(t.grossObligations + t.openings, c)} − payments {money(t.grossApprovedPayments + t.otherPayments, c)}. Owed to {t.driversOwed} driver{t.driversOwed === 1 ? "" : "s"}: {money(t.owedTotal, c)}; {t.driversInCredit} overpaid: {money(t.creditTotal, c)}; {t.driversSettled} settled.</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {drivers.length === 0 ? (
         <EmptyState icon="users" title="No drivers yet" description={canManageDrivers ? "Add a driver to select them on a Declarer Dispatch." : "Drivers are added under Inventory → Manage Drivers."} action={canManageDrivers ? <DriverForm /> : undefined} />
       ) : sorted.length === 0 ? (
@@ -105,7 +125,7 @@ export default function DriversListPanel({ drivers, rows, otherPayments = [], ca
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{r.driverNo || "—"}</td>
                     {/* One line per currency — CDF and USD are never added together. */}
                     <td className="num">{r.totals.length === 0 ? "—" : r.totals.map((t) => (
-                      <div key={t.currency}><div style={t.outstanding > 0 ? { color: "var(--crit)", fontWeight: 650 } : undefined}>{money(t.outstanding, t.currency)}</div>{t.outstanding < 0 && <div className="t-sub">overpaid — driver credit</div>}</div>
+                      <div key={t.currency}><div style={t.outstanding > 0 ? { color: "var(--crit)", fontWeight: 650 } : undefined}>{money(t.outstanding, t.currency)}</div><div className="t-sub">{t.outstanding > 0 ? "Faraj owes the driver" : t.outstanding < 0 ? "Driver credit — Faraj has a credit" : "Settled"}</div></div>
                     ))}</td>
                     <td><StatusBadge status={r.status} tone={r.status === "Active" ? "approved" : "missing"} /></td>
                     <td>

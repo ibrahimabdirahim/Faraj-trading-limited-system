@@ -1,3 +1,4 @@
+import { aggregateDriverOutstanding, type DriverOutstandingTotals } from "./driverOutstanding";
 import { prisma } from "./db";
 import { fmtDateInput } from "./format";
 import { getActiveFinanceRate, resolveRate, emptyRateUsage, tallyRate } from "./rateResolution";
@@ -146,16 +147,16 @@ export async function getDriverProfile(driverId: string, opts: { withTransport?:
 export type DriversOutstandingHistorical = TransportHistoricalBreakdown & {
   driverCount: number; driversWithBalance: number;
   separate: { unassigned: { CDF: number; USD: number; refs: string[] }; companyOpening: { CDF: number; USD: number } };
+  // Gross obligations / gross approved payments / Other payments / signed net / credits, per currency (lib/driverOutstanding.ts) — additive; `outstanding` above is `net`.
+  driverTotals: DriverOutstandingTotals;
 };
 export async function getDriversOutstandingHistorical(): Promise<DriversOutstandingHistorical> {
   const [drivers, rows, openings, financeRate] = await Promise.all([getDrivers({ withTransport: true }), getTransportPayableRows(), getTransportOpeningBalances(), getActiveFinanceRate()]);
-  const outstanding = { CDF: 0, USD: 0 }; let withBalance = 0;
-  let openCdf = 0, otherCdf = 0;
-  for (const d of drivers) {
-    let any = false;
-    for (const t of d.transport) { outstanding[t.currency] += t.outstanding; if (t.outstanding !== 0) any = true; if (t.currency === "CDF") { openCdf += t.openingBalance; otherCdf += t.otherApplied + t.otherBeyondOwed; } }
-    if (any) withBalance++;
-  }
+  // The authoritative aggregation (lib/driverOutstanding.ts): Σ of the drivers' SIGNED balances — the one sum every location uses. Gross obligations / gross payments / net are kept apart.
+  const driverTotals = aggregateDriverOutstanding(drivers.flatMap((d) => d.transport));
+  const outstanding = { CDF: driverTotals.CDF.net, USD: driverTotals.USD.net };
+  const openCdf = driverTotals.CDF.openings, otherCdf = driverTotals.CDF.otherPayments;
+  const withBalance = drivers.filter((d) => d.transport.some((t) => t.outstanding !== 0)).length;
   let converted = 0, convertedCdf = 0;
   const missing: TransportHistoricalBreakdown["missing"] = [], fallback: TransportHistoricalBreakdown["fallback"] = [], rateUsage = emptyRateUsage();
   const value = (kind: "obligation" | "opening" | "other", ref: string, cdf: number, resolved: ReturnType<typeof resolveRate>, why: string) => {
@@ -175,7 +176,7 @@ export async function getDriversOutstandingHistorical(): Promise<DriversOutstand
   const companyOpening = { CDF: openings.filter((o) => o.currency === "CDF").reduce((a, o) => a + o.amount, 0), USD: openings.filter((o) => o.currency === "USD").reduce((a, o) => a + o.amount, 0) };
   return {
     outstanding, usdEquivalent: outstanding.USD + converted, convertedCdf, unconvertedCdf: outstanding.CDF - convertedCdf, missing, fallback, financeRate, rateUsage,
-    driverCount: drivers.length, driversWithBalance: withBalance, separate: { unassigned, companyOpening },
+    driverCount: drivers.length, driversWithBalance: withBalance, separate: { unassigned, companyOpening }, driverTotals,
   };
 }
 

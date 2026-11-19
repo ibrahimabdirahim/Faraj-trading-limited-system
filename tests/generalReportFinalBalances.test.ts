@@ -146,7 +146,11 @@ describe("General Report → Transport at the rate stored on each obligation's s
     near(h.convertedCdf - base.convertedCdf, 188_000 + 240_000);
     // the report's own totals
     const rep = await reportTotal(), single = await getTransportReportOutstanding();
-    near(h.outstanding.CDF, rep.CDF); near(h.outstanding.USD, rep.USD); near(single.CDF, rep.CDF);
+    // 2026-11-19 owner decision: the Transport Report's Total row is the NET DRIVER OUTSTANDING (the same signed figure as the Drivers List / Dashboard / General Report), no longer the company-wide basis.
+    // These fixtures hang on driverless dispatches, so they move the company-wide loaders (h, single) but NOT the report total, which stays equal to the drivers' net.
+    const dhNet = await getDriversOutstandingHistorical();
+    near(dhNet.outstanding.CDF, rep.CDF, "report Total row = Net Driver Outstanding"); near(dhNet.outstanding.USD, rep.USD, "report Total row = Net Driver Outstanding (USD)");
+    near(h.outstanding.CDF, single.CDF, "company-wide loaders agree with each other"); near(h.outstanding.USD, single.USD);
     near(h.convertedCdf + h.unconvertedCdf, h.outstanding.CDF, "CDF reconciles with the report");
     const cell = (await getReportTable("general", {})).rows.find((r) => r[0] === "Transport")![1];
     // 2026-11-05 owner rule: the General Report Transport is the SUM OF THE DRIVERS' balances. These obligations hang on driverless dispatches (no Managed Driver), so they are

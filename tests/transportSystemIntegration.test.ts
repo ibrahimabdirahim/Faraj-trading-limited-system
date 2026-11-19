@@ -118,7 +118,9 @@ describe("30/31: THE FINAL RECONCILIATION — Opening 25,000 + Obligation 8,500 
           // compare against the no-opening-balance figure computed via noOpeningBalances nesting)
           await noOpeningBalances(async () => {
             const reportNoOpening = await getReportTable("transport", {});
-            assert.ok(Math.abs(reportOutstandingBefore - Number(reportNoOpening.totals![outstandingCdfCol]) - 25_000) < 1e-6, "TRANSPORT REPORT: Outstanding CDF total includes the opening balance exactly once");
+            // 2026-11-19 owner decision: the report's Total row is the NET DRIVER OUTSTANDING — the company-wide opening balance belongs to no driver, so it is NOT in that total (it is named in the report's note instead).
+            assert.ok(Math.abs(reportOutstandingBefore - Number(reportNoOpening.totals![outstandingCdfCol])) < 1e-6, "TRANSPORT REPORT: the company-wide opening balance is NOT part of the Net Driver Outstanding total");
+            assert.match([reportBefore.subtitle, ...(reportBefore.notes ?? [])].join(" "), /company-wide Transport Opening Balance[\s\S]*NOT part of the Net Driver Outstanding total/);
           });
 
           // GENERAL REPORT — Transport row is getTransportBalance's own CDF figure, negated
@@ -207,13 +209,13 @@ describe("§20/§27: ONE canonical helper — no separate calculation exists in 
 });
 
 describe("§21: the Transport Report shows every required field", () => {
-  test("columns include Date, Transporter, Source, Cost (per currency), Paid, Outstanding, Status, and the totals row carries Opening-Balance-inclusive Outstanding", () => {
+  test("columns include Date, Transporter, Source, Cost (per currency), Paid, Outstanding, Status, and the totals row carries the Net Driver Outstanding (2026-11-19; was company-wide opening-inclusive)", () => {
     const reportsSrc = read("lib/reports.ts");
     const start = reportsSrc.indexOf("async function transportTable(");
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
     assert.match(fn, /"Date", "Transport #", "Source", "Source Ref", "Transporter", "Cost USD", "Cost CDF", "Paid USD", "Paid CDF", "Outstanding USD", "Outstanding CDF", "Status", "Payments", "Payment History"/);
-    assert.match(fn, /const outstandingByCurrency = new Map\(foldTransportTotals\(transports, openingBalances, otherAmounts\)\.map/);
+    assert.match(fn, /"Total — Net Driver Outstanding"/); assert.match(fn, /"Total \(listed obligations\)"/); assert.match(fn, /dt\.USD\.net, dt\.CDF\.net/);
   });
 });
 

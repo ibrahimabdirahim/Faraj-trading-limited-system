@@ -143,8 +143,10 @@ describe("one driver outstanding on every screen and report", () => {
     const rep = await getReportTable("transport", {});
     // Σ obligations − approved obligation payments − ALL Other payments, for this test's drivers
     const obligationNet = async (cur: Cur) => { let s = 0; for (const d of Object.values(drivers)) { const o = await oracle(d.id, cur); s += o.rowsOutstanding - o.other; } return s; };
-    assert.equal(num(rep.totals![10]) - num(base.rep.totals![10]), await obligationNet("CDF"), "Transport Report Outstanding CDF total");
-    assert.equal(num(rep.totals![9]) - num(base.rep.totals![9]), await obligationNet("USD"), "Transport Report Outstanding USD total");
+    // 2026-11-19: the Transport Report's Total row is the NET DRIVER OUTSTANDING = Σ each driver's NET (their own opening balance included), exactly the Drivers List basis.
+    const driversNet = async (cur: Cur) => { let s = 0; for (const d of Object.values(drivers)) s += (await oracle(d.id, cur)).net; return s; };
+    assert.equal(num(rep.totals![10]) - num(base.rep.totals![10]), await driversNet("CDF"), "Transport Report Outstanding CDF total (Net Driver Outstanding)");
+    assert.equal(num(rep.totals![9]) - num(base.rep.totals![9]), await driversNet("USD"), "Transport Report Outstanding USD total (Net Driver Outstanding)");
     assert.equal(bal.cdf - base.bal.cdf + 0, -(await obligationNet("CDF")) + 0, "getTransportBalance CDF");
     assert.equal(bal.usd - base.bal.usd + 0, -(await obligationNet("USD")) + 0, "getTransportBalance USD");
     const overview = await getDashboardOverview();
