@@ -168,9 +168,12 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
         prisma.companyExpense.findMany({ where: { status: "approved" }, select: { amount: true, currency: true, exchangeRate: true, affectsBranchBalance: true, balanceEffect: true } }),
         prisma.expenseOpeningBalance.findMany({ select: { amount: true, currency: true } }),
       ]);
+      // THE RATE POLICY (2026-11-05 / 2026-11-17, lib/rateResolution.ts): a CDF amount is valued at its OWN saved rate; with none, at the ACTIVE Finance → Exchange Rate (a labelled fallback); only with neither does it stay out of the USD figure.
+      // This independent recomputation previously counted a rate-less CDF amount (an opening balance, or e.g. a 50 FC transaction-charge expense) as 0 — correct only while no such record existed; the policy values it at the Finance rate.
+      const finRate = (await prisma.exchangeRate.findFirst({ orderBy: { effectiveAt: "desc" }, select: { rate: true } }))?.rate ?? null; const fin = finRate && finRate > 0 ? finRate : null;
       let expectedExpenses = 0;
-      for (const o of openRows) if (o.currency === "USD") expectedExpenses += o.amount;
-      for (const e of expRows) { const eff = (e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1) * e.amount; expectedExpenses += e.currency === "USD" ? eff : (e.exchangeRate && e.exchangeRate > 0 ? eff / e.exchangeRate : 0); }
+      for (const o of openRows) expectedExpenses += o.currency === "USD" ? o.amount : fin ? o.amount / fin : 0;
+      for (const e of expRows) { const eff = (e.affectsBranchBalance || e.balanceEffect === "decrease" ? -1 : 1) * e.amount; expectedExpenses += e.currency === "USD" ? eff : (e.exchangeRate && e.exchangeRate > 0 ? eff / e.exchangeRate : fin ? eff / fin : 0); }
       assert.ok(Math.abs(parse(rowByLabel.get("Cash")!) - expectedCash) < 0.01, `Cash: report shows ${parse(rowByLabel.get("Cash")!)}, expected ${expectedCash}`);
       assert.ok(Math.abs(parse(rowByLabel.get("Expenses")!) - expectedExpenses) < 0.01, `Expenses: report shows ${parse(rowByLabel.get("Expenses")!)}, expected ${expectedExpenses}`);
     });
