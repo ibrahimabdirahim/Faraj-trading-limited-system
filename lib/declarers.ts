@@ -661,7 +661,8 @@ export type DeclarerProductStockDetail = {
   // same conversion getDeclarerStockRows itself uses, so this audit trail's own
   // unitCost + declarationFee + transportCost always reconciles to the summary landedCost below).
   purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; transportCost: number; currency: string; exchangeRate: number | null }[];
-  dispatches: { id: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
+  // lineId (2026-11-19, additive) = the dispatch LINE this row is, so the unified Cost & Movement History can attach that line's FIFO layer consumption.
+  dispatches: { id: string; lineId: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
   // Manual Declarer Stock Adjustments for this declarer + product (2026-11-02), newest first — signed quantity, with the on-hand quantity before / after.
   adjustments: { id: string; seq: number; date: Date; quantity: number; quantityBefore: number; quantityAfter: number; reason: string; notes: string }[];
   purchasedQuantity: number; approvedDispatchedQuantity: number; adjustedQuantity: number;
@@ -675,6 +676,8 @@ export type DeclarerProductStockDetail = {
   // FIFO (2026-11-16) audit trail: EVERY cost layer (including fully consumed ones, oldest first) with what is left of it, and which layer each approved dispatch line consumed (quantity × that layer's landed cost, in its own currency).
   layers: DeclarerLayerView[];
   layerConsumptions: { dispatchLineId: string; dispatchId: string; layerKey: string; quantity: number; landedUnitCost: number; currency: string }[];
+  // The same FIFO replay's consumption by NEGATIVE stock adjustments (2026-11-19, additive; read straight from the replay — nothing recomputed).
+  adjustmentConsumptions: { adjustmentId: string; layerKey: string; quantity: number; landedUnitCost: number; currency: string }[];
   mixedCurrency: boolean; unknownCostQuantity: number; deficitQuantity: number;
 };
 
@@ -713,6 +716,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
   const fifo = await getDeclarerFifoResult(declarerId, productId);
   const lineByKey = new Map(dispatchLines.map((l) => [`dispatch:${l.id}`, l]));
   const layerConsumptions = fifo.consumptions.filter((c) => c.outflowKind === "dispatch").map((c) => { const l = lineByKey.get(c.outflowKey); return { dispatchLineId: l?.id ?? "", dispatchId: l?.dispatchId ?? "", layerKey: c.layerKey, quantity: c.quantity, landedUnitCost: c.landedUnitCost, currency: c.currency }; });
+  const adjustmentConsumptions = fifo.consumptions.filter((c) => c.outflowKind === "adjustment").map((c) => ({ adjustmentId: c.outflowKey.replace(/^adjustment:/, ""), layerKey: c.layerKey, quantity: c.quantity, landedUnitCost: c.landedUnitCost, currency: c.currency }));
   const approvedDispatchedQuantity = dispatchLines.filter((l) => l.dispatch.status === "approved").reduce((a, l) => a + l.quantity, 0);
   return {
     declarerId, declarerName: declarer.name,
@@ -732,7 +736,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
       };
     }),
     dispatches: dispatchLines.map((l) => ({
-      id: l.dispatchId, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,
+      id: l.dispatchId, lineId: l.id, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,
       quantity: l.quantity, unitCost: l.unitCost, currency: l.currency,
     })),
     adjustments: adjustmentRows,
@@ -741,7 +745,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     quantity: row?.quantity ?? 0, unitCost: row?.unitCost ?? 0, unitCostSource: row?.unitCostSource ?? "no-purchase-history", landedCost: row?.landedCost ?? 0, landedCurrency: row?.landedCurrency ?? product.currency,
     priceSet: row?.priceSet ?? null,
     stockValue: row?.stockValue ?? 0, currency: row?.currency ?? product.currency,
-    layers: declarerLayerViews(fifo, false), layerConsumptions, mixedCurrency: row?.mixedCurrency ?? false, unknownCostQuantity: row?.unknownCostQuantity ?? 0, deficitQuantity: row?.deficitQuantity ?? 0,
+    layers: declarerLayerViews(fifo, false), layerConsumptions, adjustmentConsumptions, mixedCurrency: row?.mixedCurrency ?? false, unknownCostQuantity: row?.unknownCostQuantity ?? 0, deficitQuantity: row?.deficitQuantity ?? 0,
   };
 }
 

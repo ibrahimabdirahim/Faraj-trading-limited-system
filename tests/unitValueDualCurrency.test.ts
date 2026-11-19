@@ -125,7 +125,7 @@ describe("wiring: every audited Unit Value renders the one shared component with
     ["components/branches/accounts/RecordBranchDispatchForm.tsx", /<UnitValueEquivalent amount=\{parseNum\(l\.unitPrice\)\} currency=\{currency as "CDF" \| "USD"\} rate=\{rateNum\} \/>/],
     ["components/suppliers/TransactionProductLines.tsx", /<UnitValueEquivalent amount=\{price\} currency=\{currency\} rate=\{rateNum\} \/>/],
     ["components/customers/CustomerPaymentDetailModal.tsx", /<UnitValueEquivalent amount=\{l\.unitPrice\} currency=\{currency\} rate=\{sale\.exchangeRate\} \/>/],
-    ["components/inventory/DeclarerStockDetailModal.tsx", /<UnitValueEquivalent amount=\{p\.unitCost\} currency=\{cur\(p\.currency\)\} rate=\{p\.exchangeRate\} \/>/],
+    ["components/inventory/DeclarerStockDetailModal.tsx", /<UnitValueEquivalent amount=\{l\.landed\} currency=\{cur\(l\.currency\)\} rate=\{l\.exchangeRate\} \/>/],
     ["components/reports/StatementLedger.tsx", /<UnitValueEquivalent amount=\{r\.unitValueValue\} currency=\{r\.currency\} rate=\{r\.rateValue\} \/>/],
     ["components/suppliers/RecordTransportForm.tsx", /<UnitValueEquivalent amount=\{l\.unitCost\} currency=\{lineCurrency\(l\)\} rate=\{sourceCurrency \? sourceExchangeRate : null\} \/>/],
     ["components/customers/SaleProductLines.tsx", /<UnitValueEquivalent amount=\{price\} currency=\{currency\} rate=\{exchangeRate\} \/>/],

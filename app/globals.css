@@ -3340,3 +3340,31 @@ table.txf-table.txf-table-sm{min-width:640px}
 .decl-more > summary{list-style:none}
 .decl-more > summary::before{content:"▸ "; color:var(--muted)}
 .decl-more[open] > summary::before{content:"▾ "}
+
+/* Declarer product view — ONE unified Cost & Movement History (2026-11-19, presentation only) */
+.mh-header{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 18px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2)}
+.mh-field{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mh-label{font-size:11px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--muted)}
+.mh-value{font-size:14px;color:var(--text);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.mh-value.strong{font-weight:700}
+.mh-title-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.mh-title{margin:0;font-size:15px;font-weight:700}
+.mh-filters{display:flex;gap:6px;flex-wrap:wrap}
+.mh-chip{border:1px solid var(--border);background:var(--surface);color:var(--text-2);border-radius:999px;padding:4px 11px;font-size:12px;cursor:pointer}
+.mh-chip.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.mh-wrap{border:1px solid var(--border);border-radius:10px;overflow-x:auto}
+.mh-table{min-width:700px;font-size:13px}
+.mh-table td,.mh-table th{vertical-align:top;padding:8px 8px}
+.mh-table td.mh-cost{white-space:normal;min-width:130px;max-width:210px}
+.mh-table td.mh-bal,.mh-table th:last-child{padding-right:12px}
+.mh-table th.num,.mh-table td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.mh-desc{min-width:190px;overflow-wrap:anywhere}
+.mh-in{color:var(--good);font-weight:600}
+.mh-out{color:var(--crit);font-weight:600}
+.mh-bal{font-weight:800}
+.mh-fifo{font-size:11.5px;color:var(--muted);margin-top:2px}
+.mh-pending{opacity:.6}
+.mh-type{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;background:var(--surface-2);color:var(--text-2)}
+.mh-type.mh-in{background:var(--good-soft);color:var(--good)}
+.mh-type.mh-out{background:var(--crit-soft,rgba(200,50,50,.1));color:var(--crit)}
+@media (max-width:640px){.mh-header{grid-template-columns:repeat(2,minmax(0,1fr))}}

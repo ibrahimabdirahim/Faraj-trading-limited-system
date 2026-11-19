@@ -161,7 +161,7 @@ describe("Declarer Stock Adjustment (real actions)", () => {
     assert.match(table, /\{adjustment && <DeclarerStockAdjustmentForm/); assert.match(table, /href="\/inventory\/declarer-adjustments"/);
     assert.match(fs.readFileSync("app/(app)/inventory/page.tsx", "utf8"), /adjustment=\{canAdjustStock \?/);
     assert.match(fs.readFileSync("app/(app)/inventory/declarer-adjustments/page.tsx", "utf8"), /checkPageAccess\("inventory", "view"\)/);
-    assert.match(fs.readFileSync("components/inventory/DeclarerStockDetailModal.tsx", "utf8"), /Stock adjustment history/);
+    assert.match(fs.readFileSync("components/inventory/DeclarerStockDetailModal.tsx", "utf8"), /Cost &amp; Movement History/); assert.match(fs.readFileSync("lib/declarerMovementHistory.ts", "utf8"), /"adjustment-in"[\s\S]*"adjustment-out"/); // the unified history lists every adjustment (2026-11-19)
     const mig = fs.readFileSync("database/prisma/migrations/20261102100000_declarer_stock_adjustment/migration.sql", "utf8");
     assert.match(mig, /CREATE TABLE "DeclarerStockAdjustment"/); assert.doesNotMatch(mig, /\bDROP\b|ALTER TABLE "(?!DeclarerStockAdjustment)|DELETE FROM|^UPDATE "|TRUNCATE/im);
     assert.match(fs.readFileSync("lib/declarers.ts", "utf8"), /client\.declarerStockAdjustment\.findMany/);

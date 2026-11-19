@@ -96,14 +96,14 @@ describe("the simplified table", () => {
   });
 });
 
-describe("product detail: summary first, technical history one click away", () => {
+describe("product detail: one compact header and ONE unified Cost & Movement History (2026-11-19)", () => {
   const src = read("components/inventory/DeclarerStockDetailModal.tsx");
-  test("the top of the detail view is the six-line summary; the opening / purchases / FIFO layers / cost notes / histories live (unchanged) inside the collapsed 'Cost & movement history'", () => {
-    assert.match(src, /data-testid="decl-summary"/); for (const l of ["Product", "Purchase Unit Price (", "Landed Unit Cost (", ">Stock In<", ">Stock Out<", ">Balance<"]) assert.ok(src.includes(l), l);
-    const iSummary = src.indexOf('data-testid="decl-summary"'), iMore = src.indexOf('<details className="decl-more"'), iLayers = src.indexOf("Cost layers — oldest first"), iNote = src.indexOf("reference only — does not change any batch cost");
-    assert.ok(iSummary > 0 && iMore > iSummary && iLayers > iMore && iNote > iMore, "everything technical sits after (inside) the collapsed section");
-    assert.doesNotMatch(src.slice(iSummary, iMore), /cost layers|FIFO|reference only|no cost source/i, "no technical wording in the summary");
-    assert.ok(!/<details className="decl-more"[^>]*\bopen\b/.test(src), "collapsed by default");
+  test("the header carries only Product / Declarer / Category / Current Stock / Landed Unit Cost (FIFO) / Stock Value; the four separate history tables and their long explanations are gone; ONE history table with the seven columns and the one concise note", () => {
+    assert.match(src, /data-testid="decl-summary"/); for (const l of ["Product", "Declarer", "Category", "Current Stock", "Landed Unit Cost (FIFO,", "Stock Value ("]) assert.ok(src.includes(l), l);
+    for (const gone of ["Cost layers — oldest first", "Purchase history —", "Stock adjustment history", "Dispatch history —", "<details", "Layers consumed (FIFO)", "reference only — does not change any batch cost", "no saved exchange rate — cannot be expressed"]) assert.ok(!src.includes(gone), `removed: ${gone}`);
+    assert.equal((src.match(/<table/g) ?? []).length, 1, "exactly ONE table in the product view");
+    assert.match(src, /Cost &amp; Movement History/); assert.match(src, /<th>Date<\/th><th>Type<\/th><th>Reference \/ Description<\/th><th className="num">Stock In<\/th><th className="num">Stock Out<\/th><th className="num">Unit Cost<\/th><th className="num">Running Balance<\/th>/);
+    assert.match(src, /Inventory movements are displayed chronologically\. Approved dispatches consume the oldest available cost layers using FIFO\./);
   });
 });
 

@@ -320,7 +320,7 @@ describe("source inspection — one canonical source; `-> product.baseCost` can 
     }
     // 2026-11-17: the unit columns follow the selected display currency (declarerLandedCostIn / declarerPurchasePriceIn, lib/inventoryExport.ts) — still read from the FIFO layers
     assert.match(code("components/inventory/DeclarerStockGroupModal.tsx"), /declarerLandedCostIn\(r, currency\)/);
-    assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerUnitCostLabel\(detail\)/); assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerLandedCostIn\(detail, currency\)/);
+    assert.match(code("components/inventory/DeclarerStockDetailModal.tsx"), /declarerLandedCostIn\(detail, dcur\)/); // 2026-11-19: the header reads the same shared helper; every history cost is copied from the FIFO layers
     assert.doesNotMatch(code("components/inventory/DeclarerStockDetailModal.tsx") + code("components/suppliers/DeclarerDetailModal.tsx"), /Product Base Cost\)/, "no screen labels the unit cost as the Product Base Cost");
     // Product Base Cost is only ever written by the product form's actions; Central Stock costing untouched.
     assert.deepEqual(all.filter((f) => /baseCost: input\.baseCost/.test(code(f))), ["app/actions.ts"]);
