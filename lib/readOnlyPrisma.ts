@@ -1,4 +1,4 @@
-// Installs the READ-ONLY Prisma client for diagnostic scripts (scripts/transportPayableReconciliation.ts keeps its own inline copy; scripts/transportInvestigation.ts uses this).
+// Installs the READ-ONLY Prisma client shared by every diagnostic script (transportPayableReconciliation, transportInvestigation, transportFindings, generalReportAudit).
 // MUST be called BEFORE lib/db (or any module that imports it) is loaded: lib/db reuses globalThis.prisma when present, so every app loader then runs through the guard.
 // Imports no app module on purpose. Never prints or returns the connection string.
 import { readOnlyViolation } from "./readOnlyGuard";

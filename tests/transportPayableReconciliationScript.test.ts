@@ -7,13 +7,13 @@ import { spawnSync } from "node:child_process";
 const root = path.join(__dirname, "..");
 const src = fs.readFileSync(path.join(root, "scripts/transportPayableReconciliation.ts"), "utf8");
 const code = src.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
-test("static: a client extension blocks every write and raw execute BEFORE any app module loads; the only write call in the file is the guard's own probe; no migration / seed / secret printing", () => {
-  assert.match(code, /readOnlyViolation\(operation, args\)/); assert.match(code, /\$allOperations/);
-  assert.ok(code.indexOf('require("../lib/readOnlyGuard")') < code.indexOf('require("../lib/db")'));
-  assert.ok(code.indexOf("globalThis as unknown as { prisma: unknown }).prisma = guarded") < code.indexOf('require("../lib/db")'), "guard installed before lib/db loads");
-  const writes = [...code.matchAll(/\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\s*\(/g)].map((m) => m[0]); assert.deepEqual(writes, [".deleteMany("], "only the probe");
-  assert.match(code, /__read_only_guard_probe__/); assert.match(code, /did not block a probe write/);
+test("static: the shared nine-probe guard is installed BEFORE any app module loads; no write call, raw execute, migration, seed or secret printing in the script", () => {
+  assert.match(code, /installReadOnlyPrisma\(/); assert.match(code, /runStartupProbes\(/); assert.match(code, /write probe\(s\) were not blocked by the guard/);
+  assert.ok(code.indexOf('require("../lib/readOnlyPrisma")') < code.indexOf('require("../lib/db")'), "guard module loaded before lib/db");
+  assert.ok(code.indexOf("installReadOnlyPrisma(") < code.indexOf('require("../lib/db")'), "guard installed before lib/db loads");
+  const writes = [...code.matchAll(/\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\s*\(/g)].map((m) => m[0]); assert.deepEqual(writes, [], "no write call in the script itself (probes live in lib/readOnlyPrisma)");
   assert.doesNotMatch(code, /\$executeRaw|\$queryRawUnsafe|migrate|seed\(|prisma db push/); assert.doesNotMatch(code, /console\.(log|error)\([^)]*process\.env\.DATABASE_URL/);
+  const guard = fs.readFileSync(path.join(root, "lib/readOnlyPrisma.ts"), "utf8"); assert.match(guard, /readOnlyViolation\(operation, args\)/); assert.match(guard, /\$allOperations/);
 });
 test("static: every row the owner asked for, deployed commit, no-driver scenarios A/B, driver credits, payments/duplicates/audit, rate sources, exit codes", () => {
   for (const l of ["Opening Transport Balance", "Approved Transport Obligations", "Payments and Settlements", "Reversals and Adjustments", "Driver Balance Total", "No-Driver Obligations", "General Report Transport Payable", "Dashboard Transport Payable", "Difference",
@@ -26,7 +26,7 @@ test("run (local test database only): the guard is active, nothing is written, a
   const url = process.env.DATABASE_URL ?? /^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m.exec(envFile)?.[1] ?? ""; if (!(/localhost|127\.0\.0\.1/.test(url) && /test/i.test(url))) return t.skip("not a local test database");
   const r = spawnSync("npx", ["tsx", "scripts/transportPayableReconciliation.ts"], { cwd: root, encoding: "utf8", timeout: 120_000 });
   const out = r.stdout + r.stderr; if (/Can't reach database|ECONNREFUSED/.test(out)) return t.skip("database not reachable");
-  assert.match(out, /Write guard: ACTIVE/); assert.match(out, /Driver Balance Total/); assert.match(out, /Scenario B/); assert.match(out, /blocked write attempts during the run: 0/);
+  assert.match(out, /Write guard: VERIFIED/); assert.match(out, /Driver Balance Total/); assert.match(out, /Scenario B/); assert.match(out, /blocked write attempts during the run \(start-up probes are counted separately and excluded\): 0 \(expected 0\)/);
   assert.ok(r.status === 0 || r.status === 1, `exit ${r.status} must be 0 (reconciled) or 1 (difference found), never 2 (could not run)`);
   assert.ok(!out.includes(url), "the connection string is never printed");
 });

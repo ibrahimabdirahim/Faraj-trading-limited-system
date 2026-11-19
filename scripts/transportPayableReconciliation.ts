@@ -6,7 +6,7 @@
 //   1. it installs a Prisma client extension BEFORE any app module loads that THROWS on every create / update / delete / upsert (single and many) and on $executeRaw / $executeRawUnsafe;
 //      a probe write is attempted at start-up and must be blocked, or the script aborts;
 //   2. it runs no migration, no backfill, no seed; it imports only the app's read loaders;
-//   3. it never prints DATABASE_URL, a password or any other secret (only the database NAME and host).
+//   3. it never prints DATABASE_URL, a password or any other secret (only the database NAME).
 // Usage (Render Shell, from the project root):
 //     npx tsx scripts/transportPayableReconciliation.ts
 // Exit code: 0 = General Report == Dashboard == independent recomputation (CDF, USD and the USD value), 1 = a difference / data problem was found (listed), 2 = could not run (guard failed / error).
@@ -24,20 +24,9 @@ M._load = function (request: string, ...rest: unknown[]) {
   return origLoad.call(this, request, ...rest);
 };
 /* eslint-disable @typescript-eslint/no-require-imports */
-// ---- the write guard: installed as THE shared client (lib/db reuses globalThis.prisma when present) before anything else loads
-const { PrismaClient } = require("@prisma/client") as typeof import("@prisma/client");
-const { readOnlyViolation } = require("../lib/readOnlyGuard") as typeof import("../lib/readOnlyGuard");
-const blockedWrites: string[] = [];
-const guarded = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL ?? "" } } }).$extends({
-  query: {
-    $allOperations({ model, operation, args, query }) {
-      const why = readOnlyViolation(operation, args);
-      if (why) { blockedWrites.push(`${model ?? "raw"}.${operation}`); throw new Error(`READ-ONLY GUARD: blocked ${model ?? "raw"}.${operation} (${why})`); }
-      return query(args);
-    },
-  },
-});
-(globalThis as unknown as { prisma: unknown }).prisma = guarded;
+// ---- the write guard: installed as THE shared client (lib/db reuses globalThis.prisma when present) BEFORE any application module loads (shared with the other diagnostics: lib/readOnlyPrisma.ts + lib/readOnlyGuard.ts)
+const guardLib = require("../lib/readOnlyPrisma") as typeof import("../lib/readOnlyPrisma");
+const installed = guardLib.installReadOnlyPrisma(process.env.DATABASE_URL ?? "");
 const { prisma } = require("../lib/db") as typeof import("../lib/db");
 const dash = require("../lib/dashboardOverview") as typeof import("../lib/dashboardOverview");
 const mgmt = require("../lib/managementSummary") as typeof import("../lib/managementSummary");
@@ -65,14 +54,14 @@ const flag = (msg: string) => { failed = true; problems.push(msg); };
 
 async function main() {
   const url = process.env.DATABASE_URL ?? ""; const m = /@([^/:]+)(?::\d+)?\/([^?]+)/.exec(url);
-  console.log(`TRANSPORT PAYABLE RECONCILIATION (read-only) — database "${m?.[2] ?? "?"}" on host "${m?.[1] ?? "?"}" ${/localhost|127\.0\.0\.1/.test(url) ? "(LOCAL)" : "(REMOTE — treat as production)"}   [credentials never printed]`);
+  console.log(`TRANSPORT PAYABLE RECONCILIATION (read-only) — database "${m?.[2] ?? "?"}" ${/localhost|127\.0\.0\.1/.test(url) ? "(LOCAL)" : "(REMOTE — treat as production)"}   [credentials never printed]`);
   console.log(`Run at ${new Date().toISOString()}`);
 
-  // ---- guard self-test: a probe write MUST be blocked before anything else happens
-  let probeBlocked = false;
-  try { await prisma.transportPayment.deleteMany({ where: { id: "__read_only_guard_probe__" } }); } catch (e) { probeBlocked = /READ-ONLY GUARD/.test(String((e as Error).message)); }
-  if (!probeBlocked) { console.error("ABORT: the read-only guard did not block a probe write — nothing was run."); process.exitCode = 2; return; }
-  console.log("Write guard: ACTIVE (a probe delete was blocked; every create/update/delete/upsert/executeRaw is refused for the whole run)");
+  // ---- guard self-test: nine kinds of write MUST all be refused by the guard before any data is read (2026-11-19: the same nine probes as the other diagnostics)
+  if ((prisma as unknown) !== installed.client) { console.error("ABORT: the shared Prisma client is not the guarded client — nothing was read."); process.exitCode = 2; return; }
+  const probes = await guardLib.runStartupProbes(prisma, installed.blocked);
+  if (probes.length !== 9 || probes.some((p) => !p.blockedByGuard)) { console.error(`ABORT: ${probes.filter((p) => !p.blockedByGuard).length} write probe(s) were not blocked by the guard — nothing was read.`); process.exitCode = 2; return; }
+  console.log("Write guard: VERIFIED — all 9 start-up write probes were refused by the guard; every create/update/delete/upsert/raw write is refused for the whole run.");
 
   // ---- A. deployed version
   head("A. DEPLOYED VERSION");
@@ -198,7 +187,7 @@ async function main() {
   head("H. VERDICT");
   const refFlag = (problems.length ? problems : ["none"]).map((p) => `   - ${p}`).join("\n");
   console.log(`  ${failed ? "✖ DIFFERENCES / DATA POINTS FOUND:" : "✔ General Report == Dashboard == independent recomputation (CDF, USD and the USD value); no data problems found"}\n${failed ? refFlag : ""}`);
-  console.log(`  blocked write attempts during the run: ${blockedWrites.length - 1} (the start-up probe is the only expected one)`);
+  console.log(`  blocked write attempts during the run (start-up probes are counted separately and excluded): ${installed.blocked.length} (expected 0)`);
   console.log("  NOTE: a clean match proves the screens are internally consistent for THIS data and version; it does not by itself decide whether the owner rule (no-driver obligations excluded, Scenario A) is the intended figure — see section E.");
   process.exitCode = failed ? 1 : 0;
 }

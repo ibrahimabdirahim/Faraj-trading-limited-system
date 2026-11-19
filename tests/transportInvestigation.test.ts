@@ -70,7 +70,7 @@ test("run on tagged fixtures: USD-recorded-CDF indicator, same-obligation duplic
   const out = r.stdout + r.stderr;
   assert.equal(r.status, 0, out.slice(-600));
   assert.match(out, /Write guard: VERIFIED/); assert.match(out, /blocked write attempts during the report \(start-up probes are counted separately and excluded\): 0/);
-  assert.match(out, new RegExp(`TR-${1000 + seqs.usd}[\\s\\S]*AMOUNT \\$913,000\\.00`)); assert.match(out, /POSSIBLE INDICATOR \(CDF recorded as USD\)[^\n]*913,000/); assert.match(out, /a CDF amount may have been saved as USD/);
+  assert.match(out, new RegExp(`TR-${1000 + seqs.usd}[\\s\\S]*AMOUNT \\$913,000\\.00`)); assert.match(out, /CORRECTION \(2026-11-19\)[^\n]*NOT evidence that the transport was entered in CDF/); assert.doesNotMatch(out, /POSSIBLE INDICATOR \(CDF recorded as USD\)|may have been saved as USD/, "the unsound indicator is gone");
   assert.match(out, /linked to the SAME obligation: YES; same amount YES; same date YES/); assert.match(out, /settle the obligation EXACTLY with both counted/); assert.match(out, /removing either would leave/);
   assert.match(out, new RegExp(`TR-${1000 + seqs.orphan}[^\\n]*4,000,000 FC[\\s\\S]*remaining balance 4,000,000 FC`)); assert.match(out, /saved exchange rate: NONE/);
   assert.match(out, /purchase is VOIDED but its transport obligation is still outstanding 50,000 FC/);

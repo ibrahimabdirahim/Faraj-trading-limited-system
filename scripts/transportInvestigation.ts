@@ -8,7 +8,7 @@
 // SAFETY — read-only by construction:
 //   1. lib/readOnlyPrisma.ts installs a Prisma client extension (rule: lib/readOnlyGuard.ts) as THE shared client BEFORE lib/db or any app module loads;
 //   2. at start-up 9 kinds of write (model create/update/delete/upsert, a write inside a transaction, $executeRaw, raw DELETE, raw CTE write) are attempted and ALL must be refused — otherwise the script aborts (exit 2) before reading anything;
-//   3. no migration, seed, backfill, cleanup or repair exists in this file; it never prints DATABASE_URL, a password or any other secret (database NAME and host only).
+//   3. no migration, seed, backfill, cleanup or repair exists in this file; it never prints DATABASE_URL, a password or any other secret (database NAME only).
 // Usage (Render Shell, from the project root):   npx tsx scripts/transportInvestigation.ts
 // Exit code: 0 = ran to the end (findings are in the report; this script does not judge them), 2 = could not run (guard not verified / error).
 import Module from "node:module";
@@ -54,7 +54,7 @@ const auditHits = (needles: string[], entities?: string[]) => AUDITS.filter((a) 
 
 async function main() {
   const url = process.env.DATABASE_URL ?? ""; const m = /@([^/:]+)(?::\d+)?\/([^?]+)/.exec(url);
-  console.log(`TRANSPORT INVESTIGATION (read-only, evidence only) — database "${m?.[2] ?? "?"}" on host "${m?.[1] ?? "?"}" ${/localhost|127\.0\.0\.1/.test(url) ? "(LOCAL)" : "(REMOTE — treat as production)"}   [credentials never printed]`);
+  console.log(`TRANSPORT INVESTIGATION (read-only, evidence only) — database "${m?.[2] ?? "?"}" ${/localhost|127\.0\.0\.1/.test(url) ? "(LOCAL)" : "(REMOTE — treat as production)"}   [credentials never printed]`);
   console.log(`Run at ${new Date().toISOString()}   deployed commit: ${process.env.RENDER_GIT_COMMIT ? process.env.RENDER_GIT_COMMIT.slice(0, 12) : "unknown (RENDER_GIT_COMMIT not set)"}`);
   // ---- SAFETY CHECK 1: the app's shared client IS the guarded client (lib/db reused globalThis.prisma) — no alternate unguarded client
   if ((prisma as unknown) !== installed.client || (globalThis as unknown as { prisma?: unknown }).prisma !== installed.client) { console.error("ABORT: the shared Prisma client is not the guarded client — nothing was read."); process.exitCode = 2; return; }
@@ -99,7 +99,6 @@ async function main() {
   confirmed.push(`USD obligations: ${usdDriver.length} driver-linked totalling $${f(sum(usdDriver.map((t) => t.amount)), 2)}; approved USD payments on them $${f(sum(usdDriver.map(paidUsd)), 2)}; outstanding $${f(sum(usdDriver.map((t) => t.amount - paidUsd(t))), 2)}.`);
   const shown = usdDriver.length <= 60 ? usdDriver : [...usdDriver].sort((a, b) => b.amount - a.amount).slice(0, 40);
   if (usdDriver.length > 60) console.log(`  (${usdDriver.length} rows — showing the 40 largest in full; the amount distribution above covers all)`);
-  let usdAsCdfIndicators = 0, usdGenuineIndicators = 0;
   for (const t of shown) {
     const r = rowById.get(t.id); const rate = rateOf(t);
     const lineSumUsd = t.dispatch ? sum(t.dispatch.lines.filter((l) => l.currency === "USD").map((l) => l.transportCost)) : 0;
@@ -114,13 +113,10 @@ async function main() {
     for (const p of pays) console.log(payLine(p));
     const hits = auditHits([money(t.amount, "USD"), `(${TR(t.seq)})`, TR(t.seq)], ["Transport", "TransportPayment"]).sort((x, y) => Math.abs(x.createdAt.getTime() - t.createdAt.getTime()) - Math.abs(y.createdAt.getTime() - t.createdAt.getTime())); console.log(`      audit events mentioning this amount / ${TR(t.seq)}: ${hits.length}`); for (const a of hits.slice(0, 8)) console.log(auditLine(a));
     // indicators — labelled, never conclusions
-    if (lineSumCdf > 0 && Math.abs(lineSumCdf - t.amount) < 0.5) { usdAsCdfIndicators++; console.log(`      ⚑ POSSIBLE INDICATOR (CDF recorded as USD): the source dispatch's lines carry exactly ${f(lineSumCdf)} in CDF — the same number as this USD obligation`); }
-    if (lineSumUsd > 0 && Math.abs(lineSumUsd - t.amount) < 0.005) { usdGenuineIndicators++; console.log("      ✔ INDICATOR (genuine USD): the source dispatch's lines carry the same amount in USD"); }
+    if (lineSumCdf > 0 && Math.abs(lineSumCdf - t.amount) < 0.5) { console.log(`      ℹ CORRECTION (2026-11-19): the source dispatch's lines whose goods-cost currency is CDF carry ${f(lineSumCdf)} — but a line's transportCost is stored in the TRANSPORT row's own currency (${t.currency}), not in the line's goods-cost currency, so this is NOT evidence that the transport was entered in CDF. See scripts/transportFindings.ts.`); }
     if (t.amount >= 10_000) console.log(`      ⚑ size indicator: ${amt(t.amount, "USD")} is large for one transport leg (at the Finance rate ≈ ${f(t.amount * (financeRate ?? 0))} FC) — an indicator only`);
   }
-  console.log(`  indicators over the rows shown: "CDF number recorded as USD" ${usdAsCdfIndicators} · "source lines agree it is USD" ${usdGenuineIndicators}`);
-  if (usdAsCdfIndicators > 0) possible.push(`USD obligations: ${usdAsCdfIndicators} row(s) whose source dispatch lines carry the identical number in CDF — a CDF amount may have been saved as USD (needs owner confirmation against the paper records).`);
-  if (usdDriver.length && usdAsCdfIndicators === 0 && usdGenuineIndicators === 0) unresolved.push("USD obligations: no source-line evidence either way (lines carry no matching transport cost) — genuineness cannot be established from the data alone.");
+  if (usdDriver.length) unresolved.push("USD obligations: a line's transportCost carries no currency of its own (it is in the Transport row's currency), so the source lines cannot show which currency was entered — use the entry-time audit text and the cash ledger (scripts/transportFindings.ts).");
   // USD Other driver payments and stray-currency payments
   const usdOther = await prisma.driverPayment.findMany({ where: { currency: "USD" }, select: { seq: true, amount: true, status: true, date: true } });
   console.log(`  USD "Other" driver payments: ${usdOther.length}${usdOther.slice(0, 10).map((p) => ` DPY-${1000 + p.seq} ${amt(p.amount, "USD")} ${p.status} ${fmtDateInput(p.date)}`).join(";")}`);
