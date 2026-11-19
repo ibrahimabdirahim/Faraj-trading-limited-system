@@ -8,7 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { prisma } from "../lib/db";
 import { getDeclarerStockByDeclarer, getDeclarerStockRows } from "../lib/declarers";
-import { buildDeclarerStockExport, declarerUnitCostLabel, declarerPurchasePriceLabel } from "../lib/inventoryExport";
+import { buildDeclarerStockExport, declarerUnitCostLabel, declarerPurchasePriceLabel, declarerPurchasePriceIn } from "../lib/inventoryExport";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M = Module as any; const origLoad = M._load;
@@ -102,15 +102,16 @@ describe("Purchase Unit Price vs Landed Unit Cost — the africa / ubunto exampl
     for (const currency of ["CDF", "USD"] as const) {
       const html = screen(g, currency); const sheet = buildDeclarerStockExport({ group: g, currency, generatedAt: "now" });
       const cols = sheet.columns; const pi = cols.findIndex((c) => c.startsWith("Purchase Unit Price")), li = cols.findIndex((c) => c.startsWith("Landed Unit Cost")); assert.ok(pi > 0 && li === pi + 1, "two separate, adjacent export columns");
-      assert.match(html, /Purchase Unit Price \([A-Z]{3}\)[\s\S]*?<\/th>[\s\S]*Landed Unit Cost/);
-      for (const r of g.rows) { const exp = sheet.rows.find((x) => x[0] === r.productName)!; assert.equal(cell(html, "purchase-unit-price", r.productName), String(exp[pi]), `${r.productName} purchase (${currency})`); assert.equal(cell(html, "landed-unit-cost", r.productName).split(" ")[0], String(exp[li]).split(" ")[0], `${r.productName} landed (${currency})`); }
+      // 2026-11-19: the View table shows only Product / Landed Unit Cost / Balance — the Purchase Unit Price column is hidden on screen but stays in the data and the DOWNLOAD
+      assert.doesNotMatch(html, /Purchase Unit Price/); assert.match(html, /Landed Unit Cost \([A-Z]{3}\)/);
+      for (const r of g.rows) { const exp = sheet.rows.find((x) => x[0] === r.productName)!; assert.equal(declarerPurchasePriceIn(r as never, currency).text, String(exp[pi]), `${r.productName} purchase (${currency}): the download carries the shared helper's value`); assert.equal(cell(html, "landed-unit-cost", r.productName).split(" ")[0], String(exp[li]).split(" ")[0], `${r.productName} landed (${currency})`); }
     }
   });
 
   test("9 source pins: View All has the two columns (the price is visible text, not only a tooltip); the dispatch form shows the purchase price of the layers a line draws; costing code untouched", async () => {
     const fs = await import("node:fs"); const read = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
     const modal = read("components/inventory/DeclarerStockGroupModal.tsx");
-    assert.match(modal, /h\(`Purchase Unit Price \(\$\{currency\}\)`, "purchase", "num"\)/); assert.match(modal, /data-col="purchase-unit-price">\{pp\.text\}\{mark\}<\/td>/);
+    assert.doesNotMatch(modal, /h\(`Purchase Unit Price/); assert.match(modal, /data-col="landed-unit-cost">\{lc\.text\}\{mark\}<\/td>/); // 2026-11-19: Purchase Unit Price is hidden in the View table (still in the download); the ⚠ note sits on the landed cost
     assert.match(read("components/suppliers/DeclarerDispatchForm.tsx"), /Purchase price \{c\.purchaseLabel\}/);
     assert.match(read("lib/inventoryExport.ts"), /g\.lo = Math\.min\(g\.lo, p\); g\.hi = Math\.max\(g\.hi, p\)/);
   });

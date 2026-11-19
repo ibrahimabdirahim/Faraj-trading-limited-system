@@ -366,7 +366,7 @@ describe("Declarer Stock — Set New Price updates the Current Reference Price (
   });
   test("wiring: the View All table, the product detail, the dialog and Edit Product all read the ONE reference price", () => {
     const g = read("components/inventory/DeclarerStockGroupModal.tsx"), d = read("components/inventory/DeclarerStockDetailModal.tsx"), s = read("lib/stockPriceChange.ts");
-    assert.match(g, /Current Reference Price \(\$\{currency\}\)/); assert.match(g, /data-col="reference-price"/); assert.match(g, /declarerReferencePriceIn\(r, currency\)/);
+    assert.doesNotMatch(g, /Current Reference Price \(\$\{currency\}\)/, "2026-11-19: hidden in the View table; the Set New Price action, the detail window and the exports keep it"); assert.doesNotMatch(g, /data-col="reference-price"/); assert.match(g, /setPricing\(r\)/);
     assert.match(g, /declarerPricing=\{\{[^}]*declarerReferencePrice\(r\)\.unitCost/); assert.match(d, /data-col="summary-reference"/); assert.match(d, /declarerReferencePriceIn\(detail, dcur\)/);
     assert.match(s, /declarerReferencePrice\(row\)/, "the stale/no-op check and the recorded previous price use the reference price");
   });

@@ -486,12 +486,17 @@ tbody tr:hover td{background:var(--surface-2)}
 .stock-scroll tfoot td{position:sticky;bottom:0;z-index:2;background:color-mix(in srgb,var(--brand) 12%,var(--surface));box-shadow:0 -1px 0 var(--border);white-space:nowrap}
 .stock-scroll td.t-name{white-space:normal;min-width:200px;max-width:420px;overflow-wrap:anywhere;font-weight:600}
 .stock-scroll td.num,.stock-scroll th.num{white-space:nowrap}
+/* 2026-11-19: the simplified three-column Declarer View needs far less width than the old six-column table */
+.stock-scroll table.decl-simple{min-width:560px}
 .stock-scroll td.stock-actions{white-space:nowrap;width:1%}
 .stock-scroll .stock-actions-inner{display:flex;justify-content:flex-end;align-items:center;gap:4px}
 @media (max-width:640px){
   .modal-stock{width:100%;max-height:calc(100dvh - 16px)}
   .modal-stock .modal-body{padding:10px 12px}
   .stock-scroll table{min-width:760px}
+  .stock-scroll table.decl-simple{min-width:0}
+  .stock-scroll table.decl-simple td.t-name{min-width:96px}
+  .stock-scroll table.decl-simple th,.stock-scroll table.decl-simple td{padding-left:6px;padding-right:6px}
 }
 
 @media (max-width:640px){.overlay-lg{padding:16px 12px;align-items:flex-start}.modal-lg{max-height:calc(100vh - 32px)}}

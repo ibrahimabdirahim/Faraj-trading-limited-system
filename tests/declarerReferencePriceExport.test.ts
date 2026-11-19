@@ -43,13 +43,13 @@ const cellFromScreen = (html: string, name: string) => { const r = html.split("<
 
 describe("Declarer Stock export — Current Reference Price", () => {
   for (const cur of ["CDF", "USD"] as Cur[]) {
-    test(`${cur}: columns are Product / Category / Stock In / Stock Out / Balance / Unit / Purchase / Landed / Current Reference Price / Stock Value / Status — and every export cell equals the screen cell`, () => {
+    test(`${cur}: columns are Product / Category / Stock In / Stock Out / Balance / Unit / Purchase / Landed / Current Reference Price / Stock Value / Status — and every export cell equals the shared helper (the View table no longer shows this column, 2026-11-19)`, () => {
       const sheet = buildDeclarerStockExport({ group, currency: cur, generatedAt: "now" });
       assert.deepEqual(sheet.columns, ["Product", "Category", "Stock In", "Stock Out", "Balance", "Unit", `Purchase Unit Price (${cur})`, `Landed Unit Cost (${cur})`, REF(cur), `Stock Value (${cur})`, "Status"]);
       const html = renderToStaticMarkup(createElement(GroupModal as never, { group, currency: cur, productCatalog: [], categories: [], canEdit: false, canSetPrice: false, onClose() {}, tz: "UTC" }));
       for (const r of rows) {
         const line = sheet.rows.find((x) => x[0] === r.productName)!;
-        assert.equal(line[8], cellFromScreen(html, r.productName), `${r.productName} ${cur}: export cell == screen cell`);
+        assert.doesNotMatch(html, /Current Reference Price/, "hidden on screen, 2026-11-19"); assert.equal(cellFromScreen(html, r.productName), "", "no reference-price cell on the screen");
         assert.equal(line[8], declarerReferencePriceIn(r as never, cur).text, "and == the shared helper");
         assert.deepEqual([line[2], line[3], line[4]], ["25", "15", "10"], "Stock In / Stock Out / Balance");
       }

@@ -161,7 +161,7 @@ describe("currency selection", () => {
     // The detail dialog follows the same selection.
     assert.match(table, /<DeclarerStockGroupModal group=\{openGroup\} currency=\{currency\}/);
     const modal = code("components/inventory/DeclarerStockGroupModal.tsx");
-    assert.match(modal, /h\(`Purchase Unit Price \(\$\{currency\}\)`, "purchase", "num"\)/); assert.match(modal, /h\(`Landed Unit Cost \(\$\{currency\}\)`, "unitCost", "num"\)/);
+    assert.doesNotMatch(modal, /h\(`Purchase Unit Price/, "2026-11-19: hidden in the View table"); assert.match(modal, /h\(`Landed Unit Cost \(\$\{currency\}\)`, "unitCost", "num"\)/);
     assert.doesNotMatch(modal, /\$\{fmt\(r\.stockValueUsd, 2\)\}/, "no second currency under the first in one cell");
     assert.match(modal, /CDF: \{ \.\.\.BASE_SORTERS, stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.CDF \?\? Number\.NEGATIVE_INFINITY \},\s*USD: \{ \.\.\.BASE_SORTERS, stockValue: \(r: Row\) => r\.valueAtPurchaseRates\.USD \?\? Number\.NEGATIVE_INFINITY \},/, "sorting follows the shown currency's purchase-rate value, stable sorter objects");
   });

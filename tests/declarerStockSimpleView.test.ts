@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { declarerPurchasePriceIn } from "../lib/inventoryExport";
 import { declarerValuationIn } from "../lib/declarerStockCost";
 import { replayFifo, type FifoInflow, type FifoOutflow } from "../lib/declarerFifo";
 import { declarerStockRowFromFifo, getDeclarerStockByDeclarer } from "../lib/declarers";
@@ -61,12 +62,14 @@ describe("the simplified table", () => {
   const noRate = rowOf("p5", "Salt", [inflow("i1", "2026-10-01", 10, 500, "CDF", null)], [outflow("o1", "2026-10-02", 3)], null); // no saved rate AND no Finance rate
   const finRate = rowOf("p6", "Sugar", [inflow("i1", "2026-10-01", 10, 480, "CDF", null)], [], 2400); // no saved rate, Finance rate 2,400 → flagged estimate
   const g = groupOf([complete, multi, mixed, uncosted, noRate, finRate]);
+  const ppOf = (cur: "CDF" | "USD", name: string) => declarerPurchasePriceIn(g.rows.find((r) => r.productName === name) as never, cur).text; // the Purchase Unit Price helper (hidden on screen since 2026-11-19, still in the data and the download)
 
-  test("columns are exactly Product / Purchase Unit Price / Landed Unit Cost / Stock In / Stock Out / Balance (+ actions); Category, Stock Value and Status are gone", () => {
-    const html = render(g, "CDF"); for (const h of ["Product", "Purchase Unit Price (CDF)", "Landed Unit Cost (CDF)", "Stock In", "Stock Out", "Balance"]) assert.ok(html.includes(h), h);
-    for (const gone of ["Category", "Stock Value", "Status"]) assert.ok(!html.includes(`>${gone}`), gone);
-    assert.equal(cell(html, "stock-in", "Rice"), "100"); assert.equal(cell(html, "stock-out", "Rice"), "40"); assert.equal(cell(html, "balance", "Rice"), "60 bag");
-    assert.equal(cell(html, "purchase-unit-price", "Rice"), "1,000 FC"); assert.equal(cell(html, "landed-unit-cost", "Rice"), "1,000 FC");
+  test("columns are exactly Product / Landed Unit Cost / Balance (+ actions); Purchase Unit Price, Current Reference Price, Stock In, Stock Out, Category, Stock Value and Status are hidden (2026-11-19)", () => {
+    const html = render(g, "CDF"); for (const h of ["Product", "Landed Unit Cost (CDF)", "Balance"]) assert.ok(html.includes(h), h);
+    for (const gone of ["Purchase Unit Price", "Current Reference Price", "Stock In", "Stock Out", "Category", "Stock Value", "Status"]) assert.ok(!html.includes(gone), `2026-11-19: ${gone} is hidden in the View table`);
+    for (const col of ["purchase-unit-price", "reference-price", "stock-in", "stock-out"]) assert.ok(!html.includes(`data-col="${col}"`), col);
+    assert.equal(complete.stockIn, 100); assert.equal(complete.stockOut, 40, "the data still carries Stock In / Stock Out"); assert.equal(cell(html, "balance", "Rice"), "60 bag");
+    assert.equal(ppOf("CDF", "Rice"), "1,000 FC"); assert.equal(cell(html, "landed-unit-cost", "Rice"), "1,000 FC");
   });
   test("none of the technical text is visible: no layer counts, no cost-source / reference-only / long exchange-rate notes", () => {
     for (const cur of ["CDF", "USD"] as const) {
@@ -75,22 +78,21 @@ describe("the simplified table", () => {
     }
   });
   test("multiple layers show a plain price / range; mixed currencies show the selected currency consistently; the original purchase price is never replaced by a reference price", () => {
-    const cdf = render(g, "CDF"), usd = render(g, "USD");
-    assert.equal(cell(cdf, "purchase-unit-price", "Beans"), "800 FC – 1,000 FC"); assert.match(cell(usd, "purchase-unit-price", "Beans"), /^\$0\.35 – \$0\.43$/);
-    assert.match(cell(usd, "purchase-unit-price", "Maize"), /\$/); assert.doesNotMatch(cell(usd, "purchase-unit-price", "Maize"), /FC/); assert.match(cell(cdf, "purchase-unit-price", "Maize"), /FC/);
+    assert.equal(ppOf("CDF", "Beans"), "800 FC – 1,000 FC"); assert.match(ppOf("USD", "Beans"), /^\$0\.35 – \$0\.43$/);
+    assert.match(ppOf("USD", "Maize"), /\$/); assert.doesNotMatch(ppOf("USD", "Maize"), /FC/); assert.match(ppOf("CDF", "Maize"), /FC/);
   });
   test("a product with no recorded price shows — and a small ⚠ (tooltip), never 0; its quantity still shows; a product with no saved rate shows — in the other currency with the ⚠", () => {
     const html = render(g, "CDF");
-    assert.match(cell(html, "purchase-unit-price", "Oil"), /^—/); assert.match(cell(html, "landed-unit-cost", "Oil"), /^—/); assert.doesNotMatch(cell(html, "purchase-unit-price", "Oil"), /\b0\b/);
-    assert.equal(cell(html, "stock-in", "Oil"), "15"); assert.equal(cell(html, "balance", "Oil"), "15 bag");
+    assert.match(ppOf("CDF", "Oil"), /^—/); assert.match(cell(html, "landed-unit-cost", "Oil"), /^—/); assert.doesNotMatch(ppOf("CDF", "Oil"), /\b0\b/);
+    assert.equal(uncosted.stockIn, 15); assert.equal(cell(html, "balance", "Oil"), "15 bag");
     assert.match(html, /title="15 bag with no recorded cost"/); assert.match(html, /class="decl-warn"/);
-    const usd = render(g, "USD"); assert.match(cell(usd, "purchase-unit-price", "Salt"), /^—/); assert.match(usd, /No saved exchange rate to show this price in USD/);
-    assert.equal(cell(usd, "purchase-unit-price", "Sugar"), "$0.20*", "with a Finance rate the price is shown, flagged *, never a guess without one");
+    const usd = render(g, "USD"); assert.match(ppOf("USD", "Salt"), /^—/); assert.match(usd, /No saved exchange rate to show this price in USD/);
+    assert.equal(ppOf("USD", "Sugar"), "$0.20*", "with a Finance rate the price is shown, flagged *, never a guess without one");
   });
-  test("the footer totals Stock In / Stock Out / Balance and the balance column adds up", () => {
+  test("the footer totals the Balance, and Stock In − Stock Out in the data still equals it", () => {
     const html = render(g, "CDF"); const tf = html.slice(html.indexOf("<tfoot")).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
     const sumIn = g.rows.reduce((a, r) => a + r.stockIn, 0), sumOut = g.rows.reduce((a, r) => a + r.stockOut, 0);
-    assert.ok(tf.includes(`${sumIn}`) && tf.includes(`${sumOut}`) && tf.includes(`${g.totalQuantity} units`), tf); assert.equal(sumIn - sumOut, g.totalQuantity);
+    assert.ok(tf.includes(`${g.totalQuantity} units`), tf); assert.equal(sumIn - sumOut, g.totalQuantity, "Stock In − Stock Out = the Balance total (the two columns are hidden, the data is unchanged)");
   });
 });
 

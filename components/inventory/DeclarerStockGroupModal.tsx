@@ -3,7 +3,7 @@ import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
 import { fmt } from "@/lib/format";
-import { declarerPurchasePriceIn, declarerLandedCostIn, declarerReferencePrice, declarerReferencePriceIn } from "@/lib/inventoryExport";
+import { declarerPurchasePriceIn, declarerLandedCostIn, declarerReferencePrice } from "@/lib/inventoryExport";
 import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
 import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
@@ -77,22 +77,19 @@ export default function DeclarerStockGroupModal({
           </div>
           <div className="stock-scroll">
             <table className="decl-simple">
-              <thead><tr>{h("Product", "product")}{h(`Purchase Unit Price (${currency})`, "purchase", "num")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h(`Current Reference Price (${currency})`, "reference", "num")}{h("Stock In", "stockIn", "num")}{h("Stock Out", "stockOut", "num")}{h("Balance", "quantity", "num")}<th></th></tr></thead>
+              {/* 2026-11-19 simplified view: Product, Landed Unit Cost, Balance and the action buttons. Purchase Unit Price, Current Reference Price, Stock In and Stock Out are only hidden here — the data, the Set New Price action, the product detail window and the downloads still carry them. */}
+              <thead><tr>{h("Product", "product")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h("Balance", "quantity", "num")}<th></th></tr></thead>
               <tbody>
                 {sorted.map((r) => {
                   const product = productById.get(r.productId);
                   // Prices: the same helpers as before (saved rate, original purchase price vs landed cost). A product with no recorded cost shows "—" and a small ⚠ — never 0, never an invented price; its quantity still counts.
-                  const pp = declarerPurchasePriceIn(r, currency), lc = declarerLandedCostIn(r, currency), rp = declarerReferencePriceIn(r, currency);
+                  const pp = declarerPurchasePriceIn(r, currency), lc = declarerLandedCostIn(r, currency); // pp only feeds the ⚠ note below
                   const warn = r.unknownCostQuantity > 0 ? `${fmt(r.unknownCostQuantity)} ${r.unit} with no recorded cost` : pp.unavailable || lc.unavailable ? `No saved exchange rate to show this price in ${currency}` : pp.text === "—" && lc.text === "—" ? "No price recorded" : null;
                   const mark = warn ? <span className="decl-warn" title={warn} aria-label={warn}> ⚠</span> : null;
                   return (
                     <tr key={r.productId}>
                       <td className="t-name">{r.productName}{r.deficit && <span className="decl-warn" title="More was dispatched than was received"> ⚠</span>}</td>
-                      <td className="num" data-col="purchase-unit-price">{pp.text}{mark}</td>
-                      <td className="num" data-col="landed-unit-cost">{lc.text}</td>
-                      <td className="num" data-col="reference-price" style={rp.isSet ? undefined : { color: "var(--muted)" }} title={rp.isSet ? "Set with Set New Price — a reference only; purchase and landed costs are unchanged" : "No reference price set yet — showing the landed unit cost"}>{rp.text}</td>
-                      <td className="num" data-col="stock-in">{fmt(r.stockIn)}</td>
-                      <td className="num" data-col="stock-out">{fmt(r.stockOut)}</td>
+                      <td className="num" data-col="landed-unit-cost">{lc.text}{mark}</td>
                       <td className="num" data-col="balance" style={{ fontWeight: 700, color: r.deficit ? "var(--crit)" : undefined }}>{fmt(r.quantity)} <span className="unit">{r.unit}</span></td>
                       <td className="stock-actions"><div className="stock-actions-inner">
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
@@ -106,8 +103,7 @@ export default function DeclarerStockGroupModal({
                 })}
               </tbody>
               <tfoot><tr className="report-totals-row">
-                <td>Total — {group.declarerName}</td><td></td><td></td><td></td>
-                <td className="num">{fmt(group.rows.reduce((a, r) => a + r.stockIn, 0))}</td><td className="num">{fmt(group.rows.reduce((a, r) => a + r.stockOut, 0))}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
+                <td>Total — {group.declarerName}</td><td></td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
               </tr></tfoot>
             </table>
           </div>
