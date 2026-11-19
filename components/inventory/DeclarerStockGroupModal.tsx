@@ -3,7 +3,7 @@ import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
 import { fmt } from "@/lib/format";
-import { declarerPurchasePriceIn, declarerLandedCostIn } from "@/lib/inventoryExport";
+import { declarerPurchasePriceIn, declarerLandedCostIn, declarerReferencePrice, declarerReferencePriceIn } from "@/lib/inventoryExport";
 import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
 import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
@@ -28,6 +28,7 @@ const BASE_SORTERS = {
   product: (r: Row) => r.productName, category: (r: Row) => r.category,
   quantity: (r: Row) => r.quantity, unitCost: (r: Row) => r.unitCost, stockIn: (r: Row) => r.stockIn, stockOut: (r: Row) => r.stockOut,
   // Purchase Unit Price: the lowest supplier price still on hand (display order only; the cell shows the full range / each currency).
+  reference: (r: Row) => declarerReferencePrice(r).unitCost,
   purchase: (r: Row) => { const p = r.layers.filter((l) => l.remaining > 0 && l.costKnown && l.unitCost != null).map((l) => l.unitCost as number); return p.length ? Math.min(...p) : Number.NEGATIVE_INFINITY; },
   status: (r: Row) => (r.deficit ? "deficit" : r.status),
 };
@@ -76,12 +77,12 @@ export default function DeclarerStockGroupModal({
           </div>
           <div className="stock-scroll">
             <table className="decl-simple">
-              <thead><tr>{h("Product", "product")}{h(`Purchase Unit Price (${currency})`, "purchase", "num")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h("Stock In", "stockIn", "num")}{h("Stock Out", "stockOut", "num")}{h("Balance", "quantity", "num")}<th></th></tr></thead>
+              <thead><tr>{h("Product", "product")}{h(`Purchase Unit Price (${currency})`, "purchase", "num")}{h(`Landed Unit Cost (${currency})`, "unitCost", "num")}{h(`Current Reference Price (${currency})`, "reference", "num")}{h("Stock In", "stockIn", "num")}{h("Stock Out", "stockOut", "num")}{h("Balance", "quantity", "num")}<th></th></tr></thead>
               <tbody>
                 {sorted.map((r) => {
                   const product = productById.get(r.productId);
                   // Prices: the same helpers as before (saved rate, original purchase price vs landed cost). A product with no recorded cost shows "—" and a small ⚠ — never 0, never an invented price; its quantity still counts.
-                  const pp = declarerPurchasePriceIn(r, currency), lc = declarerLandedCostIn(r, currency);
+                  const pp = declarerPurchasePriceIn(r, currency), lc = declarerLandedCostIn(r, currency), rp = declarerReferencePriceIn(r, currency);
                   const warn = r.unknownCostQuantity > 0 ? `${fmt(r.unknownCostQuantity)} ${r.unit} with no recorded cost` : pp.unavailable || lc.unavailable ? `No saved exchange rate to show this price in ${currency}` : pp.text === "—" && lc.text === "—" ? "No price recorded" : null;
                   const mark = warn ? <span className="decl-warn" title={warn} aria-label={warn}> ⚠</span> : null;
                   return (
@@ -89,13 +90,14 @@ export default function DeclarerStockGroupModal({
                       <td className="t-name">{r.productName}{r.deficit && <span className="decl-warn" title="More was dispatched than was received"> ⚠</span>}</td>
                       <td className="num" data-col="purchase-unit-price">{pp.text}{mark}</td>
                       <td className="num" data-col="landed-unit-cost">{lc.text}</td>
+                      <td className="num" data-col="reference-price" style={rp.isSet ? undefined : { color: "var(--muted)" }} title={rp.isSet ? "Set with Set New Price — a reference only; purchase and landed costs are unchanged" : "No reference price set yet — showing the landed unit cost"}>{rp.text}</td>
                       <td className="num" data-col="stock-in">{fmt(r.stockIn)}</td>
                       <td className="num" data-col="stock-out">{fmt(r.stockOut)}</td>
                       <td className="num" data-col="balance" style={{ fontWeight: 700, color: r.deficit ? "var(--crit)" : undefined }}>{fmt(r.quantity)} <span className="unit">{r.unit}</span></td>
                       <td className="stock-actions"><div className="stock-actions-inner">
                         <button className="icon-btn" title="View stock details" aria-label="View stock details" onClick={() => setViewingProductId(r.productId)}><Icon name="eye" size={15} /></button>
                         {canSetPrice && r.quantity > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick={() => setPricing(r)}><Icon name="coins" size={15} /></button>}
-                        {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} declarerPricing={{ declarerId: group.declarerId, declarerName: group.declarerName, unitCost: r.unitCost, currency: r.currency as "CDF" | "USD", quantity: r.quantity }} />}
+                        {canEdit && product && <EditProductForm product={product} categories={categories} tz={tz} declarerPricing={{ declarerId: group.declarerId, declarerName: group.declarerName, unitCost: declarerReferencePrice(r).unitCost, currency: declarerReferencePrice(r).currency, quantity: r.quantity }} />}
                         {/* Download THIS product only (this declarer's own row), in the currency selected on the card. Download All stays above the table. */}
                         <InventoryDownloadMenu variant="icon" scopes={[{ id: r.productId, label: `${r.productName} — ${group.declarerName} (${currency})`, fetchSheet: () => getDeclarerStockExport({ declarerId: group.declarerId, currency, productId: r.productId }) }]} />
                       </div></td>
@@ -104,7 +106,7 @@ export default function DeclarerStockGroupModal({
                 })}
               </tbody>
               <tfoot><tr className="report-totals-row">
-                <td>Total — {group.declarerName}</td><td></td><td></td>
+                <td>Total — {group.declarerName}</td><td></td><td></td><td></td>
                 <td className="num">{fmt(group.rows.reduce((a, r) => a + r.stockIn, 0))}</td><td className="num">{fmt(group.rows.reduce((a, r) => a + r.stockOut, 0))}</td><td className="num">{fmt(group.totalQuantity)} units</td><td></td>
               </tr></tfoot>
             </table>
@@ -117,7 +119,7 @@ export default function DeclarerStockGroupModal({
       )}
       {pricing && (
         <SetStockPriceModal scope="declarer" declarerId={group.declarerId} declarerName={group.declarerName} productId={pricing.productId} productName={pricing.productName} unit={pricing.unit}
-          quantity={pricing.quantity} currentUnitCost={pricing.unitCost} currency={pricing.currency as "CDF" | "USD"} onClose={() => setPricing(null)} />
+          quantity={pricing.quantity} currentUnitCost={declarerReferencePrice(pricing).unitCost} currency={declarerReferencePrice(pricing).currency} priceIsSet={declarerReferencePrice(pricing).isSet} onClose={() => setPricing(null)} />
       )}
     </div>
   );

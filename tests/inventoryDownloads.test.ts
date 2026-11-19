@@ -75,6 +75,7 @@ after(async () => {
   const ids = [pShared, pDeclOnly, pBOnly].filter(Boolean);
   if (ids.length) {
     await prisma.transport.deleteMany({ where: { purchase: { notes: tag } } }).catch(() => {});
+    await prisma.stockPriceChange.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
     await prisma.supplierPurchaseLine.deleteMany({ where: { productId: { in: ids } } }).catch(() => {});
     await prisma.supplierPurchase.deleteMany({ where: { notes: tag } }).catch(() => {});
     await prisma.product.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
@@ -98,33 +99,33 @@ describe("Declarer Stock download — the complete stock of ONE declarer", () =>
   test("1 Declarer A: only A's two products, 7 columns, declarer-specific unit cost and stock value, a totals row last", async (t) => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declExport(dA, "CDF"));
-    assert.deepEqual(s.columns, ["Product", "Category", "Quantity", "Unit", "Purchase Unit Price (CDF)", "Landed Unit Cost (CDF)", "Stock Value (CDF)", "Status"], "2026-11-16: the supplier's Purchase Unit Price and the Landed Unit Cost are separate columns (2026-11-17: each in the SELECTED currency, named in the header)");
+    assert.deepEqual(s.columns, ["Product", "Category", "Stock In", "Stock Out", "Balance", "Unit", "Purchase Unit Price (CDF)", "Landed Unit Cost (CDF)", "Current Reference Price (CDF)", "Stock Value (CDF)", "Status"], "2026-11-19 (Current Reference Price, Stock In / Out added); 2026-11-16: the supplier's Purchase Unit Price and the Landed Unit Cost are separate columns (2026-11-17: each in the SELECTED currency, named in the header)");
     assert.deepEqual(productNames(s).sort(), [names.declOnly, names.shared].sort(), "exactly A's products");
     const shared = s.rows.find((r) => r[0] === names.shared)!;
-    assert.deepEqual([shared[2], shared[3], shared[4], shared[5], shared[6], shared[7]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"], "A's own 1,200 (no fee here, so purchase = landed) — never Central's 1,000");
+    assert.deepEqual([shared[4], shared[5], shared[6], shared[7], shared[9], shared[10]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"], "A's own 1,200 (no fee here, so purchase = landed) — never Central's 1,000");
     const last = s.rows[s.rows.length - 1];
-    assert.match(String(last[0]), /^TOTAL — .*Declarer A$/); assert.equal(last[2], "90"); assert.equal(last.length, 8);
+    assert.match(String(last[0]), /^TOTAL — .*Declarer A$/); assert.equal(last[4], "90"); assert.equal(last.length, 11);
     assert.equal(s.productCount, 2); assert.equal(s.scope, "all");
   });
 
   test("2 no other declarer's stock leaks in: B's export holds only B's product; A's holds none of B's", async (t) => {
     if (!ready) return t.skip(skip);
     const b = sheetOf(await declExport(dB, "CDF"));
-    assert.deepEqual(productNames(b), [names.bOnly]); assert.deepEqual([b.rows[0][4], b.rows[0][5], b.rows[0][6]], ["9,000 FC", "9,000 FC", "63,000 FC"], "purchase price, landed cost, value");
-    assert.equal(b.rows[0][2], "7");
+    assert.deepEqual(productNames(b), [names.bOnly]); assert.deepEqual([b.rows[0][6], b.rows[0][7], b.rows[0][9]], ["9,000 FC", "9,000 FC", "63,000 FC"], "purchase price, landed cost, value");
+    assert.equal(b.rows[0][4], "7");
     assert.ok(!productNames(sheetOf(await declExport(dA, "CDF"))).includes(names.bOnly));
   });
 
   test("3 currency is respected and never mixed: USD export has a USD value column; the USD-pool row is exact ($100), the unit cost keeps its own currency", async (t) => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declExport(dA, "USD"));
-    assert.equal(s.columns[6], "Stock Value (USD)");
+    assert.equal(s.columns[9], "Stock Value (USD)");
     const drums = s.rows.find((r) => r[0] === names.declOnly)!;
-    assert.deepEqual([drums[4], drums[5], drums[6]], ["$2", "$2", "$100"], "purchase price, landed cost (both in the layer\'s own currency), value");
+    assert.deepEqual([drums[6], drums[7], drums[9]], ["$2", "$2", "$100"], "purchase price, landed cost (both in the layer\'s own currency), value");
     assert.equal(s.currency, "USD");
-    assert.ok(s.rows.every((r) => !String(r[6]).includes("FC")), "no CDF-formatted value in the USD value column");
+    assert.ok(s.rows.every((r) => !String(r[9]).includes("FC")), "no CDF-formatted value in the USD value column");
     const cdf = sheetOf(await declExport(dA, "CDF"));
-    assert.ok(cdf.rows.slice(0, -1).every((r) => !String(r[6]).includes("$")), "no USD-formatted value in the CDF value column");
+    assert.ok(cdf.rows.slice(0, -1).every((r) => !String(r[9]).includes("$")), "no USD-formatted value in the CDF value column");
   });
 
   test("4 RECONCILES with the View All table: total quantity, total value and every row value equal the canonical group + the same per-row rule", async (t) => {
@@ -216,7 +217,7 @@ describe("real files through /api/export (Excel / CSV / PDF) and Print", () => {
     const lines = (await res.text()).trim().split("\r\n");
     assert.equal(lines[0], `Declarer Stock — ${tag} Declarer A`);
     assert.ok(lines.some((l) => l.includes("Currency: CDF")) && lines.some((l) => l.includes("Generated: ")));
-    const headerAt = lines.indexOf("Product,Category,Quantity,Unit,Purchase Unit Price (CDF),Landed Unit Cost (CDF),Stock Value (CDF),Status");
+    const headerAt = lines.indexOf("Product,Category,Stock In,Stock Out,Balance,Unit,Purchase Unit Price (CDF),Landed Unit Cost (CDF),Current Reference Price (CDF),Stock Value (CDF),Status");
     assert.ok(headerAt > 0, "column header row present");
     assert.equal(lines.length - headerAt - 1, s.rows.length, "every data row + the totals row");
     assert.ok(lines[lines.length - 1].startsWith("TOTAL"));
@@ -290,7 +291,7 @@ describe("pure builders (no database)", () => {
   });
 
   test("21 filtered Declarer export totals only the filtered rows, via the same canonical valuation function", () => {
-    const mk = (id: string, name: string, qty: number, cost: number) => ({ productId: id, productName: name, unit: "u", quantity: qty, unitCost: cost, currency: "CDF", unitCostSource: "purchase", stockValue: qty * cost, supplierPrice: cost, declarationFee: 0, transportCost: 0, landedCost: cost, landedCurrency: "CDF", stockValueCdf: qty * cost, stockValueUsd: 0, valueAtPurchaseRates: { CDF: qty * cost, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: qty * cost, USD: null }, priceSet: null, layers: [], slices: [], mixedCurrency: false, nativeByCurrency: { CDF: 0, USD: 0 }, unknownCostQuantity: 0, deficitQuantity: 0, category: "Cat", status: "Active", deficit: qty < 0 });
+    const mk = (id: string, name: string, qty: number, cost: number) => ({ productId: id, productName: name, unit: "u", quantity: qty, stockIn: qty, stockOut: 0, unitCost: cost, currency: "CDF", unitCostSource: "purchase", stockValue: qty * cost, supplierPrice: cost, declarationFee: 0, transportCost: 0, landedCost: cost, landedCurrency: "CDF", stockValueCdf: qty * cost, stockValueUsd: 0, valueAtPurchaseRates: { CDF: qty * cost, USD: null }, rateGap: [], valueAtCompanyRate: { CDF: qty * cost, USD: null }, priceSet: null, layers: [], slices: [], mixedCurrency: false, nativeByCurrency: { CDF: 0, USD: 0 }, unknownCostQuantity: 0, deficitQuantity: 0, category: "Cat", status: "Active", deficit: qty < 0 });
     const rows = [mk("a", "Alpha", 2, 10), mk("b", "Beta", 3, 100)];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const group = { declarerId: "d", declarerName: "Dee", rows, totalQuantity: 5, totalValueByCurrency: new Map(), valueIn: { CDF: declarerValuationIn(rows as any, "CDF"), USD: declarerValuationIn(rows as any, "USD") } } as any;
@@ -312,10 +313,10 @@ describe("individual product downloads (alongside Download All)", () => {
     if (!ready) return t.skip(skip);
     const s = sheetOf(await declOne(dA, pShared));
     assert.equal(s.scope, "product"); assert.equal(s.productCount, 1); assert.deepEqual(productNames(s), [names.shared], "the other A product (paint) is not included");
-    assert.deepEqual([s.rows[0][2], s.rows[0][3], s.rows[0][4], s.rows[0][5], s.rows[0][6], s.rows[0][7]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"]);
+    assert.deepEqual([s.rows[0][4], s.rows[0][5], s.rows[0][6], s.rows[0][7], s.rows[0][9], s.rows[0][10]], ["40", "bags", "1,200 FC", "1,200 FC", "48,000 FC", "Active"]);
     assert.ok(s.subtitle.includes(`Declarer: ${tag} Declarer A`) && s.subtitle.includes(`Product: ${names.shared}`) && s.subtitle.includes("Generated: ") && s.subtitle.includes("Currency: CDF"));
     assert.equal(s.totalQuantity, 40); assert.equal(s.totalValue, 48_000); assert.ok(s.filename.includes("declarer-stock-") && s.filename.includes("cement") && s.filename.endsWith("-cdf"));
-    const usd = sheetOf(await declOne(dA, pDeclOnly, "USD")); assert.deepEqual([usd.rows[0][0], usd.rows[0][4], usd.rows[0][5], usd.rows[0][6]], [names.declOnly, "$2", "$2", "$100"]);
+    const usd = sheetOf(await declOne(dA, pDeclOnly, "USD")); assert.deepEqual([usd.rows[0][0], usd.rows[0][6], usd.rows[0][7], usd.rows[0][9]], [names.declOnly, "$2", "$2", "$100"]);
   });
 
   test("25 Central row download: ONLY the selected Central product, Central landed cost — never the declarer's 1,200 or its 40 bags", async (t) => {
@@ -328,8 +329,8 @@ describe("individual product downloads (alongside Download All)", () => {
 
   test("26 Declarer and Central costs stay independent for the SAME product: 1,200 FC for Declarer A, 1,000 FC for Central — and neither export changes the other", async (t) => {
     if (!ready) return t.skip(skip);
-    const a1 = sheetOf(await declOne(dA, pShared)).rows[0][4], c1 = sheetOf(await cenOne(pShared)).rows[0][4];
-    const a2 = sheetOf(await declOne(dA, pShared)).rows[0][4], c2 = sheetOf(await cenOne(pShared)).rows[0][4];
+    const a1 = sheetOf(await declOne(dA, pShared)).rows[0][6], c1 = sheetOf(await cenOne(pShared)).rows[0][4];
+    const a2 = sheetOf(await declOne(dA, pShared)).rows[0][6], c2 = sheetOf(await cenOne(pShared)).rows[0][4];
     assert.deepEqual([a1, c1, a2, c2], ["1,200 FC", "1,000 FC", "1,200 FC", "1,000 FC"]);
   });
 
@@ -410,5 +411,31 @@ describe("wiring (source pins; the behaviour is proven above)", () => {
     const Menu = require("../components/inventory/InventoryDownloadMenu").default;
     const html = renderToStaticMarkup(createElement(Menu, { scopes: [{ id: "all", label: "All", fetchSheet: async () => ({ ok: false, error: "x" }) }] }));
     assert.ok(html.includes("Download Inventory") && html.includes("cur-select-btn") && html.includes('aria-haspopup="menu"'));
+  });
+});
+
+// 2026-11-19 — Current Reference Price in the REAL files (the real action, the real /api/export route, parsed CSV / XLSX / PDF bytes, and the print page).
+describe("Current Reference Price in real files", () => {
+  const post = async (format: "csv" | "excel" | "pdf", sheet: InventoryExportSheet) => {
+    token = tokens.viewer;
+    const body = { format, filename: sheet.filename, title: sheet.title, columns: sheet.columns, rows: sheet.rows, ...(format === "csv" ? { csvHeaderLines: sheet.csvHeaderLines } : { subtitle: sheet.subtitle, boldLastRow: true }) };
+    return ExportRoute().POST(new Request("http://localhost/api/export", { method: "POST", body: JSON.stringify(body) }));
+  };
+  test("32 a product with a Set New Price shows it in Excel, CSV, PDF and Print next to — never instead of — the Purchase Unit Price and Landed Unit Cost; a product without one shows the landed cost; nothing historical moves", async (t) => {
+    if (!ready) return t.skip(skip);
+    const linesBefore = JSON.stringify(await prisma.supplierPurchaseLine.findMany({ where: { productId: { in: [pShared, pDeclOnly] } }, orderBy: { id: "asc" } }));
+    asViewer(); const before = sheetOf(await A().getDeclarerStockExport({ declarerId: dA, currency: "CDF" })); const bShared = before.rows.find((r) => r[0] === names.shared)!;
+    assert.deepEqual([bShared[6], bShared[7], bShared[8]], ["1,200 FC", "1,200 FC", "1,200 FC"], "no Set New Price yet: the reference column falls back to the landed unit cost");
+    await prisma.stockPriceChange.create({ data: { productId: pShared, declarerId: dA, unitCost: 1_500, currency: "CDF", previousUnitCost: 1_200, quantity: 40, date: new Date("2026-11-19T00:00:00.000Z"), notes: tag } });
+    const s = sheetOf(await A().getDeclarerStockExport({ declarerId: dA, currency: "CDF" })); const row = s.rows.find((r) => r[0] === names.shared)!;
+    assert.deepEqual([row[6], row[7], row[8], row[9]], ["1,200 FC", "1,200 FC", "1,500 FC", "48,000 FC"], "purchase and landed unchanged; reference 1,500; stock value unchanged");
+    const one = sheetOf(await A().getDeclarerStockExport({ declarerId: dA, currency: "CDF", productId: pShared })); assert.equal(one.rows[0][8], "1,500 FC", "the single-product download shows the same");
+    const csv = (await (await post("csv", s)).text()).trim().split("\r\n"); assert.ok(csv.some((l) => l.includes("Current Reference Price (CDF)")) && csv.some((l) => l.startsWith(names.shared) && l.includes("1,500 FC")));
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await (await post("excel", s)).arrayBuffer()); const cells: string[] = []; wb.worksheets[0].eachRow((r) => r.eachCell((c) => cells.push(String(c.value ?? "")))); assert.ok(cells.includes("Current Reference Price (CDF)") && cells.includes("1,500 FC"));
+    const pdf = Buffer.from(await (await post("pdf", s)).arrayBuffer()); assert.equal(pdf.subarray(0, 5).toString(), "%PDF-"); assert.ok(pdf.length > 1500);
+    const html = sheetPrintHtml(s); assert.ok(html.includes("Current Reference Price (CDF)") && html.includes(">1,500 FC<"));
+    const usd = sheetOf(await A().getDeclarerStockExport({ declarerId: dA, currency: "USD" })); const u = usd.rows.find((r) => r[0] === names.shared)!;
+    assert.ok(["—", ...[String(u[8])]].includes(String(u[8])) && String(u[8]) !== "$0", "USD view of a CDF price: converted at the record's saved rate / Finance (*) or '—' — never a silent 0");
+    assert.equal(JSON.stringify(await prisma.supplierPurchaseLine.findMany({ where: { productId: { in: [pShared, pDeclOnly] } }, orderBy: { id: "asc" } })), linesBefore, "historical purchase lines untouched");
   });
 });

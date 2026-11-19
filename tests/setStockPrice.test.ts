@@ -307,7 +307,7 @@ describe("wiring (source)", () => {
     assert.match(w, /\{canSetPrice && product && r\.available > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick=\{\(\) => setPricing\(r\)\}>/, "only rows with units on hand offer the action");
     assert.match(w, /<SetStockPriceModal scope="central" productId=\{pricing\.productId\}[\s\S]*currentUnitCost=\{pricing\.unitCost\} currency=\{pricing\.costCurrency as "CDF" \| "USD"\}/);
     assert.match(g, /\{canSetPrice && r\.quantity > 0 && <button className="icon-btn" title="Set New Price" aria-label="Set New Price" onClick=\{\(\) => setPricing\(r\)\}>/, "deficit / empty rows offer no action");
-    assert.match(g, /<SetStockPriceModal scope="declarer" declarerId=\{group\.declarerId\}[\s\S]*currentUnitCost=\{pricing\.unitCost\} currency=\{pricing\.currency as "CDF" \| "USD"\}/);
+    assert.match(g, /<SetStockPriceModal scope="declarer" declarerId=\{group\.declarerId\}[\s\S]*currentUnitCost=\{declarerReferencePrice\(pricing\)\.unitCost\} currency=\{declarerReferencePrice\(pricing\)\.currency\}/);
     assert.match(m, /expectedUnitCost: currentUnitCost/); assert.match(m, /validateNewUnitCost\(next\)/);
     assert.match(m, /<span className="pre">\{currency === "USD" \? "\$" : "FC"\}<\/span>/, "currency shown, never a selector");
     assert.doesNotMatch(m, /<select|convertOneWay|exchangeRate/, "no currency choice, no conversion in the dialog");
@@ -317,5 +317,57 @@ describe("wiring (source)", () => {
     const sql = read("database/prisma/migrations/20261007190000_stock_price_change/migration.sql");
     assert.match(sql, /CREATE TABLE "StockPriceChange"/); assert.doesNotMatch(sql, /^(DROP|UPDATE|DELETE|TRUNCATE)\b|ALTER TABLE "(Product|SupplierPurchase|DeclarerDispatch|StockMovement)"/m);
     assert.match(read("database/prisma/schema.prisma"), /model StockPriceChange \{[\s\S]*previousUnitCost Float[\s\S]*quantity\s+Float[\s\S]*date\s+DateTime/);
+  });
+});
+
+// 2026-11-19 — Set New Price for a declarer must move the CURRENT REFERENCE PRICE every screen shows, and ONLY that.
+// Root cause of "the previous price does not change": the action wrote the StockPriceChange row, but the dialog's "current price" and the stale check read the FIFO landed cost, which a
+// reference price (correctly) never moves — so after saving, the dialog, table and detail showed exactly what they showed before. The reference price is now one figure read by all of them.
+import { declarerReferencePrice, declarerReferencePriceIn, declarerPurchasePriceIn, declarerLandedCostIn } from "../lib/inventoryExport";
+import { getDeclarerFifoResult } from "../lib/declarers";
+describe("Declarer Stock — Set New Price updates the Current Reference Price (real database)", () => {
+  const snapshot = async (productId: string) => JSON.stringify({ lines: await prisma.supplierPurchaseLine.findMany({ where: { productId }, orderBy: { id: "asc" } }), fifo: (await getDeclarerFifoResult(declarerId, productId)).layers });
+  test("CDF: before any change the reference is the landed cost (not set); after Set New Price it is the new price, survives re-reading, and the next change records the PREVIOUS REFERENCE price — purchase price, landed cost and FIFO layers never move", async (t) => {
+    if (!dbAvailable) return t.skip(skipReason);
+    const p = await product("ref-cdf"); await buy(p, 100, 2_000, "2026-09-10", true, 100);
+    const before = (await declarerRow(p.id))!; const snap0 = await snapshot(p.id);
+    assert.deepEqual([declarerReferencePrice(before).unitCost, declarerReferencePrice(before).isSet, declarerReferencePriceIn(before, "CDF").isSet], [2_100, false, false], "nothing set yet: the reference is the landed unit cost");
+    const r1 = await setPrice(p.id, 2_500, 2_100, true); assert.ok(r1.ok, JSON.stringify(r1));
+    for (const attempt of [1, 2]) { // a second read = a refreshed page
+      const row = (await declarerRow(p.id))!; const ref = declarerReferencePrice(row);
+      assert.deepEqual([ref.unitCost, ref.currency, ref.isSet], [2_500, "CDF", true], `reference price persisted (read ${attempt})`);
+      assert.match(declarerReferencePriceIn(row, "CDF").text, /2,500/); assert.equal(declarerReferencePriceIn(row, "CDF").isSet, true);
+      assert.match(declarerPurchasePriceIn(row, "CDF").text, /2,000/, "Purchase Unit Price still the supplier price"); assert.match(declarerLandedCostIn(row, "CDF").text, /2,100/, "Landed Unit Cost unchanged");
+      assert.equal(row.unitCost, 2_100); assert.equal(row.stockValue, 210_000);
+    }
+    const detail = (await getDeclarerProductStockDetail(declarerId, p.id))!; assert.equal(declarerReferencePrice(detail).unitCost, 2_500, "the product detail shows the same reference price");
+    assert.equal(await snapshot(p.id), snap0, "purchase lines and FIFO layers are byte-identical after the change");
+    // The stale check now compares with the reference the user was shown: the old landed cost is stale, the shown reference is accepted, and it becomes the recorded previous price.
+    const stale = await setPrice(p.id, 3_000, 2_100, true); assert.ok(!stale.ok && stale.error === STALE_PRICE_ERROR, "a dialog still showing the old figure is refused");
+    const same = await setPrice(p.id, 2_500, 2_500, true); assert.ok(!same.ok && /already the current price/.test(same.error), "the same reference price is a no-op");
+    const r2 = await setPrice(p.id, 3_000, 2_500, true); assert.ok(r2.ok, JSON.stringify(r2)); if (!r2.ok) return;
+    assert.deepEqual([r2.previousUnitCost, r2.unitCost], [2_500, 3_000], "the previous price is the previous REFERENCE price");
+    assert.equal(declarerReferencePrice((await declarerRow(p.id))!).unitCost, 3_000);
+    assert.equal(await snapshot(p.id), snap0, "still unchanged after a second change");
+  });
+  test("USD: the reference keeps the pool's currency; shown in USD exactly, in CDF at the rate saved with the price record; historical USD purchase price and landed cost unchanged", async (t) => {
+    if (!dbAvailable) return t.skip(skipReason);
+    const p = await product("ref-usd", "USD");
+    await prisma.supplierPurchase.create({ data: { supplierId, declarerId, date: D("2026-09-10"), currency: "USD", totalAmount: 1_000, exchangeRate: 2_000, notes: tag, lines: { create: [{ productId: p.id, productName: p.name, quantity: 50, unitCost: 20, lineTotal: 1_000 }] } } as never });
+    const before = (await declarerRow(p.id))!; assert.deepEqual([before.unitCost, before.currency], [20, "USD"]); const snap0 = await snapshot(p.id);
+    const r = await setPrice(p.id, 25, 20, true); assert.ok(r.ok && r.currency === "USD", JSON.stringify(r));
+    const row = (await declarerRow(p.id))!; const ref = declarerReferencePrice(row);
+    assert.deepEqual([ref.unitCost, ref.currency, ref.isSet, row.unitCost, row.currency], [25, "USD", true, 20, "USD"]);
+    assert.match(declarerReferencePriceIn(row, "USD").text, /25/); assert.doesNotMatch(declarerReferencePriceIn(row, "USD").text, /\*/, "same currency: exact, no conversion mark");
+    const withRate = declarerReferencePriceIn({ ...row, priceSet: { ...row.priceSet!, exchangeRate: 2_000, fallbackRate: 2_300 } }, "CDF"); assert.match(withRate.text, /50,000/); assert.doesNotMatch(withRate.text, /\*/, "the record's own saved rate wins, unflagged");
+    const viaFinance = declarerReferencePriceIn({ ...row, priceSet: { ...row.priceSet!, exchangeRate: null, fallbackRate: 2_000 } }, "CDF"); assert.match(viaFinance.text, /50,000 FC\*/, "no saved rate → active Finance rate, flagged");
+    const none = declarerReferencePriceIn({ ...row, priceSet: { ...row.priceSet!, exchangeRate: null, fallbackRate: null } }, "CDF"); assert.deepEqual([none.text, none.unavailable], ["—", true], "no rate at all → never invented");
+    assert.equal(await snapshot(p.id), snap0);
+  });
+  test("wiring: the View All table, the product detail, the dialog and Edit Product all read the ONE reference price", () => {
+    const g = read("components/inventory/DeclarerStockGroupModal.tsx"), d = read("components/inventory/DeclarerStockDetailModal.tsx"), s = read("lib/stockPriceChange.ts");
+    assert.match(g, /Current Reference Price \(\$\{currency\}\)/); assert.match(g, /data-col="reference-price"/); assert.match(g, /declarerReferencePriceIn\(r, currency\)/);
+    assert.match(g, /declarerPricing=\{\{[^}]*declarerReferencePrice\(r\)\.unitCost/); assert.match(d, /data-col="summary-reference"/); assert.match(d, /declarerReferencePriceIn\(detail, dcur\)/);
+    assert.match(s, /declarerReferencePrice\(row\)/, "the stale/no-op check and the recorded previous price use the reference price");
   });
 });

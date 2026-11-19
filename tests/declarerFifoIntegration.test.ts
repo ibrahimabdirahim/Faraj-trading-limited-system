@@ -228,7 +228,7 @@ describe("one valuation everywhere — screens, downloads, General Report", () =
       const sheet = buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now" });
       assert.equal(sheet.totalValue, g.valueIn[cur].total, `${cur}: the download total is the screen total`);
       assert.equal(sheet.totalQuantity, g.totalQuantity);
-      g.rows.forEach((r, i) => { assert.equal(sheet.rows[i][6], money(declarerRowValueIn(r, cur).value!, cur), `${cur}: row ${r.productName} value`); assert.ok(String(sheet.rows[i][5]).startsWith(declarerLandedCostIn(r, cur).text), "the landed unit-cost wording is the screen's (selected currency)"); assert.equal(sheet.rows[i][4], declarerPurchasePriceIn(r, cur).text, "the purchase-price wording is the screen's (selected currency)"); });
+      g.rows.forEach((r, i) => { assert.equal(sheet.rows[i][9], money(declarerRowValueIn(r, cur).value!, cur), `${cur}: row ${r.productName} value`); assert.ok(String(sheet.rows[i][7]).startsWith(declarerLandedCostIn(r, cur).text), "the landed unit-cost wording is the screen's (selected currency)"); assert.equal(sheet.rows[i][6], declarerPurchasePriceIn(r, cur).text, "the purchase-price wording is the screen's (selected currency)"); });
     }
     assert.equal(g.rows.find((r) => r.productId === p2.id)!.unitCost, 30, "the dispatched $10 batch no longer influences the USD product");
   });
@@ -313,7 +313,7 @@ describe("Purchase Unit Price is the layer's price — never an average, never c
     assert.equal(r.quantity, 65); assert.equal(declarerUnitCostLabel(r).purchase, "89,320 FC", "the screens' Purchase Unit Price"); assert.equal(declarerUnitCostLabel(r).text, "89,830 FC", "the screens' Landed Unit Cost");
     const detail = (await getDeclarerProductStockDetail(w.declarer, p.id))!; assert.equal(detail.layers[0].unitCost, 89_320); assert.equal(detail.purchases[0].unitCost, 89_320, "the detail's purchase history and its layer agree");
     const sheet = buildDeclarerStockExport({ group: (await getDeclarerStockByDeclarer()).find((g) => g.declarerId === w.declarer)!, currency: "CDF", generatedAt: "now" });
-    assert.deepEqual([sheet.rows[0][4], sheet.rows[0][5]], ["89,320 FC", "89,830 FC"], "the download carries both, separately");
+    assert.deepEqual([sheet.rows[0][6], sheet.rows[0][7]], ["89,320 FC", "89,830 FC"], "the download carries both, separately");
   });
 
   test("EVERY non-voided declarer purchase line in the database becomes a layer carrying exactly its recorded unit price, currency, saved rate and fee (nothing averaged, converted or dropped)", async (t) => {

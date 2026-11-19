@@ -17,6 +17,7 @@ import { prisma } from "./db";
 import { withAdvisoryLock, LOCK, RejectedError } from "./txRetry";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { getDeclarerStockRows } from "./declarers";
+import { declarerReferencePrice } from "./inventoryExport";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { getConfiguredTimezone, businessDateOfInstant } from "./timezone";
 import { parseBusinessDate } from "./format";
@@ -69,7 +70,9 @@ export async function recordStockPriceChange(input: StockPriceChangeInput, userI
   const current = async (): Promise<{ unitCost: number; currency: string; quantity: number }> => {
     if (declarerId) {
       const row = (await getDeclarerStockRows(declarerId)).find((r) => r.productId === product.id);
-      return row ? { unitCost: row.unitCost, currency: row.currency, quantity: row.quantity } : { unitCost: 0, currency: product.currency, quantity: 0 };
+      // The CURRENT figure of a declarer product is its reference price (the latest Set New Price, else the landed unit cost the row shows) — the same figure the dialog and tables display.
+      if (row) { const ref = declarerReferencePrice(row); return { unitCost: ref.unitCost, currency: ref.currency, quantity: row.quantity }; }
+      return { unitCost: 0, currency: product.currency, quantity: 0 };
     }
     const row = ((await getWarehouseStockRowsForWarehouses([central!.id])).get(central!.id) ?? []).find((r) => r.productId === product.id);
     return row ? { unitCost: row.unitCost, currency: row.costCurrency, quantity: row.available } : { unitCost: 0, currency: product.currency, quantity: 0 };

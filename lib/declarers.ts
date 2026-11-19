@@ -339,7 +339,8 @@ export type DeclarerStockRow = {
   // The remaining layers (oldest first) and what is NOT costed: units added by a positive adjustment (no cost source exists — counted, never valued) and units dispatched before any stock existed (a flagged deficit).
   layers: DeclarerLayerView[]; unknownCostQuantity: number; deficitQuantity: number;
   // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product — DISPLAY ONLY since 2026-11-16: it no longer restarts the cost pool or alters any layer's historical cost.
-  priceSet: { unitCost: number; currency: string; date: string; quantity: number } | null;
+  // exchangeRate = the company rate saved WITH the price record (null when none was set that day); fallbackRate = the active Finance rate now (display conversion only, flagged "*").
+  priceSet: { unitCost: number; currency: string; date: string; quantity: number; exchangeRate?: number | null; fallbackRate?: number | null } | null;
 };
 
 // The raw, immutable facts a declarer's FIFO replay is made of — loaded once, in one batch of queries, for any number of declarers. Keyed "declarerId|productId".
@@ -445,7 +446,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     loadDeclarerFifoInputs([declarerId]),
     getCurrentExchangeRate(),
     // Set New Price (2026-10-07) — kept for DISPLAY only since 2026-11-16: the latest price record per product is shown, but it no longer restarts the cost pool or changes any layer's cost.
-    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true } }),
+    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, exchangeRate: true } }),
   ]);
   const rate = currentRate?.rate ?? null;
   const productIds = [...inputs.keys()].map((k) => k.split("|")[1]);
@@ -456,7 +457,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   for (const [key, v] of inputs) {
     const productId = key.split("|")[1];
     const c = latestChange.get(productId);
-    const row = declarerStockRowFromFifo(productId, productById.get(productId), replayFifo(v.inflows, v.outflows), rate, c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity } : null);
+    const row = declarerStockRowFromFifo(productId, productById.get(productId), replayFifo(v.inflows, v.outflows), rate, c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity, exchangeRate: c.exchangeRate ?? null, fallbackRate: rate } : null);
     if (row) rows.push(row);
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));

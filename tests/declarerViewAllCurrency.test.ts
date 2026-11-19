@@ -53,7 +53,7 @@ const dispatch = async (declarerId: string, productId: string, date: string, qty
 const modal = (g: Awaited<ReturnType<typeof getDeclarerStockByDeclarer>>[number], currency: "CDF" | "USD") => renderToStaticMarkup(createElement(GroupModal as never, { group: g, currency, productCatalog: [], categories: [], canEdit: false, canSetPrice: false, onClose() {}, tz: "Africa/Lubumbashi" }));
 const cell = (html: string, col: string, name: string) => { const r = html.split("<tr").find((x) => x.includes(`${tag} ${name}`)) ?? ""; return (new RegExp(`data-col="${col}"[^>]*>([\\s\\S]*?)</td>`).exec(r)?.[1] ?? "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim(); };
 // 2026-11-18: the simplified screen no longer shows Stock Value — the value check reads the SAME per-row value from the Download (buildDeclarerStockExport), the authoritative cells.
-const sheetValue = (g: Parameters<typeof buildDeclarerStockExport>[0]["group"], cur: "USD" | "CDF", name: string) => String(buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now" }).rows.find((x) => String(x[0]).endsWith(name))![6]).split(" ≈")[0];
+const sheetValue = (g: Parameters<typeof buildDeclarerStockExport>[0]["group"], cur: "USD" | "CDF", name: string) => String(buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now" }).rows.find((x) => String(x[0]).endsWith(name))![9]).split(" ≈")[0];
 
 describe("View All follows the selected display currency", () => {
   test("1–3 every monetary column is in the selected currency; native batches exact, other-currency batches at THEIR saved rate; mixed batches ranged; values hand-computed; no company rate", async (t) => {
@@ -111,7 +111,7 @@ describe("View All follows the selected display currency", () => {
     assert.equal(declarerPurchasePriceIn(r, "CDF").text, "800 FC"); assert.equal(declarerLandedCostIn(r, "CDF").text, "800 FC"); assert.equal(declarerExtraIn(bare, "declarationFee", "USD"), "—");
     const fbRate = r.layers[0].fallbackRate;
     if (fbRate) { assert.equal(declarerPurchasePriceIn(r, "USD").text, `${unitMoney(800 / fbRate, "USD")}*`); assert.match(declarerLandedCostIn(r, "USD").note ?? "", /active Finance exchange rate \(fallback\)/); }
-    const sheet = buildDeclarerStockExport({ group: { ...g, rows: [bare] }, currency: "USD", generatedAt: "now" }); assert.equal(sheet.rows[0][4], "—"); assert.match(sheet.subtitle, /no saved exchange rate/);
+    const sheet = buildDeclarerStockExport({ group: { ...g, rows: [bare] }, currency: "USD", generatedAt: "now" }); assert.equal(sheet.rows[0][6], "—"); assert.match(sheet.subtitle, /no saved exchange rate/);
   });
 
   test("9 the DOWNLOAD (all products and one product) shows exactly the cells of the screen, in the selected currency, with the currency named in the headers", async (t) => {
@@ -119,11 +119,11 @@ describe("View All follows the selected display currency", () => {
     const g = (await getDeclarerStockByDeclarer()).find((x) => x.declarerName === `${tag} JEFF`)!;
     for (const cur of ["USD", "CDF"] as const) {
       const html = modal(g, cur); const sheet = buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now" });
-      assert.deepEqual(sheet.columns.slice(4, 7), [`Purchase Unit Price (${cur})`, `Landed Unit Cost (${cur})`, `Stock Value (${cur})`]);
+      assert.deepEqual(sheet.columns.slice(6, 10), [`Purchase Unit Price (${cur})`, `Landed Unit Cost (${cur})`, `Current Reference Price (${cur})`, `Stock Value (${cur})`]);
       for (const r of g.rows) {
         const name = r.productName.replace(`${tag} `, ""); const exp = sheet.rows.find((x) => x[0] === r.productName)!;
-        assert.equal(exp[4], cell(html, "purchase-unit-price", name)); assert.equal(String(exp[5]).split(" — ")[0], cell(html, "landed-unit-cost", name).replace(/ \d+ cost layers.*$/, ""));
-        const one = buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now", productId: r.productId }); assert.equal(one.rows[0][4], exp[4]); assert.equal(one.rows[0][5], exp[5]); assert.equal(one.rows[0][6], exp[6]);
+        assert.equal(exp[6], cell(html, "purchase-unit-price", name)); assert.equal(exp[8], cell(html, "reference-price", name)); assert.equal(String(exp[7]).split(" — ")[0], cell(html, "landed-unit-cost", name).replace(/ \d+ cost layers.*$/, ""));
+        const one = buildDeclarerStockExport({ group: g, currency: cur, generatedAt: "now", productId: r.productId }); assert.equal(one.rows[0][6], exp[6]); assert.equal(one.rows[0][7], exp[7]); assert.equal(one.rows[0][8], exp[8]); assert.equal(one.rows[0][9], exp[9]);
       }
     }
   });

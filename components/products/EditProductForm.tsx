@@ -103,7 +103,7 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
                   <div className="txf-help" style={{ marginTop: 4 }}>
                     {declarerPricing
                       ? (currentPrice != null
-                        ? `Current ${declarerPricing.declarerName} Declarer Stock price: ${unitMoney(currentPrice, declarerPricing.currency)} · ${fmt(declarerPricing.quantity)} ${product.unit} on hand. This records ${declarerPricing.declarerName}'s Declarer Stock price for reference only — each purchase batch keeps its original cost (FIFO), so the stock value does not change. Central Stock is not affected.`
+                        ? `Current ${declarerPricing.declarerName} Declarer Stock price: ${unitMoney(currentPrice, declarerPricing.currency)} · ${fmt(declarerPricing.quantity)} ${product.unit} on hand. This updates ${declarerPricing.declarerName}'s Declarer Stock reference price only — each purchase batch keeps its original cost (FIFO), so the stock value does not change. Central Stock is not affected.`
                         : `${declarerPricing.declarerName} holds no stock of this product — a Declarer Stock price can be set once it does. Central Stock is not affected.`)
                       : currentPrice != null && v
                         ? `Current Central Stock price: ${unitMoney(currentPrice, v.currency)} · ${fmt(v.available)} ${product.unit} on hand. Enter a different price to set a new one. This changes Central Stock only — Declarer Stock prices are not affected.`

@@ -86,7 +86,9 @@ after(async () => {
 
 const centralRow = async () => ((await getWarehouseStockRowsForWarehouses([central!.id])).get(central!.id) ?? []).find((r) => r.productId === productId)!;
 const declarerRow = async (declarerId: string) => (await getDeclarerStockRows(declarerId)).find((r) => r.productId === productId)!;
-const state = async () => ({ central: (await centralRow()).unitCost, centralQty: (await centralRow()).available, a: (await declarerRow(d1)).unitCost, aQty: (await declarerRow(d1)).quantity, b: (await declarerRow(d2)).unitCost, bQty: (await declarerRow(d2)).quantity });
+// The CURRENT figure a declarer edit is checked against (2026-11-19): the latest Set New Price, else the landed cost.
+const refOf = (r: { unitCost: number; priceSet: { unitCost: number } | null }) => r.priceSet?.unitCost ?? r.unitCost;
+const state = async () => ({ central: (await centralRow()).unitCost, centralQty: (await centralRow()).available, a: (await declarerRow(d1)).unitCost, aQty: (await declarerRow(d1)).quantity, b: (await declarerRow(d2)).unitCost, bQty: (await declarerRow(d2)).quantity, refA: refOf(await declarerRow(d1)), refB: refOf(await declarerRow(d2)) });
 const history = async () => ({
   purchaseLines: await prisma.supplierPurchaseLine.findMany({ where: { productId }, orderBy: { id: "asc" } }),
   dispatchLines: await prisma.declarerDispatchLine.findMany({ where: { productId }, orderBy: { id: "asc" } }),
@@ -128,7 +130,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
   test("2 DECLARER A edit (FIFO, 2026-11-16): recorded as a reference price scoped to Declarer A — no batch cost moves anywhere; exactly one event carrying Declarer A's id", async (t) => {
     if (!ready) return t.skip(skip);
     const before = await state();
-    const r = await edit("admin", { unitCost: 2_100, expectedUnitCost: before.a, declarerId: d1 });
+    const r = await edit("admin", { unitCost: 2_100, expectedUnitCost: before.refA, declarerId: d1 });
     assert.ok(r.ok, JSON.stringify(r));
     const after = await state();
     assert.equal(after.a, before.a, "Declarer A's batch cost is its purchase cost (1,200) — a manual price never rewrites it");
@@ -141,7 +143,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
   test("3 the other direction and a SECOND declarer: a Declarer B price record leaves A (1,200), B (1,500) and Central (1,800) costs alone; a later Central edit reprices only Central", async (t) => {
     if (!ready) return t.skip(skip);
     let s = await state();
-    assert.ok((await edit("admin", { unitCost: 2_700, expectedUnitCost: s.b, declarerId: d2 })).ok);
+    assert.ok((await edit("admin", { unitCost: 2_700, expectedUnitCost: s.refB, declarerId: d2 })).ok);
     s = await state(); assert.deepEqual([s.central, s.a, s.b], [1_800, 1_200, 1_500], "three locations, three different costs for ONE product — each declarer keeps its own purchase-batch cost");
     assert.ok((await edit("admin", { unitCost: 900, expectedUnitCost: s.central })).ok);
     s = await state(); assert.deepEqual([s.central, s.a, s.b], [900, 1_200, 1_500], "a Central edit cannot overwrite a declarer batch cost");
@@ -154,7 +156,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
     const n0 = (await events()).length; const s = await state();
     assert.ok((await edit("admin", null, { name: `${productName} v2` })).ok);
     assert.equal((await events()).length, n0, "no price event for a metadata-only edit"); assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: productId } })).name, `${productName} v2`);
-    assert.ok((await edit("admin", { unitCost: 2_400, expectedUnitCost: s.a, declarerId: d1 }, { name: productName })).ok);
+    assert.ok((await edit("admin", { unitCost: 2_400, expectedUnitCost: s.refA, declarerId: d1 }, { name: productName })).ok);
     assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: productId } })).name, productName); assert.equal((await declarerRow(d1)).unitCost, 1_200, "the batch cost is untouched by the price record"); assert.equal((await events()).length, n0 + 1);
   });
 
@@ -176,7 +178,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
       if (!ready) return t.skip(skip);
       const s = await state();
       const c = await untouched(() => edit("noInventory", { unitCost: 7, expectedUnitCost: s.central }, { name: "renamed" })); assert.ok(refused(c), JSON.stringify(c)); assert.match(String(c.error ?? c.thrown), /Inventory edit permission/);
-      const d = await untouched(() => edit("noInventory", { unitCost: 7, expectedUnitCost: s.a, declarerId: d1 }, { name: "renamed" })); assert.ok(refused(d), JSON.stringify(d)); assert.match(String(d.error ?? d.thrown), /Declarer Stock price needs the Inventory edit permission/, "the refusal names the right location");
+      const d = await untouched(() => edit("noInventory", { unitCost: 7, expectedUnitCost: s.refA, declarerId: d1 }, { name: "renamed" })); assert.ok(refused(d), JSON.stringify(d)); assert.match(String(d.error ?? d.thrown), /Declarer Stock price needs the Inventory edit permission/, "the refusal names the right location");
     });
     test("7 inventory:edit but NO products:edit: cannot edit the product, so cannot reach the price either", async (t) => {
       if (!ready) return t.skip(skip);
@@ -196,9 +198,9 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
     test("10 a repeated identical save writes ONE event, not two (duplicate / no-op guard)", async (t) => {
       if (!ready) return t.skip(skip);
       const s = await state(); const e0 = (await events()).length;
-      assert.ok((await edit("admin", { unitCost: 3_000, expectedUnitCost: s.b, declarerId: d2 })).ok);
-      const again = await edit("admin", { unitCost: 3_000, expectedUnitCost: s.b, declarerId: d2 }); assert.ok(!again.ok, "the second identical submit is refused (duplicate guard)");
-      const again2 = await edit("admin", { unitCost: 3_000, expectedUnitCost: 3_000, declarerId: d2 }); assert.ok(!again2.ok, "a form opened on a cost that is not the layer cost is refused");
+      assert.ok((await edit("admin", { unitCost: 3_000, expectedUnitCost: s.refB, declarerId: d2 })).ok);
+      const again = await edit("admin", { unitCost: 3_000, expectedUnitCost: s.refB, declarerId: d2 }); assert.ok(!again.ok, "the second identical submit is refused (duplicate guard)");
+      const again2 = await edit("admin", { unitCost: 3_000, expectedUnitCost: 3_000, declarerId: d2 }); assert.ok(!again2.ok, "a form opened on a price that is not the current reference price is refused");
       assert.equal((await events()).length, e0 + 1, "exactly one new event"); assert.equal((await declarerRow(d2)).unitCost, s.b, "the batch cost is unchanged");
     });
   });

@@ -6,6 +6,8 @@ import type { InventoryExportSheet } from "./inventoryExport";
 export type ExportFormat = "csv" | "excel" | "pdf";
 export type DownloadResult = { ok: true } | { ok: false; error: string };
 
+// PDF alignment by what the column holds (2026-11-19): amounts and quantities right-aligned, text left — the same for the 7-column Central table and the 11-column Declarer table.
+export const pdfColumnAlign = (columns: string[]): ("left" | "right")[] => columns.map((c) => (/^(Quantity|Balance|Stock In|Stock Out|Available)\b|Price|Cost|Value/.test(c) ? "right" : "left"));
 export async function downloadSheet(format: ExportFormat, sheet: InventoryExportSheet): Promise<DownloadResult> {
   const res = await fetch("/api/export", {
     method: "POST",
@@ -13,7 +15,7 @@ export async function downloadSheet(format: ExportFormat, sheet: InventoryExport
     body: JSON.stringify({
       format, filename: sheet.filename, title: sheet.title, columns: sheet.columns, rows: sheet.rows,
       ...(format === "csv" ? { csvHeaderLines: sheet.csvHeaderLines } : { subtitle: sheet.subtitle, boldLastRow: true }),
-      ...(format === "pdf" ? { orientation: "landscape", columnAlign: ["left", "left", "right", "left", "right", "right", "left"] } : {}),
+      ...(format === "pdf" ? { orientation: "landscape", columnAlign: pdfColumnAlign(sheet.columns) } : {}),
     }),
   });
   if (!res.ok) {
@@ -36,7 +38,7 @@ const esc = (v: string | number) => String(v).replace(/&/g, "&amp;").replace(/</
 
 // The printable document for a sheet (pure, so it can be inspected): title, the header facts, the full table, the totals row emphasised.
 export function sheetPrintHtml(sheet: InventoryExportSheet): string {
-  const numeric = new Set([2, 4, 5]);
+  const numeric = new Set(pdfColumnAlign(sheet.columns).flatMap((a, i) => (a === "right" ? [i] : [])));
   const head = sheet.columns.map((c, i) => `<th${numeric.has(i) ? ' class="n"' : ""}>${esc(c)}</th>`).join("");
   const last = sheet.rows.length - 1;
   const body = sheet.rows.map((r, ri) => `<tr${ri === last ? ' class="total"' : ""}>${r.map((c, i) => `<td${numeric.has(i) ? ' class="n"' : ""}>${esc(c)}</td>`).join("")}</tr>`).join("");

@@ -116,6 +116,27 @@ export function declarerExtraIn(r: UnitCostRowIn, field: "declarationFee" | "tra
   const mark = known.some((l) => viaFinance(l, currency)) ? FINANCE_MARK : "";
   return (sameAmount(lo, hi) ? unitMoney(lo, currency) : `${unitMoney(lo, currency)} – ${unitMoney(hi, currency)}`) + mark;
 }
+// ---- CURRENT REFERENCE PRICE (2026-11-19) ----
+// What Set New Price sets for a declarer: the latest StockPriceChange (row.priceSet). It is a REFERENCE only — never a batch cost: Purchase Unit Price, Landed Unit Cost and every FIFO layer stay as recorded.
+// Until a reference price has been set the product's reference is its landed unit cost (the figure the row showed before), so the dialog, the table and the detail always agree on ONE "current" figure.
+export type ReferencePriceRow = UnitCostRowIn & { priceSet?: { unitCost: number; currency: string; exchangeRate?: number | null; fallbackRate?: number | null } | null };
+export function declarerReferencePrice(r: Pick<ReferencePriceRow, "unitCost" | "currency" | "priceSet">): { unitCost: number; currency: "CDF" | "USD"; isSet: boolean } {
+  const p = r.priceSet;
+  if (p && Number.isFinite(p.unitCost) && p.unitCost > 0) return { unitCost: p.unitCost, currency: p.currency === "USD" ? "USD" : "CDF", isSet: true };
+  return { unitCost: r.unitCost, currency: r.currency === "USD" ? "USD" : "CDF", isSet: false };
+}
+// The reference price in the selected display currency: its own currency exactly; the other currency at the rate saved with the price record, else the active Finance rate ("*"), else "—" (never invented).
+export function declarerReferencePriceIn(r: ReferencePriceRow, currency: CurrencyCode): { text: string; isSet: boolean; unavailable: boolean } {
+  const ref = declarerReferencePrice(r);
+  if (ref.isSet) {
+    const v = layerValueIn(ref.unitCost, ref.currency, currency, r.priceSet?.exchangeRate ?? null, r.priceSet?.fallbackRate ?? null);
+    if (v == null) return { text: "—", isSet: true, unavailable: true };
+    const fin = ref.currency !== currency && usableRate(r.priceSet?.exchangeRate ?? null) == null;
+    return { text: unitMoney(v, currency) + (fin ? FINANCE_MARK : ""), isSet: true, unavailable: false };
+  }
+  const lc = declarerLandedCostIn(r, currency);
+  return { text: lc.text, isSet: false, unavailable: lc.unavailable };
+}
 export function declarerLandedCostIn(r: UnitCostRowIn, currency: CurrencyCode): { text: string; note: string | null; unavailable: boolean } {
   const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown);
   const unk = r.unknownCostQuantity ?? 0;
@@ -179,22 +200,30 @@ export function buildDeclarerStockExport(opts: {
   const body: (string | number)[][] = rows.map((r) => {
     const v = declarerRowValueIn(r, currency);
     return [
-      r.productName, r.category ?? "—", fmt(r.quantity), r.unit,
+      r.productName, r.category ?? "—", fmt(r.stockIn), fmt(r.stockOut), fmt(r.quantity), r.unit,
       declarerPurchasePriceIn(r, currency).text,
       (() => { const l = declarerLandedCostIn(r, currency); return l.note && /cost layers/.test(l.note) ? `${l.text} — ${l.note.split(" · ").filter((x) => /cost layers/.test(x)).join(" · ")}` : l.text; })(),
+      declarerReferencePriceIn(r, currency).text,
       v.value == null ? "—" : money(v.value, currency),
       r.deficit ? "Deficit" : r.status,
     ];
   });
-  body.push([`TOTAL — ${group.declarerName}`, "", fmt(totalQuantity), "", "", "", totalCell.text, ""]);
+  body.push([`TOTAL — ${group.declarerName}`, "", fmt(rows.reduce((a, r) => a + r.stockIn, 0)), fmt(rows.reduce((a, r) => a + r.stockOut, 0)), fmt(totalQuantity), "", "", "", "", totalCell.text, ""]);
 
   const companyRateRows = rows.filter((r) => declarerRowValueIn(r, currency).basis === "company-rate").length;
   const missingRows = rows.filter((r) => declarerRowValueIn(r, currency).basis === "missing").length;
   const unitPriceUnavailable = rows.filter((r) => declarerPurchasePriceIn(r, currency).unavailable || declarerLandedCostIn(r, currency).unavailable).length;
+  const refUnavailable = rows.filter((r) => declarerReferencePriceIn(r, currency).unavailable).length;
+  const refViaFinance = rows.filter((r) => declarerReferencePriceIn(r, currency).text.endsWith("*")).length;
+  const refUnset = rows.filter((r) => !declarerReferencePriceIn(r, currency).isSet).length;
   const unitPriceConverted = rows.some((r) => (r.layers ?? []).some((l) => l.remaining > 0 && l.currency !== currency));
   const notes = [
     ...(unitPriceConverted ? [`Purchase Unit Price and Landed Unit Cost are shown in ${currency}; batches bought in the other currency are converted at their own saved exchange rate`] : []),
     ...(unitPriceUnavailable > 0 ? [`${unitPriceUnavailable} product${unitPriceUnavailable === 1 ? "" : "s"} have a batch with no saved exchange rate — unit prices shown as —`] : []),
+    "Current Reference Price = the latest Set New Price (a reference only — it never changes Purchase Unit Price, Landed Unit Cost or stock value)",
+    ...(refUnset > 0 ? [`${refUnset} product${refUnset === 1 ? "" : "s"} with no Set New Price record — Current Reference Price shows the Landed Unit Cost`] : []),
+    ...(refViaFinance > 0 ? [`${refViaFinance} Current Reference Price${refViaFinance === 1 ? "" : "s"} marked * converted at the active Finance exchange rate (no saved rate)`] : []),
+    ...(refUnavailable > 0 ? [`${refUnavailable} Current Reference Price${refUnavailable === 1 ? "" : "s"} cannot be converted to ${currency} (no saved or Finance rate) — shown as —`] : []),
     ...(companyRateRows > 0 ? [`${companyRateRows} product${companyRateRows === 1 ? "" : "s"} estimated (no recorded purchase rate)`] : []),
     ...(missingRows > 0 ? [`${missingRows} product${missingRows === 1 ? "" : "s"} cannot be expressed in ${currency} (shown as —)`] : []),
     ...(rows.reduce((a, r) => a + (r.unknownCostQuantity ?? 0), 0) > 0 ? [`${fmt(rows.reduce((a, r) => a + (r.unknownCostQuantity ?? 0), 0))} units have no cost source — counted in Quantity, NOT in Stock Value`] : []),
@@ -211,7 +240,7 @@ export function buildDeclarerStockExport(opts: {
     title: `Declarer Stock — ${group.declarerName}`,
     subtitle: facts.join(" · "),
     csvHeaderLines: csvLines(`Declarer Stock — ${group.declarerName}`, facts),
-    columns: ["Product", "Category", "Quantity", "Unit", `Purchase Unit Price (${currency})`, `Landed Unit Cost (${currency})`, valueHeader, "Status"],
+    columns: ["Product", "Category", "Stock In", "Stock Out", "Balance", "Unit", `Purchase Unit Price (${currency})`, `Landed Unit Cost (${currency})`, `Current Reference Price (${currency})`, valueHeader, "Status"],
     rows: body, productCount: rows.length, totalQuantity, totalValue, currency, scope: single ? "product" : filtered ? "filtered" : "all",
   };
 }

@@ -16,9 +16,11 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // and asks for the new price in the pool's own currency — the currency is shown, never chosen, and
 // no conversion happens here. The server re-reads the current price under the stock lock and
 // refuses a stale dialog (lib/stockPriceChange.ts); this preview is a courtesy, never the rule.
-export default function SetStockPriceModal({ scope, declarerId, declarerName, productId, productName, unit, quantity, currentUnitCost, currency, onClose }: {
+export default function SetStockPriceModal({ scope, declarerId, declarerName, productId, productName, unit, quantity, currentUnitCost, currency, priceIsSet = true, onClose }: {
   scope: "central" | "declarer"; declarerId?: string; declarerName?: string;
   productId: string; productName: string; unit: string; quantity: number; currentUnitCost: number; currency: "CDF" | "USD";
+  // Declarer scope: false = no reference price has been set yet, the current figure is the landed unit cost.
+  priceIsSet?: boolean;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -55,8 +57,8 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
             <div className="review-line"><span className="rl">Product</span><span className="rv">{productName}</span></div>
             <div className="review-line"><span className="rl">Stock</span><span className="rv">{scope === "declarer" ? `Declarer Stock — ${declarerName}` : "Central Stock"}</span></div>
             <div className="review-line"><span className="rl">On hand</span><span className="rv num">{fmt(quantity)} {unit}</span></div>
-            <div className="review-line"><span className="rl">Current price</span><span className="rv num">{unitMoney(currentUnitCost, currency)}</span></div>
-            <div className="review-line"><span className="rl">Current stock value</span><span className="rv num">{money(quantity * currentUnitCost, currency)}</span></div>
+            <div className="review-line"><span className="rl">{scope === "declarer" ? (priceIsSet ? "Current reference price" : "Current reference (landed cost)") : "Current price"}</span><span className="rv num">{unitMoney(currentUnitCost, currency)}</span></div>
+            {scope === "central" && <div className="review-line"><span className="rl">Current stock value</span><span className="rv num">{money(quantity * currentUnitCost, currency)}</span></div>}
           </div>
           <label className="field-label" htmlFor="set-stock-price-value" style={{ marginTop: 14 }}>New price per {unit || "unit"} ({currency})</label>
           <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span>
@@ -65,7 +67,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
               onKeyDown={(e) => { if (e.key === "Enter" && canSave) save(); }} /></div>
           {inputError && <p className="txf-error" style={{ marginTop: 6 }}>{inputError}</p>}
           {unchanged && <p className="t-sub" style={{ marginTop: 6 }}>That is already the current price.</p>}
-          {!inputError && !unchanged && next > 0 && (
+          {scope === "central" && !inputError && !unchanged && next > 0 && (
             <div className="review-block" style={{ marginTop: 12, marginBottom: 0 }}>
               <div className="review-line"><span className="rl">New stock value</span><span className="rv num" style={{ fontWeight: 700 }}>{money(quantity * next, currency)}</span></div>
               <div className="review-line"><span className="rl">Change</span><span className="rv num">{(next - currentUnitCost >= 0 ? "+" : "−") + money(Math.abs(quantity * (next - currentUnitCost)), currency)}</span></div>
@@ -76,7 +78,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
           <p className="t-sub" style={{ marginTop: 10 }}>
             {scope === "central"
               ? "The units on hand are carried at the new price from today; later receipts average against it. Purchases, dispatches and balances are not changed."
-              : "This records the price for reference only. Declarer Stock keeps each purchase batch's original cost (FIFO), so the stock value does not change. Purchases, dispatches and balances are not changed."}
+              : "This updates the current reference price shown for this product. Each purchase batch keeps its original purchase price and landed cost (FIFO), so the stock value does not change. Purchases, dispatches and balances are not changed."}
           </p>
           {error && <p className="txf-error" style={{ marginTop: 10 }}>{error}</p>}
         </div>
