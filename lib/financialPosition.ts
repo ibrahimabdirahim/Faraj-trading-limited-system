@@ -10,17 +10,6 @@ import { validRate } from "./rateResolution";
 
 export type FpAccount = { name: string; cdf: number };
 
-// MANAGEMENT EXPOSURE of one party category (owner decision 2026-11-17, General Report): the four numbers side by side, never mixed.
-//   accountingUsd   — the saved-rate USD balance (= the detailed account report's total; unchanged)
-//   unconvertedCdf  — the CDF with no saved rate (kept in CDF in the accounts)
-//   estimatedUsd    — that CDF at the ACTIVE Finance → Exchange Rate (marked ≈ — an estimate, never an accounting balance); null when no valid Finance rate exists
-//   consolidatedUsd — accountingUsd + estimatedUsd, a management value shown separately (= accountingUsd alone when nothing could be estimated)
-export type PartyManagement = { accountingUsd: number; unconvertedCdf: number; estimatedUsd: number | null; consolidatedUsd: number; stillUnconvertedCdf: number; accounts: FpAccount[]; financeRate: number | null };
-export function partyManagement(p: { usd: number; unconvertedCdf: number; accounts?: FpAccount[] }, financeRate: number | null | undefined): PartyManagement {
-  const v = partyUsd(p, financeRate);
-  return { accountingUsd: p.usd + 0, unconvertedCdf: p.unconvertedCdf + 0, estimatedUsd: p.unconvertedCdf === 0 ? 0 : (v.unconvertedCdf === 0 ? v.fallbackUsd : null), consolidatedUsd: v.usd, stillUnconvertedCdf: v.unconvertedCdf,
-    accounts: (p.accounts ?? []).filter((a) => a.cdf !== 0), financeRate: validRate(financeRate) };
-}
 export type PartyInput = { usd: number; unconvertedCdf: number; accounts?: FpAccount[] };
 export type FpRow = {
   key: "cash" | "suppliers" | "branches" | "customers" | "declarers" | "transport";
@@ -87,17 +76,3 @@ export function buildFinancialPositionUsd(input: FinancialPositionInput): Financ
   };
 }
 
-// The one wording of the General Report's management view — the screen card, Print / PDF / Excel / CSV all describe the same four numbers with the same labels. Estimates carry "≈"; nothing here is an accounting balance.
-export const MGMT_LABELS = { accounting: "Accounting USD Balance", unconverted: "Unconverted CDF", estimated: "Estimated USD Equivalent", consolidated: "Consolidated USD Management Value" } as const;
-export const PARTY_LABELS = { suppliers: "Suppliers", branches: "Branches", customers: "Customers", declarers: "Declarers" } as const;
-export type PartyKey = keyof typeof PARTY_LABELS;
-export function managementExposureLines(m: Record<PartyKey, PartyManagement>, keys: PartyKey[], fmt: { usd: (n: number) => string; cdf: (n: number) => string }): string[] {
-  const rate = keys.map((k) => m[k].financeRate).find((r) => r != null) ?? null;
-  const head = `Management view of the party rows (estimates marked ≈ are NOT accounting balances; the rows above stay the saved-rate accounting balances) — ${rate ? `Finance → Exchange Rate ${rate.toLocaleString("en-US")} CDF per USD` : "no valid Finance → Exchange Rate is set, so unconverted CDF cannot be estimated"}`;
-  const lines = keys.map((k) => {
-    const v = m[k]; const who = v.accounts.slice(0, 6).map((a) => `${a.name} ${fmt.cdf(a.cdf)}`).join(", ") + (v.accounts.length > 6 ? ` +${v.accounts.length - 6} more` : "");
-    return `${PARTY_LABELS[k]}: ${MGMT_LABELS.accounting} ${fmt.usd(v.accountingUsd)} · ${MGMT_LABELS.unconverted} ${v.unconvertedCdf === 0 ? "none" : fmt.cdf(v.unconvertedCdf)} · ${MGMT_LABELS.estimated} ${v.estimatedUsd == null ? "— (no Finance rate — NOT CONVERTED)" : v.unconvertedCdf === 0 ? "none" : `≈ ${fmt.usd(v.estimatedUsd)}`} · ${MGMT_LABELS.consolidated} ${fmt.usd(v.consolidatedUsd)}${who ? ` — accounts: ${who}` : ""}`;
-  });
-  const tot = keys.reduce((a, k) => a + m[k].consolidatedUsd, 0), acc = keys.reduce((a, k) => a + m[k].accountingUsd, 0);
-  return [head, ...lines, `All shown parties: ${MGMT_LABELS.accounting} ${fmt.usd(acc)} · ${MGMT_LABELS.consolidated} ${fmt.usd(tot)}`];
-}

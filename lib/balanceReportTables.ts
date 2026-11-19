@@ -5,8 +5,9 @@
 // dispatches to these exact functions, and scripts/reconcile-account-balances.ts calls them
 // directly from a plain Node process — one implementation, two callers, no second formula.
 // `import type` from ./reports is erased at compile time, so it creates no runtime dependency.
-import { getSuppliersWithBalances, getBranchesWithGoodsBalances, startOfToday, addDays } from "./metrics";
-import { getCustomersWithBalances } from "./customers";
+import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, startOfToday, addDays } from "./metrics";
+import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
+import { getActiveFinanceRate, convertForReporting } from "./rateResolution";
 import { fmtDate, fmtUsdCell, fmtCdfCell } from "./format";
 import { getConfiguredTimezone } from "./timezone";
 import type { ReportFilters, ReportTableBase } from "./reports";
@@ -36,24 +37,32 @@ export function rangeLabel(from: Date, to: Date): string {
 // Where the General Report keeps a CDF amount OUT of its USD figure because no historical exchange rate was stored for it (2026-11-04), the detailed report names
 // it here instead — in the subtitle, so the screen, Print, PDF, Excel and CSV all carry it. The CDF column always keeps the full amount; nothing is hidden or
 // guessed. "" when nothing is unconverted.
-export function unconvertedCdfNote(rows: { name: string; unconvertedCdf: number }[]): string {
+// 2026-11-19: this is where the party's own report carries the conversion information (the General Report's separate Management USD Exposure table is gone): the unconverted CDF named per account, and its ≈ ESTIMATE at
+// the active Finance → Exchange Rate (marked ≈, never an accounting balance, never added to the USD column or Total) — or "NOT CONVERTED" when no Finance rate exists.
+export function unconvertedCdfNote(rows: { name: string; unconvertedCdf: number }[], financeRate: number | null = null): string {
   const hit = rows.filter((r) => Math.round(r.unconvertedCdf) !== 0);
   if (hit.length === 0) return "";
+  const totalCdf = hit.reduce((a, r) => a + r.unconvertedCdf, 0); const est = convertForReporting(totalCdf, "CDF", "USD", null, financeRate);
+  const estimate = est.value == null ? ` — NOT CONVERTED: no active Finance exchange rate, so this CDF is excluded from every USD figure` : ` — estimate: ${Math.round(totalCdf).toLocaleString("en-US")} FC ≈ ${fmtUsdCell(est.value)} at the active Finance exchange rate ${financeRate!.toLocaleString("en-US")} FC per $1 (≈ an estimate, not an accounting balance; not in the USD column or Total)`;
   const list = hit.slice(0, 6).map((r) => `${r.name} ${Math.round(r.unconvertedCdf).toLocaleString("en-US")} FC`).join(", ") + (hit.length > 6 ? ` +${hit.length - 6} more` : "");
-  return ` — CDF with no stored exchange rate (in the CDF column only, not converted to USD in this report; the General Report and Dashboard Financial Position value it at the active Finance exchange rate, or list it as unconverted when none is set): ${list}`;
+  return ` — CDF with no stored exchange rate (in the CDF column only, not converted to USD in this report): ${list}${estimate}`;
 }
 
 export async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const balances = (await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
-  const columns = ["Supplier", "Outstanding USD", "Outstanding CDF"];
+  // A selected period (the General Report's View passes it): the balance AS OF the period's last day — the same getSupplierBalancesAsOf the General Report row uses. No period: the live balance.
+  const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
+  const balances = (ranged ? await getSupplierBalancesAsOf(ranged.to) : await getSuppliersWithBalances()).filter((b) => !filters.supplierId || b.id === filters.supplierId);
+  const financeRate = await getActiveFinanceRate();
+  const columns = ["Supplier", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
   const rows = balances.map((b) => [b.name, b.balanceUsd, b.balanceCdf]);
   const rowIds = balances.map((b) => b.id);
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Faraj owes the supplier${unconvertedCdfNote(balances)}`,
-    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
+    subtitle: `${ranged ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period` : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} — Negative = Faraj owes the supplier${unconvertedCdfNote(balances, financeRate)}`,
+    ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+    resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };
 }
 
@@ -74,8 +83,10 @@ export async function outstandingBalanceTable(filters: ReportFilters): Promise<R
 // 2026-09-18 `2*opening - balance` mirroring is removed): POSITIVE = the customer owes Faraj (lib/accountSigns.ts), the
 // same number the Customers list, the customer's own Statement and the General Report show.
 export async function customerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const balances = (await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
-  const columns = ["Customer", "Outstanding USD", "Outstanding CDF"];
+  const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined; // the General Report View's period → the balance AS OF its last day (getCustomerBalancesAsOf)
+  const balances = (ranged ? await getCustomerBalancesAsOf(ranged.to) : await getCustomersWithBalances()).filter((c) => !filters.customerId || c.id === filters.customerId);
+  const financeRate = await getActiveFinanceRate();
+  const columns = ["Customer", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
   const outstanding = balances.map((c) => ({ cdf: c.balanceCdf, usd: c.balanceUsd }));
   const rows = balances.map((c, i) => [c.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
   const rowIds = balances.map((c) => c.id);
@@ -84,9 +95,10 @@ export async function customerBalanceTable(filters: ReportFilters): Promise<Repo
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   return {
     slug: "customer-balance", title: "Customer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = customer owes Faraj, Negative = Faraj owes the customer${unconvertedCdfNote(balances)}`,
-    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
+    subtitle: `${ranged ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period` : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} — Positive = customer owes Faraj, Negative = Faraj owes the customer${unconvertedCdfNote(balances, financeRate)}`,
+    ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+    resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };
 }
 
@@ -115,6 +127,7 @@ export async function branchSettlementTable(filters: ReportFilters): Promise<Rep
   const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
   let balances = await getBranchesWithGoodsBalances(filters.branchIds, ranged, filters.includeInactive);
   if (filters.branchId) balances = balances.filter((b) => b.id === filters.branchId);
+  const financeRate = await getActiveFinanceRate();
   const columns = ["Branch", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
   const outstanding = balances.map((b) => ({ cdf: b.balanceCdf, usd: b.balanceUsd }));
   const rows = balances.map((b, i) => [b.name, fmtUsdCell(outstanding[i].usd), fmtCdfCell(outstanding[i].cdf)]);
@@ -124,11 +137,11 @@ export async function branchSettlementTable(filters: ReportFilters): Promise<Rep
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   const baseSubtitle = (ranged
     ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period — Positive = branch owes Faraj, Negative = Faraj owes the branch`
-    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = branch owes Faraj, Negative = Faraj owes the branch`) + unconvertedCdfNote(balances);
+    : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = branch owes Faraj, Negative = Faraj owes the branch`) + unconvertedCdfNote(balances, financeRate);
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,
-    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
+    ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
     resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };

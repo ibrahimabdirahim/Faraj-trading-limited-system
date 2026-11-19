@@ -89,6 +89,16 @@ export type GeneralReportScope = {
 
 export const BALANCE_ROWS_LABEL = "Suppliers/Branches/Customers/Declarers";
 export const TODAY_ROWS_LABEL = "Central Stock/Declarer Stock/Cash/Transport";
+// The rows that are ALWAYS the live (current) figure — no historical reconstruction exists for them (2026-11-19 investigation, docs/FARAJ_OS_SYSTEM_CONTEXT.md): stock quantities and costs are current-state readers, Cash is the
+// current Available Cash (the Faraj Cash Flow worksheet below offers any explicit date range separately), and Transport is the Drivers List's current balance. Expenses is NOT in this list: it is the Ending Balance as at the period end.
+export const LIVE_ROW_KEYS = ["centralStock", "declarerStock", "cash", "transport"] as const;
+// The one sentence that tells a reader which rows do NOT follow a selected period (null when no period is selected — then every row is "as of today"). Shown on screen and carried into every export's notes, so a live figure is never
+// mistaken for the selected historical period.
+export function generalReportBasisNote(period: GeneralReportPeriod | null, todayLabel: string): string {
+  const base = "Reporting basis: Suppliers, Branches, Customers, Declarers and Expenses reflect closing balances as of the selected period end. Central Stock, Declarer Stock, Cash and Transport show LIVE current balances because historical as-of reporting is not currently supported for these features.";
+  if (!period) return base;
+  return `Selected period ${generalReportPeriodLabel(period)} (closing ${formatBusinessDate(period.to)}; LIVE figures as of ${todayLabel}). ${base}`;
+}
 
 // One sentence, no " — " (it travels inside the exported "Period:" line): which rows, how much
 // CDF (signed, in each row's own account convention), and why. Each amount appears exactly once.
@@ -108,7 +118,7 @@ export function describeGeneralReportScope(period: GeneralReportPeriod | null, t
   const rateNote = missingRateNote(unconverted);
   if (!period) {
     const balanceNote = `${BALANCE_ROWS_LABEL}: current balances as of today (${todayLabel})`;
-    const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}); Expenses: all approved expenses`;
+    const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}); Expenses: ending balance as of today`;
     return {
       periodText: `as of ${todayLabel}`,
       subtitle: `Current financial and inventory position — as of ${todayLabel}`,
@@ -121,7 +131,7 @@ export function describeGeneralReportScope(period: GeneralReportPeriod | null, t
   const balanceNote = single
     ? `${BALANCE_ROWS_LABEL}: closing balances as at the end of ${closing} (single date)`
     : `${BALANCE_ROWS_LABEL}: closing balances as at the end of ${closing} (selected period ${label}; the start date does not change a closing balance)`;
-  const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}), not scoped to the selected period; Expenses: approved expenses dated ${label}`;
+  const todayNote = `${TODAY_ROWS_LABEL}: as of today (${todayLabel}), not scoped to the selected period; Expenses: ending balance as at ${closing}`;
   return { periodText: label, subtitle: `${BALANCE_ROWS_LABEL} — ${label}`, balanceNote, todayNote, closingLabel: closing, rateNote };
 }
 

@@ -45,6 +45,7 @@ export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[])
       if (data.section === "head" || !numericCols.includes(data.column.index)) return;
       const raw = String(data.cell.raw);
       if (data.section === "foot") {
+        data.cell.styles.halign = "right"; // footStyles would otherwise left-align a numeric total under right-aligned figures
         const parts = splitCurrencyParts(raw);
         if (parts) {
           data.cell.text = parts.map(() => "");
@@ -62,6 +63,9 @@ export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[])
     },
   };
 }
+
+// The built-in PDF font has no "→" glyph (it printed as a garbled letter-spaced character): say "to" in the PDF only.
+const pdfSafe = (t: string) => t.replace(/\s*→\s*/g, " to ");
 
 const HEADER_H = 34;
 const META_H = 26;
@@ -114,7 +118,7 @@ function drawHeader(doc: jsPDF, opts: { brand: [number, number, number]; setting
   doc.setFontSize(7.5);
   doc.setTextColor(...mutedColor);
   doc.text(`As of: ${formatLocalDate(table.generatedAt, tz)}`, rightX, 16, { align: "right" });
-  doc.text(`Period: ${table.reportingPeriod}`, rightX, 21, { align: "right" });
+  doc.text(`Period: ${pdfSafe(table.reportingPeriod)}`, rightX, 21, { align: "right" });
   doc.text(`Filters: ${filterLabel || "Both currencies"}`, rightX, 26, { align: "right" });
 
   doc.setDrawColor(...brand);
@@ -308,7 +312,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ type: st
     if ((table.notes?.length ?? 0) > 0) {
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...muted);
       for (const note of table.notes!) {
-        const wrapped = doc.splitTextToSize(note, pageWidth - 20) as string[];
+        const wrapped = doc.splitTextToSize(pdfSafe(note), pageWidth - 20) as string[];
         if (y + wrapped.length * 3.6 > pageHeight - FOOTER_RESERVE) { doc.addPage(); drawHeader(doc, headerOpts); y = topMargin; doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...muted); }
         doc.text(wrapped, 10, y); y += wrapped.length * 3.6 + 1.5;
       }

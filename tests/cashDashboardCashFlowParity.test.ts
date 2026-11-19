@@ -197,7 +197,7 @@ describe("B. every current-cash screen resolves the same window and the same sou
       for (const l of links) assert.equal(l, "/reports/operations?slug=cash&auto=1");
     }
     const ws = codeOnly(read("components/reports/ReportWorkspaceClient.tsx"));
-    assert.match(ws, /useState<ReportFilterState>\(EMPTY_FILTERS\)/);
+    assert.match(ws, /useState<ReportFilterState>\(\{ \.\.\.EMPTY_FILTERS, from: initialFrom \?\? "", to: initialTo \?\? "" \}\)/);
     assert.match(ws, /if \(!autoGenerate \|\| autoFired\.current\) return;\s*autoFired\.current = true;\s*handleGenerate\(/);
     const cashTable = codeOnly(read("lib/reports.ts"));
     assert.match(cashTable, /if \(defaulted && !filters\.branchId && !filters\.supplierId\) \{[\s\S]{0,400}from = window\.from \?\? undefined;\s*to = window\.to;/, "no filters → the canonical window");

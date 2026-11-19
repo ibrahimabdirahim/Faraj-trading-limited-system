@@ -2,10 +2,8 @@ import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getCanonicalCashWindow, getCashHistorical, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
 import { getExpenseCategoryBalances, getExpenseEndingBalanceBreakdown } from "./expenses";
-import { getActiveFinanceRate } from "./rateResolution";
 import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "./cashReportLabels";
 import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, companyExpenseNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
-import { managementExposureLines } from "./financialPosition";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -14,12 +12,13 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "./cu
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel, unconvertedCdfNote } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
-import { describeGeneralReportScope, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
+import { describeGeneralReportScope, generalReportBasisNote, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { centralLandedValue, centralTotal } from "./centralStockDisplay";
 import { getDriversOutstandingHistorical } from "./drivers";
 import { getTransportPayableRows, transportNumber } from "./transport";
-import { getDeclarerStockByDeclarer, getDeclarersWithBalances } from "./declarers";
+import { getDeclarerStockByDeclarer, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
+import { getActiveFinanceRate } from "./rateResolution";
 import { declarerRowValueIn } from "./inventoryExport";
 
 // Distinguishes "requested a branch you're not authorized for" from every other error inside
@@ -560,8 +559,8 @@ async function generalTable(filters: ReportFilters): Promise<ReportTableBase> {
   return {
     slug: "general", title: "Faraj General Report", subtitle: scope.subtitle,
     generatedAt: new Date(), columns, rows, totals: ["Variance", fmtUsdCell(usd.variance)], numericCols: [1],
-    // 2026-11-17: the separate management view of the party rows (Accounting USD / Unconverted CDF / ≈ Estimated USD / Consolidated USD) — never part of the rows or the Variance above.
-    notes: managementExposureLines(usd.management, ["suppliers", "branches", "customers", "declarers"], { usd: fmtUsdCell, cdf: fmtCdfCell }),
+    // The reporting-basis note (screen, Print, PDF, Excel and CSV all carry this one sentence): which rows are period closing balances and which are LIVE current figures. With a period it is prefixed by the period.
+    notes: [generalReportBasisNote(period, todayLabel)],
     resolvedFrom: range?.from, resolvedTo: range?.to,
   };
 }
@@ -1799,16 +1798,19 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
 // Balance only; full detail (opening balance, fees, payments, running balance) stays on that
 // declarer's own Statement of Account, reachable per-row via `rowIds` (this row's declarerId).
 async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
-  const balances = (await getDeclarersWithBalances()).filter((d) => !filters.declarerId || d.id === filters.declarerId);
-  const columns = ["Declarer", "Outstanding USD", "Outstanding CDF"];
+  const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined; // the General Report View's period → the balance AS OF its last day (getDeclarerBalancesAsOf)
+  const balances = (ranged ? await getDeclarerBalancesAsOf(ranged.to) : await getDeclarersWithBalances()).filter((d) => !filters.declarerId || d.id === filters.declarerId);
+  const financeRate = await getActiveFinanceRate();
+  const columns = ["Declarer", ranged ? "Closing Balance USD" : "Outstanding USD", ranged ? "Closing Balance CDF" : "Outstanding CDF"];
   const rows = balances.map((d) => [d.name, d.balanceUsd, d.balanceCdf]);
   const rowIds = balances.map((d) => d.id);
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "declarer-balance", title: "Declarer Balance Report",
-    subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Negative = Declarer owes us, Positive = We owe Declarer${unconvertedCdfNote(balances)}`,
-    ...(unconvertedCdfNote(balances) ? { notes: [unconvertedCdfNote(balances).replace(/^ — /, "")] } : {}),
+    subtitle: `${ranged ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period` : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} — Negative = Declarer owes us, Positive = We owe Declarer${unconvertedCdfNote(balances, financeRate)}`,
+    ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
+    resolvedFrom: ranged?.from, resolvedTo: ranged?.to,
   };
 }
 

@@ -60,29 +60,14 @@ describe("wiring guards", () => {
   });
 });
 
-import { partyManagement, managementExposureLines, MGMT_LABELS } from "../lib/financialPosition";
-describe("General Report management view: accounting balance, unconverted CDF, ≈ estimate and consolidated value stay separate", () => {
-  test("saved-rate USD is unchanged; the estimate applies ONLY to the CDF with no saved rate; consolidated = accounting + estimate; with no valid Finance rate nothing is estimated and the CDF stays unconverted", () => {
-    const m = partyManagement({ usd: 4.13, unconvertedCdf: 34_000, accounts: [{ name: "Mama Z", cdf: 34_000 }] }, 2_350);
-    near(m.accountingUsd, 4.13); assert.equal(m.unconvertedCdf, 34_000); near(m.estimatedUsd!, 34_000 / 2_350); near(m.consolidatedUsd, 4.13 + 34_000 / 2_350); assert.equal(m.stillUnconvertedCdf, 0); assert.deepEqual(m.accounts, [{ name: "Mama Z", cdf: 34_000 }]);
-    for (const fb of [null, 0, undefined]) { const n = partyManagement({ usd: -7, unconvertedCdf: -500_000 }, fb as number | null); near(n.accountingUsd, -7); assert.equal(n.estimatedUsd, null); near(n.consolidatedUsd, -7); assert.equal(n.stillUnconvertedCdf, -500_000); }
-    const clean = partyManagement({ usd: 10, unconvertedCdf: 0 }, 2_350); assert.equal(clean.estimatedUsd, 0); near(clean.consolidatedUsd, 10);
+describe("2026-11-19: the Management USD Exposure section is completely removed from the General Report", () => {
+  test("no heading, table, labels, notes, helper or data field remains anywhere (screen, print, PDF, Excel, CSV, summary, reconciliation)", () => {
+    for (const f of ["components/reports/ManagementDashboard.tsx", "lib/reports.ts", "lib/managementSummary.ts", "lib/financialPosition.ts", "lib/systemReconciliation.ts", "components/reports/ReportDocument.tsx", "app/api/reports/[type]/pdf/route.ts", "app/api/reports/[type]/excel/route.ts", "app/api/reports/[type]/csv/route.ts"]) {
+      assert.doesNotMatch(code(f), /Management USD Exposure|gr-management-view|MGMT_LABELS|PARTY_LABELS|managementExposureLines|partyManagement|PartyManagement|Accounting USD Balance|Consolidated USD Management Value|Estimated USD Equivalent|consolidatedUsd/, f);
+    }
+    assert.doesNotMatch(code("lib/managementSummary.ts"), /\bmanagement:/); assert.match(code("lib/managementSummary.ts"), /const suppliers = summary\.suppliers\.usd/);
   });
-  test("the exports' lines use the four labels, mark estimates ≈, name the accounts and say NOT CONVERTED when there is no Finance rate", () => {
-    const f = { usd: (n: number) => `$${n.toFixed(2)}`, cdf: (n: number) => `${n} FC` };
-    const m = { suppliers: partyManagement({ usd: -10, unconvertedCdf: -2_350, accounts: [{ name: "Liboi", cdf: -2_350 }] }, 2_350), branches: partyManagement({ usd: 0, unconvertedCdf: 0 }, 2_350), customers: partyManagement({ usd: 1, unconvertedCdf: 4_700 }, null), declarers: partyManagement({ usd: 0, unconvertedCdf: 0 }, 2_350) };
-    const lines = managementExposureLines(m, ["suppliers", "customers"], f).join("\n");
-    for (const l of Object.values(MGMT_LABELS)) assert.ok(lines.includes(l), l); assert.match(lines, /≈ \$-1\.00/); assert.match(lines, /accounts: Liboi -2350 FC/); assert.match(lines, /NOT CONVERTED/);
-  });
-  test("the on-screen card and the exports share the labels; the Accounting rows and Variance are untouched (the card sits beside, never inside, the sheet)", () => {
-    const comp = read("components/reports/ManagementDashboard.tsx"); assert.match(comp, /MGMT_LABELS\.accounting/); assert.match(comp, /data-testid="gr-management-view"/); assert.match(code("lib/reports.ts"), /notes: managementExposureLines\(usd\.management/);
-    assert.match(code("lib/managementSummary.ts"), /const suppliers = summary\.suppliers\.usd/);
-  });
-});
-
-describe("exports carry the General Report's management view (screen = Print = PDF = Excel = CSV)", () => {
-  test("every export surface renders table.notes", () => {
-    assert.match(code("components/reports/ReportDocument.tsx"), /table\.notes!\.map\(/); assert.match(code("app/api/reports/[type]/pdf/route.ts"), /for \(const note of table\.notes!\)/);
-    assert.match(code("app/api/reports/[type]/excel/route.ts"), /for \(const note of table\.notes!\)/); assert.match(code("app/api/reports/[type]/csv/route.ts"), /table\.notes \?\? \[\]/);
+  test("the Dashboard's Financial Position still values the party CDF with no saved rate at the Finance rate (≈) through partyUsd — that Dashboard feature is untouched", () => {
+    assert.match(code("lib/financialPosition.ts"), /export function partyUsd/); assert.match(code("lib/financialPosition.ts"), /buildFinancialPositionUsd/);
   });
 });

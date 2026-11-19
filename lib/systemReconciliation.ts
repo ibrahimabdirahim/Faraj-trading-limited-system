@@ -68,17 +68,11 @@ export async function buildReconciliationMatrix(): Promise<ReconRow[]> {
   // ---- Financial Position (USD): the Dashboard's consolidated USD rows vs the General Report's own USD rows (same valuation: saved rate → Finance fallback → unconverted)
   const fpRow = (k: string) => o.financialPosition.rows.find((r) => r.key === k)?.usd ?? 0;
   row("Financial Position — Cash (USD)", "USD", { dashboard: fpRow("cash"), summary: general.cash });
-  // Four DIFFERENT measures per party, never forced equal: (1) actual saved-rate ACCOUNTING USD (module = detailed report = General Report row — compared above), (2) the UNCONVERTED native CDF (no saved rate),
-  // (3) the ≈ ESTIMATED USD at the active Finance rate, (4) the CONSOLIDATED USD management value = (1) + (3). The General Report's management view and the Dashboard Financial Position must agree on (2)–(4).
+  // The Dashboard's Financial Position is a separate consolidated valuation (it also values the party CDF that has no saved rate at the active Finance rate, marked ≈); the General Report's party rows stay the saved-rate
+  // accounting balances (= their detailed reports). Their difference is exactly the Financial Position's labelled fallback amounts — checked in the Net Position row below.
   const fpRowOf = (k: string) => o.financialPosition.rows.find((r) => r.key === k)!;
-  for (const [k, label] of [["suppliers", "Supplier"], ["branches", "Branch"], ["customers", "Customer"], ["declarers", "Declarer"]] as const) {
-    const g = general.management[k]; const f = fpRowOf(k);
-    row(`${label} — Consolidated USD management value (accounting + ≈ estimate)`, "USD", { dashboard: f.usd, summary: g.consolidatedUsd });
-    row(`${label} — Estimated USD equivalent ≈ (Finance rate, CDF with no saved rate)`, "USD", { dashboard: f.fallbackUsd, summary: g.estimatedUsd ?? 0 });
-    row(`${label} — CDF with no saved rate (unconverted native)`, "CDF", { dashboard: f.fallbackCdf !== 0 || f.unconvertedCdf === 0 ? f.fallbackCdf : f.unconvertedCdf, summary: g.unconvertedCdf });
-  }
   row("Financial Position — Transport Payable (USD)", "USD", { dashboard: fpRow("transport"), summary: general.transport });
-  row("Financial Position — Net Position (USD)", "USD", { dashboard: o.financialPosition.net, summary: general.cash + general.suppliers + general.branches + general.customers + general.declarers + general.transport + (["suppliers", "branches", "customers", "declarers"] as const).reduce((a, k) => a + (general.management[k].estimatedUsd ?? 0), 0) });
+  row("Financial Position — Net Position (USD)", "USD", { dashboard: o.financialPosition.net, summary: general.cash + general.suppliers + general.branches + general.customers + general.declarers + general.transport + (["suppliers", "branches", "customers", "declarers"] as const).reduce((a, k) => a + fpRowOf(k).fallbackUsd, 0) });
 
   // ---- stock
   const central = await getCentralBranch(); const centralRows = central ? ((await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? []) : [];

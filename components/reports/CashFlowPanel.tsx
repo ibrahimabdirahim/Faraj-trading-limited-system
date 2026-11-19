@@ -120,10 +120,10 @@ export default function CashFlowPanel({
           </button>
         )}
       </div>
-      <div style={{ textAlign: "center", fontSize: 11, color: "var(--muted)", marginTop: -8, marginBottom: 6 }}>
-        FROM: {shown.from ? ddmmyyyy(shown.from) : "—"} &nbsp;&nbsp; TO: {ddmmyyyy(shown.to)}
+      <div className="cash-window-date" data-testid="cash-window-date">
+        Reporting date: FROM {shown.from ? ddmmyyyy(shown.from) : "the beginning"} · TO {ddmmyyyy(shown.to)}
       </div>
-      <div className="cash-window-mode" data-mode={isCurrent ? "current" : "custom"} style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10, fontSize: 11.5 }}>
+      <div className="cash-window-mode" data-mode={isCurrent ? "current" : "custom"} style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
         <span className={`tag ${isCurrent ? "good" : "warn"}`} style={{ textTransform: "uppercase" }}>{isCurrent ? CASH_REPORT_CURRENT_LABEL : CASH_REPORT_CUSTOM_LABEL}</span>
         <span style={{ color: "var(--text-2)" }}>
           {isCurrent
@@ -143,17 +143,17 @@ export default function CashFlowPanel({
         <div style={{ padding: "16px 0", textAlign: "center", color: "var(--muted)", fontSize: 12.5 }}>{loading ? "Loading…" : "No cash movement for the selected period."}</div>
       ) : (
         <div className="mgmt-table-scroll">
-          <table className="mgmt-worksheet">
+          <table className="mgmt-worksheet cashflow-table">
             <thead>
               <tr>
                 <th>Date</th>
                 <th className="mgmt-desc-col">Description</th>
-                <th className="num">Debit USD</th>
-                <th className="num">Debit CDF</th>
-                <th className="num">Credit USD</th>
-                <th className="num">Credit CDF</th>
-                <th className="num">Balance USD</th>
-                <th className="num">Balance CDF</th>
+                <th className="num cf-debit">Debit USD</th>
+                <th className="num cf-debit">Debit CDF</th>
+                <th className="num cf-credit">Credit USD</th>
+                <th className="num cf-credit">Credit CDF</th>
+                <th className="num cf-bal">Balance USD</th>
+                <th className="num cf-bal">Balance CDF</th>
               </tr>
             </thead>
             <tbody>
@@ -161,20 +161,20 @@ export default function CashFlowPanel({
                 <tr key={i}>
                   <td>{fmtDate(r.date)}</td>
                   <td className="mgmt-desc-col">{r.description || r.type}</td>
-                  <td className="num">{cell(r.inUsd, 2)}</td>
-                  <td className="num">{cell(r.inCdf, 0)}</td>
-                  <td className="num">{cell(r.outUsd, 2)}</td>
-                  <td className="num">{cell(r.outCdf, 0)}</td>
-                  <td className="num" style={{ fontWeight: 650 }}>{balCell(r.balanceUsd, 2)}</td>
-                  <td className="num" style={{ fontWeight: 650 }}>{balCell(r.balanceCdf, 0)}</td>
+                  <td className="num cf-debit">{cell(r.inUsd, 2)}</td>
+                  <td className="num cf-debit">{cell(r.inCdf, 0)}</td>
+                  <td className="num cf-credit">{cell(r.outUsd, 2)}</td>
+                  <td className="num cf-credit">{cell(r.outCdf, 0)}</td>
+                  <td className="num cf-bal">{balCell(r.balanceUsd, 2)}</td>
+                  <td className="num cf-bal">{balCell(r.balanceCdf, 0)}</td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
               <tr className="mgmt-worksheet-total-row">
                 <td colSpan={6}>{isCurrent ? "Cash at Hand" : `Closing balance — ${CASH_REPORT_CUSTOM_LABEL.toLowerCase()} (not Available Cash)`}</td>
-                <td className="num">{last ? balCell(last.balanceUsd, 2) : "0.00"}</td>
-                <td className="num">{last ? balCell(last.balanceCdf, 0) : "0"}</td>
+                <td className="num cf-bal">{last ? balCell(last.balanceUsd, 2) : "0.00"}</td>
+                <td className="num cf-bal">{last ? balCell(last.balanceCdf, 0) : "0"}</td>
               </tr>
             </tfoot>
           </table>

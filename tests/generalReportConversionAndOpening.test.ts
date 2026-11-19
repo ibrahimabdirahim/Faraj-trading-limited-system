@@ -316,7 +316,7 @@ describe("5/7/8. General Report — every balance row reconciles, and its unconv
           // 2026-10-01 simplification: the heading and exports carry only the period; the stored-rate
           // residual is still computed and exposed on GeneralReportUsd (backend diagnostics).
           const stored = unconvertedEntries(usd).filter((e) => e.reason === "stored" && Math.round(e.cdf) !== 0);
-          assert.ok((table.notes ?? []).every((n) => /^(Management view|Suppliers:|Branches:|Customers:|Declarers:|All shown parties:)/.test(n)), "2026-11-17: the only notes are the separate management view of the party rows"); assert.doesNotMatch(table.subtitle, /exchange rate/);
+          assert.ok((table.notes ?? []).every((n) => /^(Management view|Suppliers:|Branches:|Customers:|Declarers:|All shown parties:|Selected period |Reporting basis:)/.test(n)), "2026-11-19: the only notes are the party-row notes and (with a period) the live/period basis note"); assert.doesNotMatch(table.subtitle, /exchange rate/);
           if (stored.length > 0) {
             const note = missingRateNote(unconvertedEntries(usd))!;
             assert.match(note, new RegExp(`\\(${UNCONVERTED_REASON_TEXT.stored.replace(/[()]/g, "\\$&")}\\)`));

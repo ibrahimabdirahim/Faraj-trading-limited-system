@@ -4,7 +4,7 @@ import { getManagementSummary, getGeneralReportUsd } from "@/lib/managementSumma
 import { getCashLedger, getCanonicalCashWindow } from "@/lib/metrics";
 import { describeCashWindow } from "@/lib/cashWindow";
 import { parseReportFilters } from "@/lib/reports";
-import { parseGeneralReportPeriod } from "@/lib/generalReportPeriod";
+import { parseGeneralReportPeriod, generalReportBasisNote } from "@/lib/generalReportPeriod";
 import ReportsTabs from "@/components/reports/ReportsTabs";
 import ReportsMobileMenu from "@/components/reports/ReportsMobileMenu";
 import ManagementDashboard from "@/components/reports/ManagementDashboard";
@@ -112,7 +112,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         title="Management Reports"
         actions={
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-            <span className="tag neutral" data-testid="live-position-stamp" title="Central Stock, Declarer Stock, Cash, Expenses and Transport are the live position at this moment — not a period-end snapshot" style={{ fontSize: 12.5, padding: "6px 12px" }}>{formatLocalDate(generatedAt, tz)} {formatLocalTime(generatedAt, tz, { withZone: true })}</span>
+            <span className="tag neutral" data-testid="live-position-stamp" title="Central Stock, Declarer Stock, Cash and Transport are the live position at this moment — not a period-end snapshot. Suppliers, Branches, Customers, Declarers and Expenses follow the selected period." style={{ fontSize: 12.5, padding: "6px 12px" }}>{formatLocalDate(generatedAt, tz)} {formatLocalTime(generatedAt, tz, { withZone: true })}</span>
             <ExportGeneralButton from={period?.from ?? ""} to={period?.to ?? ""} />
           </div>
         }
@@ -121,7 +121,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       <ReportsMobileMenu canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canInventory={canInventory} canExpense={canExpense} />
       <ManagementDashboard
         usd={generalUsd} canSuppliers={canSuppliers} canBranches={canBranches} canCustomers={canCustomers} canDeclarers={canDeclarers} canExpense={canExpense}
-        generatedAt={generatedAt} tz={tz} periodFrom={period?.from ?? ""} periodTo={period?.to ?? ""} periodInputFrom={fromParam} periodInputTo={toParam} periodMode={periodMode} periodError={periodError}
+        generatedAt={generatedAt} tz={tz} basisNote={generalReportBasisNote(period, formatLocalDate(generatedAt, tz))} periodFrom={period?.from ?? ""} periodTo={period?.to ?? ""} periodInputFrom={fromParam} periodInputTo={toParam} periodMode={periodMode} periodError={periodError}
         cashFlowInitialFrom={cashFlowInitialFrom} cashFlowInitialTo={cashFlowInitialTo} cashFlowInitialRows={cashFlowInitialRows} cashFlowOpeningEffective={cashWindowView.openingEffective} cashFlowCurrentLabel={cashWindowView.label}
       />
     </>

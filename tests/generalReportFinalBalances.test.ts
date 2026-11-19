@@ -217,10 +217,10 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     const dash = src("components/reports/ManagementDashboard.tsx");
     assert.doesNotMatch(dash, /missingRateNote|unconvertedEntries|role="alert"|CDF amounts not included/);
     const rep = src("lib/reports.ts");
-    const gt = rep.slice(rep.indexOf("async function generalTable"), rep.indexOf("async function dailyTable")); assert.doesNotMatch(gt, /tableCaption|rateNote/); assert.equal((gt.match(/notes:/g) ?? []).length, 1, "the only notes: is the 2026-11-17 management view"); assert.match(gt, /notes: managementExposureLines\(/);
+    const gt = rep.slice(rep.indexOf("async function generalTable"), rep.indexOf("async function dailyTable")); assert.doesNotMatch(gt, /tableCaption|rateNote/); assert.equal((gt.match(/notes:/g) ?? []).length, 1, "2026-11-19: the Management USD Exposure notes are gone — the ONLY note is the selected-period basis sentence (live vs period rows), present only when a period is selected"); assert.match(gt, /generalReportBasisNote\(/); assert.doesNotMatch(gt, /managementExposureLines/);
     if (!ready) return t.skip(skip);
     const table = await getReportTable("general", {});
-    assert.equal(table.tableCaption, undefined); assert.ok((table.notes ?? []).every((n) => /^(Management view|Suppliers:|Branches:|Customers:|Declarers:|All shown parties:)/.test(n)), "only the 2026-11-17 management view");
+    assert.equal(table.tableCaption, undefined); assert.equal(table.notes?.length, 1, "the ONLY note is the 2026-11-19 reporting-basis sentence"); assert.match(table.notes![0], /^Reporting basis: /);
     assert.doesNotMatch(JSON.stringify({ ...table, notes: undefined }), /CDF amounts not included|exchange rate/i); assert.doesNotMatch(JSON.stringify(table), /CDF amounts not included/);
   });
 
@@ -254,7 +254,9 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
 
   test("the missing-rate information lives in the detailed reports (Transport, Expenses, balance reports), not on the General Report", async (t) => {
     assert.equal(unconvertedCdfNote([{ name: "A", unconvertedCdf: 0 }]), "");
-    assert.match(unconvertedCdfNote([{ name: "Customer X", unconvertedCdf: 34_000 }]), /^ — CDF with no stored exchange rate .*Customer X 34,000 FC$/);
+    // 2026-11-19: the party report itself carries the conversion information — the ≈ estimate at the Finance rate, or NOT CONVERTED when there is none
+    assert.match(unconvertedCdfNote([{ name: "Customer X", unconvertedCdf: 34_000 }], 2_350), /^ — CDF with no stored exchange rate .*Customer X 34,000 FC — estimate: 34,000 FC ≈ \$14\.47 at the active Finance exchange rate 2,350 FC per \$1/);
+    assert.match(unconvertedCdfNote([{ name: "Customer X", unconvertedCdf: 34_000 }]), /^ — CDF with no stored exchange rate .*Customer X 34,000 FC — NOT CONVERTED: no active Finance exchange rate/);
     if (!ready) return t.skip(skip);
     const dId = (await prisma.declarerDispatch.create({ data: { declarerId, driverName: tag, date: new Date(), status: "approved", locked: true, exchangeRate: null } as never })).id; dispatchIds.push(dId);
     await prisma.transport.create({ data: { transporterName: tag, amount: 9_100, currency: "CDF", date: new Date(), dispatchId: dId } });

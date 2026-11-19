@@ -11,7 +11,7 @@ import type { ReportFilterState } from "@/lib/reportClient";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 
 export default function ReportWorkspaceClient({
-  reports, branches, suppliers, declarers = [], customers = [], canExport, defaultSlug, allBranches = true, autoGenerate = false, tz,
+  reports, branches, suppliers, declarers = [], customers = [], canExport, defaultSlug, allBranches = true, autoGenerate = false, initialFrom, initialTo, tz,
 }: {
   reports: ReportMetaLite[];
   branches: { id: string; name: string }[];
@@ -38,9 +38,11 @@ export default function ReportWorkspaceClient({
   // other entry point into this workspace (the report cards, direct navigation, Report History)
   // is completely unaffected — this only fires once, and only when explicitly asked to.
   autoGenerate?: boolean;
+  // The period a General Report View link carries (YYYY-MM-DD, already validated server-side) — the starting date range of the filters, so the drill-down opens on the same reporting period.
+  initialFrom?: string; initialTo?: string;
 }) {
   const [slug, setSlug] = useState(defaultSlug ?? reports[0]?.slug ?? "daily");
-  const [filters, setFilters] = useState<ReportFilterState>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<ReportFilterState>({ ...EMPTY_FILTERS, from: initialFrom ?? "", to: initialTo ?? "" });
   const [generating, setGenerating] = useState(false);
   const [current, setCurrent] = useState<{ id: string; slug: string; title: string } | null>(null);
   const [previewData, setPreviewData] = useState<ReportPreviewData | null>(null);

@@ -298,7 +298,7 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
       const usd = await getGeneralReportUsd(summary);
       const scope = describeGeneralReportScope({ from, to }, "", unconvertedEntries(usd));
       assert.equal(table.subtitle, scope.subtitle); assert.equal(table.reportingPeriod, scope.periodText);
-      assert.ok(table.subtitle!.includes(BALANCE_ROWS_LABEL)); assert.ok((table.notes ?? []).every((n) => /^(Management view|Suppliers:|Branches:|Customers:|Declarers:|All shown parties:)/.test(n)), "no banner / rate note in the exports — only the 2026-11-17 management view of the party rows");
+      assert.ok(table.subtitle!.includes(BALANCE_ROWS_LABEL)); assert.ok((table.notes ?? []).every((n) => /^Selected period /.test(n)), "no banner / rate note in the exports — the ONLY note is the 2026-11-19 selected-period basis sentence (which rows are the period closing and which are the current figure)");
     }
   });
   test("missing current exchange rate: stated in the heading with the exact CDF left out, instead of a silent $0.00; with a rate, nothing is left out and Cash = usd + cdf ÷ rate", async (t) => {
@@ -354,7 +354,8 @@ describe("C. one heading for screen and exports; missing rate stated; totals unc
     assert.match(md, />Faraj General Report<\/div>/); assert.match(md, />USD<\/div>/); assert.match(md, /Value \(USD\)/);
     assert.match(md, /<GeneralReportPeriodToolbar tz=\{tz\} from=\{periodInputFrom\} to=\{periodInputTo\} mode=\{periodMode\} error=\{periodError\} \/>/);
     assert.match(md, /<GeneralReportActions from=\{periodFrom\} to=\{periodTo\} \/>/);
-    assert.doesNotMatch(md, /scope\.|rateNote|as of today|closing balance as at|className="notice"/);
+    assert.doesNotMatch(md, /scope\.|rateNote|as of today|closing balance as at|className="notice"/); // 2026-11-19: the only addition is the period-basis note (data-testid="gr-basis-note", only with a period) and the LIVE tags — text comes from lib/generalReportPeriod.ts, never from scope.* / a notice box
+    assert.match(md, /data-testid="gr-basis-note"/); assert.match(md, /data-testid="gr-live-tag"/);
     assert.equal((md.match(/usdRow\("/g) ?? []).length, 9, "exactly the nine entries");
     assert.match(md, /<td>Variance<\/td>/); assert.doesNotMatch(md, /Math\.abs\(/);
     assert.match(read("components/reports/GeneralReportActions.tsx"), /const filters = \{ from, to,/);

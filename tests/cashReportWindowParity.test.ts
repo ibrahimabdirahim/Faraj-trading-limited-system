@@ -190,7 +190,7 @@ describe("9. Dashboard → Cash Report navigation never changes the date", () =>
       for (const l of links) { assert.equal(l, "/reports/operations?slug=cash&auto=1"); assert.doesNotMatch(l, /[?&](from|to)=/); }
     }
     const ws = codeOnly(read("components/reports/ReportWorkspaceClient.tsx"));
-    assert.match(ws, /useState<ReportFilterState>\(EMPTY_FILTERS\)/);
+    assert.match(ws, /useState<ReportFilterState>\(\{ \.\.\.EMPTY_FILTERS, from: initialFrom \?\? "", to: initialTo \?\? "" \}\)/);
     assert.match(ws, /if \(!autoGenerate \|\| autoFired\.current\) return;\s*autoFired\.current = true;\s*handleGenerate\(/);
     assert.match(codeOnly(read("components/reports/ReportToolbar.tsx")), /EMPTY_FILTERS: ReportFilterState = \{ from: "", to: ""/);
     // the reports page's own General Report period (?from&to) is NOT applied to the cash worksheet

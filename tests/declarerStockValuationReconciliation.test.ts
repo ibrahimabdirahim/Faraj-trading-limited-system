@@ -132,7 +132,7 @@ describe("the $944.34 reconciliation — one valuation, two moments", () => {
     const inv = renderToStaticMarkup(createElement(DeclarerStockTable as never, { groups: snap.groups, productCatalog: [], categories: [], canEdit: false, tz: "Africa/Lubumbashi", defaultCurrency: "USD", asOf: at.toISOString() }));
     const mgmt = renderToStaticMarkup(createElement(ManagementDashboard as never, { usd: general, canSuppliers: true, canBranches: true, canCustomers: true, canDeclarers: true, canExpense: true, generatedAt: at, tz: "Africa/Lubumbashi", periodFrom: "", periodTo: "", cashFlowInitialFrom: "", cashFlowInitialTo: "", cashFlowInitialRows: [], cashFlowOpeningEffective: true, cashFlowCurrentLabel: "" }));
     const text = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-    const invTotal = /Total \(USD\)[^$]*(\$[\d,]+\.\d{2})/.exec(text(inv))?.[1]; const mgmtRow = /Declarer Stock\s*(\(?\$[\d,]+\.\d{2}\)?)/i.exec(text(mgmt))?.[1];
+    const invTotal = /Total \(USD\)[^$]*(\$[\d,]+\.\d{2})/.exec(text(inv))?.[1]; const mgmtRow = /Declarer Stock\s*(?:LIVE\s*)?(\(?\$[\d,]+\.\d{2}\)?)/i.exec(text(mgmt))?.[1];
     assert.ok(invTotal && mgmtRow, `both totals rendered (${invTotal} / ${mgmtRow})`); assert.equal(invTotal, money(snap.inv.USD, "USD")); assert.equal(mgmtRow, money(general.declarerStock, "USD"));
     assert.equal(invTotal, mgmtRow, "the Inventory total and the Management Reports row are the same figure");
     assert.match(inv, /live position as of/);

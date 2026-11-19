@@ -13,7 +13,7 @@ import { getCurrentExchangeRate } from "./currencySettlement";
 import { type TransportHistoricalBreakdown } from "./transport";
 import { getTransportPayablePosition, generalReportTransportUnconvertedCdf } from "./drivers";
 import type { RateUsage } from "./rateResolution";
-import { partyManagement, type FpAccount, type PartyManagement } from "./financialPosition";
+import type { FpAccount } from "./financialPosition";
 import { getExpenseReportEndingBalances, getExpenseEndingBalanceBreakdown, type ExpenseHistoricalBreakdown } from "./expenses";
 import { getConfiguredTimezone } from "./timezone";
 import { fmtDateInput, todayInZone, roundCents } from "./format";
@@ -175,8 +175,6 @@ export type GeneralReportUsd = {
   // Suppliers/Branches/Customers/Declarers: ManagementSummary.unconvertedCdf (no STORED rate on the
   // transaction or opening balance — independent of today's rate). The other five: the whole CDF
   // pool when no CURRENT rate is configured. The two groups never overlap, so nothing is counted twice.
-  // Management exposure of the four party rows (see lib/financialPosition.ts partyManagement): accounting USD (= the row above), unconverted CDF, ≈ estimated USD at the Finance rate, consolidated USD.
-  management: { suppliers: PartyManagement; branches: PartyManagement; customers: PartyManagement; declarers: PartyManagement };
   unconvertedCdf: { suppliers: number; branches: number; customers: number; declarers: number; centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number };
 };
 
@@ -253,8 +251,6 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
     // Variance = the sum of the rows AS DISPLAYED (each to the cent), so the page, Print, PDF, Excel and CSV always add up exactly.
     variance: roundCents([suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport].reduce((a, v) => a + roundCents(v), 0)),
     rateMissing,
-    management: (() => { const a = summary.unconvertedAccounts; const m = (usdV: number, unc: number, accts?: FpAccount[]) => partyManagement({ usd: usdV, unconvertedCdf: unc, accounts: accts }, rate?.rate ?? null);
-      return { suppliers: m(summary.suppliers.usd, summary.unconvertedCdf.suppliers, a?.suppliers), branches: m(summary.branches.usd, summary.unconvertedCdf.branches, a?.branches), customers: m(summary.customers.usd, summary.unconvertedCdf.customers, a?.customers), declarers: m(summary.declarers.usd, summary.unconvertedCdf.declarers, a?.declarers) }; })(),
     historicalMissing: { expenses: scopedExpenses.missing, transport: historicalTransport.missing, cash: historicalCash.missing },
     // Which records were valued at the ACTIVE Finance rate because they carry no rate of their own (identified, never silent) and how much CDF each rate level valued.
     rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage }, cash: { fallback: historicalCash.fallback } },

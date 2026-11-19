@@ -1044,7 +1044,39 @@ tbody tr:hover td{background:var(--surface-2)}
 .mgmt-worksheet-total-row td:first-child{text-transform:uppercase;letter-spacing:.03em}
 
 .mgmt-table-scroll{overflow-x:auto}
+/* Faraj Cash Flow readability (2026-11-19, UI only): larger text, contained scroll, tinted Debit / Credit / Balance groups */
+.cashflow-table{font-size:13px;min-width:760px}
+.cashflow-table th{font-size:11px;padding:8px 8px;white-space:nowrap}
+.cashflow-table td{padding:9px 8px}
+.cashflow-table td:first-child{white-space:nowrap}
+.cashflow-table .mgmt-desc-col{min-width:200px}
+.cashflow-table td.num{white-space:nowrap}
+.cashflow-table .cf-debit{background:rgba(22,140,80,.07)}
+.cashflow-table .cf-credit{background:rgba(200,50,50,.07)}
+.cashflow-table th.cf-debit{color:var(--good,#157347)}
+.cashflow-table th.cf-credit{color:var(--crit)}
+.cashflow-table .cf-bal{border-left:1px solid var(--border);font-weight:650}
+.cashflow-table tfoot td{font-size:14.5px}
+.cash-window-mode{font-size:13px!important;line-height:1.5}
+.cash-window-date{font-size:12.5px;color:var(--muted);text-align:center;margin:-6px 0 8px;font-variant-numeric:tabular-nums}
+
 .mgmt-desc-col{min-width:220px}
+/* Phone (2026-11-19, UI only): the General Report worksheet fits the screen — View links and values never need a sideways scroll; Print/PDF/Excel/CSV sit in one row under the title */
+@media (max-width:640px){
+  .mgmt-sheet{padding:14px 12px}
+  .gr-head{grid-template-columns:1fr!important;justify-items:center;gap:6px!important}
+  .gr-head-spacer{display:none}
+  .gr-head-actions{justify-self:center!important}
+  .mgmt-sheet-actions{justify-content:center}
+  .mgmt-sheet .mgmt-desc-col{min-width:0}
+  .mgmt-sheet .mgmt-worksheet th,.mgmt-sheet .mgmt-worksheet td{padding-left:5px;padding-right:5px}
+  .mgmt-sheet .mgmt-worksheet:not(.cashflow-table) td.num{white-space:nowrap}
+}
+@media (max-width:380px){
+  .mgmt-sheet .mgmt-worksheet:not(.cashflow-table){font-size:12px}
+  .mgmt-sheet .mgmt-worksheet:not(.cashflow-table) .mgmt-view-btn{padding:2px 7px}
+  .mgmt-sheet .mgmt-worksheet:not(.cashflow-table) td.num{padding-left:2px}
+}
 
 /* Reports Center top-level tab bar (§1) — a segmented-pill control (light track, dark filled
    active pill) rather than the underline style .supplier-tabs uses elsewhere, per the redesign's
