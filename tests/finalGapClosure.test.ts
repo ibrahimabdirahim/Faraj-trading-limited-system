@@ -47,21 +47,21 @@ describe("Transport report", () => {
 
       const table = await getReportTable("transport", { from: F, to: T, supplierId: supplier.id });
       const col = (name: string) => table.columns.indexOf(name);
-      assert.deepEqual(table.columns, ["Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"], "2026-11-19: the simplified eight-column report");
+      assert.deepEqual(table.columns, ["Date", "Transport Ref", "Source", "Transporter", "Outstanding", "Status"], "2026-11-19: the simplified six-column report (Cost and Paid removed from the display)");
       assert.equal(table.rows.length, 2, "one row per Transport obligation — a payment is never its own row");
 
       const row = table.rows.find((r) => r[col("Transporter")] === "[test] Kambale")!;
       assert.match(String(row[col("Source")]), /^Purchase · .*INV-GAP/);
-      assert.equal(row[col("Cost")], "100,000 FC"); assert.equal(row[col("Paid")], "40,000 FC"); assert.equal(row[col("Outstanding")], "60,000 FC", "every amount carries its own currency");
+      assert.equal(row[col("Outstanding")], "60,000 FC", "every amount carries its own currency");
       assert.equal(row[col("Status")], "Partially Paid");
 
       const usd = table.rows.find((r) => r[col("Transporter")] === "[test] USD truck")!;
-      assert.equal(usd[col("Cost")], "$50.00"); assert.equal(usd[col("Paid")], "$0.00", "USD and CDF are never blended");
+      assert.equal(usd[col("Outstanding")], "$50.00", "USD and CDF are never blended");
       assert.equal(usd[col("Status")], "Unpaid");
 
       // a supplier-scoped report is a SLICE: its TOTAL is the sum of the listed obligations, one amount per currency, labelled as such
       assert.equal(table.totals![0], "TOTAL (listed obligations)");
-      assert.equal(table.totals![col("Cost")], "100,000 FC · $50.00"); assert.equal(table.totals![col("Paid")], "40,000 FC"); assert.equal(table.totals![col("Outstanding")], "60,000 FC · $50.00");
+      assert.equal(table.totals![col("Outstanding")], "60,000 FC · $50.00");
       assert.equal(table.notes, undefined, "no explanatory notes, ledger or measures section on the simplified report"); assert.equal((table as { transportLedgerSection?: unknown }).transportLedgerSection, undefined);
 
       // filters

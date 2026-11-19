@@ -1189,31 +1189,29 @@ async function transportTable(filters: ReportFilters): Promise<ReportTableBase> 
   if (filters.currency) transports = transports.filter((t) => t.currency === filters.currency);
 
   const STATUS_LABEL = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" } as const;
-  // Simplified Supplier Transport Report (2026-11-19, owner decision): ONE compact eight-column table and ONE total row — nothing else. Every amount carries its own currency ("12,000 FC", "$250.00"); the
+  // Simplified Supplier Transport Report (2026-11-19, owner decision): ONE compact six-column table (Date, Transport Ref, Source, Transporter, Outstanding, Status; 2026-11-19 Cost and Paid removed from the display) and ONE total row — nothing else. Every amount carries its own currency ("12,000 FC", "$250.00"); the
   // report-cell convention shows a negative (a driver credit / overpayment) in parentheses, never clamped. No ledger, no measures table, no explanatory notes.
   const cell = (n: number, cur: string) => (cur === "USD" ? fmtUsdCell(n) : fmtCdfCell(n));
-  const columns = ["Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"];
+  const columns = ["Date", "Transport Ref", "Source", "Transporter", "Outstanding", "Status"];
   const rows = transports.map((t) => [
     fmtDate(t.date), transportNumber(t.seq), !t.sourceId ? "—" : `${t.sourceType === "purchase" ? "Purchase" : "Declarer Dispatch"} · ${t.sourceLabel}`, t.transporterName,
-    cell(t.amount, t.currency), cell(t.paid, t.currency), cell(t.outstanding, t.currency), STATUS_LABEL[t.status],
+    cell(t.outstanding, t.currency), STATUS_LABEL[t.status],
   ]);
   const scoped = !!(filters.supplierId || filters.declarerId);
   // AUTHORITATIVE NET DRIVER OUTSTANDING (owner decision 2026-11-19): the whole-company, default-window report's TOTAL is the SAME signed figure as Transport → Driver Outstanding, the Dashboard and the Faraj General
   // Report — read from the one shared aggregation (lib/driverOutstanding.ts via getDriversOutstandingHistorical): Σ of every driver's balance (opening + approved obligations − approved Transport payments − ALL approved
-  // Other payments), negatives kept. Cost and Paid on that row are the matching gross figures (obligations + openings; Transport + Other payments) so Cost − Paid = Outstanding. A filtered / scoped / date-bounded
+  // Other payments), negatives kept. A filtered / scoped / date-bounded
   // view is a slice: its TOTAL is the plain sum of the LISTED obligations and says so in its label.
   const authoritative = !scoped && !filters.currency && defaulted;
   const dt = authoritative ? (await getDriversOutstandingHistorical()).driverTotals : null;
   const sliceSum = (pick: (t: (typeof transports)[number]) => number, cur: "USD" | "CDF") => transports.filter((t) => (t.currency === "USD" ? "USD" : "CDF") === cur).reduce((a, t) => a + pick(t), 0);
   const amounts = (cdf: number, usd: number) => { const parts = [...(cdf !== 0 || usd === 0 ? [cell(cdf, "CDF")] : []), ...(usd !== 0 ? [cell(usd, "USD")] : [])]; return parts.join(" · "); };
-  const totalCost = dt ? amounts(dt.CDF.grossObligations + dt.CDF.openings, dt.USD.grossObligations + dt.USD.openings) : amounts(sliceSum((t) => t.amount, "CDF"), sliceSum((t) => t.amount, "USD"));
-  const totalPaid = dt ? amounts(dt.CDF.grossApprovedPayments + dt.CDF.otherPayments, dt.USD.grossApprovedPayments + dt.USD.otherPayments) : amounts(sliceSum((t) => t.paid, "CDF"), sliceSum((t) => t.paid, "USD"));
   const totalOutstanding = dt ? amounts(dt.CDF.net, dt.USD.net) : amounts(sliceSum((t) => t.outstanding, "CDF"), sliceSum((t) => t.outstanding, "USD"));
   return {
     slug: "transport", title: "Transport Report", subtitle: unboundedSubtitle("Transport obligations", from, to, defaulted),
     generatedAt: new Date(), columns, rows, rowIds: transports.map((t) => t.id),
-    totals: [authoritative ? "TOTAL" : "TOTAL (listed obligations)", "", "", "", totalCost, totalPaid, totalOutstanding, ""],
-    numericCols: [4, 5, 6],
+    totals: [authoritative ? "TOTAL" : "TOTAL (listed obligations)", "", "", "", totalOutstanding, ""],
+    numericCols: [4],
     resolvedFrom: from, resolvedTo: to,
   };
 }

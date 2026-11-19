@@ -120,7 +120,7 @@ describe("one driver outstanding on every screen and report", () => {
         assert.equal(fromList + 0, want, `${key} ${cur}: Drivers List`); assert.equal(fromProfile + 0, want, `${key} ${cur}: Driver Profile`); assert.equal(payForm + 0, want, `${key} ${cur}: Pay Transport form`);
         // Transport Report rows (obligation level): Σ row Outstanding + driver opening − Other = the driver's net
         const reportRows = report.rows.filter((r) => String(r[3]) === d.name); // simplified report: Transporter is column 3, Outstanding column 6 (amount + currency)
-        const rowsSum = reportRows.reduce((a, r) => a + cellAmounts(r[6])[cur], 0);
+        const rowsSum = reportRows.reduce((a, r) => a + cellAmounts(r[4])[cur], 0);
         assert.equal(rowsSum, o.rowsOutstanding, `${key} ${cur}: Transport Report rows = Σ obligation − approved payments`);
         assert.equal(rowsSum + o.opening - o.other + 0, want, `${key} ${cur}: report rows + opening − Other = driver net`);
         // Transporter Statement (obligation level) closes on the same rows

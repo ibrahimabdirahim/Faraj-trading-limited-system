@@ -209,12 +209,12 @@ describe("§20/§27: ONE canonical helper — no separate calculation exists in 
 });
 
 describe("§21: the Transport Report shows every required field", () => {
-  test("columns include Date, Transporter, Source, Cost (per currency), Paid, Outstanding, Status, and the totals row carries the Net Driver Outstanding (2026-11-19; was company-wide opening-inclusive)", () => {
+  test("columns include Date, Transporter, Source, Outstanding (per currency), Status, and the totals row carries the Net Driver Outstanding (2026-11-19; was company-wide opening-inclusive)", () => {
     const reportsSrc = read("lib/reports.ts");
     const start = reportsSrc.indexOf("async function transportTable(");
     const end = reportsSrc.indexOf("\nasync function declarerPaymentTable", start);
     const fn = reportsSrc.slice(start, end);
-    assert.match(fn, /"Date", "Transport Ref", "Source", "Transporter", "Cost", "Paid", "Outstanding", "Status"/);
+    assert.match(fn, /"Date", "Transport Ref", "Source", "Transporter", "Outstanding", "Status"/);
     assert.match(fn, /authoritative \? "TOTAL" : "TOTAL \(listed obligations\)"/); assert.match(fn, /amounts\(dt\.CDF\.net, dt\.USD\.net\)/);
   });
 });

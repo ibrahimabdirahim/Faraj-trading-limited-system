@@ -263,7 +263,7 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     const tr = await getReportTable("transport", {});
     // 2026-11-19: the simplified report carries no valuation note; the unvalued CDF stays in its own row and in the CDF figures (its USD valuation / fallback is the General Report's and the Dashboard's concern)
     assert.equal(tr.notes, undefined);
-    assert.ok(tr.rows.some((r) => r[3] === tag && cellAmounts(r[6]).CDF >= 9_100), "the full CDF stays in the report row");
+    assert.ok(tr.rows.some((r) => r[3] === tag && cellAmounts(r[4]).CDF >= 9_100), "the full CDF stays in the report row");
     await mk("note-no-rate", { currency: "CDF", amount: 4_200, date: "2031-03-20", rate: null });
     const ex = await getReportTable("company-expense", { from: RANGE.from, to: RANGE.to });
     assert.match(ex.subtitle!, /FALLBACK — no saved rate|No exchange rate at all \(kept in CDF, excluded from USD\)/);

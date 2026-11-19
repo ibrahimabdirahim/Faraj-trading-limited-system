@@ -13,7 +13,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getTransportPayableRows, getTransportBalance, foldTransportByDriver, foldTransportTotals, getTransportOpeningBalances, getDriverOtherPayments, foldDriverOtherPayments, applyDriverOpeningBalance } from "../lib/transport";
 import { syncLineTransport } from "../lib/lineTransport";
-import { totalsOf } from "./helpers/transportReport";
+import { totalsOf, grossTotals } from "./helpers/transportReport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const getReportTable = (slug: string, f: object) => (require("../lib/reports") as typeof import("../lib/reports")).getReportTable(slug as never, f as never);
@@ -206,7 +206,7 @@ describe("transport ledger: per driver, per obligation, per currency", () => {
       assert.equal(tr.outstanding.CDF - tb.outstanding.CDF, e.xCdf + e.yCdf, `${label}: Transport Report outstanding CDF`);
       assert.equal(tr.outstanding.USD - tb.outstanding.USD, e.yUsd, `${label}: Transport Report outstanding USD`);
       // Cost − Paid = Outstanding on the TOTAL row itself (Cost = obligations + driver openings, Paid = Transport + Other payments)
-      assert.ok(Math.abs(tr.cost.CDF - tr.paid.CDF - tr.outstanding.CDF) < 0.5 && Math.abs(tr.cost.USD - tr.paid.USD - tr.outstanding.USD) < 0.005, `${label}: report totals reconcile`);
+      const g = await grossTotals(); assert.ok(Math.abs(g.cost.CDF - g.paid.CDF - tr.outstanding.CDF) < 0.5 && Math.abs(g.cost.USD - g.paid.USD - tr.outstanding.USD) < 0.005, `${label}: report totals reconcile`);
     };
     await check("unpaid (positive)", { xCdf: 1_000, yCdf: 800, yUsd: 50 });
     const pend = await otherPay(x.id, 300, "CDF", "advance"); // pending: nothing
