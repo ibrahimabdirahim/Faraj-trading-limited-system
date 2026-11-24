@@ -25,7 +25,7 @@ const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", par
 // may never exceed its outstanding), and there is no cross-obligation allocation rule in this app.
 // So Pay Driver opens a picker of this driver's open obligations, and each one is paid through
 // the SAME RecordTransportPaymentForm the Transport page uses — never a second payment path.
-export default function DriverProfile({ profile, canViewTransport, canPay, tz }: { profile: DriverProfileData; canViewTransport: boolean; canPay: boolean; tz: string }) {
+export default function DriverProfile({ profile, canViewTransport, canPay, canEditTransport = false, tz }: { profile: DriverProfileData; canViewTransport: boolean; canPay: boolean; canEditTransport?: boolean; tz: string }) {
   const { driver, dispatchCount, transportJobs, openingBalance, totals, dispatches, transports, payments, otherPayments } = profile;
   // Opening Balance is Driver data (2026-09-26) — shown to anyone who can open this profile
   // (inventory:view), independent of canViewTransport (that gate is for Transport-derived money).
@@ -245,7 +245,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, tz }:
           </div>
         </div>
       )}
-      {viewingTransport && <TransportDetailModal transportId={viewingTransport} canPay={canPay} tz={tz} onClose={() => setViewingTransport(null)} />}
+      {viewingTransport && <TransportDetailModal transportId={viewingTransport} canPay={canPay} canEdit={canEditTransport} tz={tz} onClose={() => setViewingTransport(null)} />}
     </>
   );
 }

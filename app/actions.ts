@@ -73,6 +73,7 @@ import { validRate, getActiveFinanceRate } from "@/lib/rateResolution";
 import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import { categoryNameError, normalizeCategoryName, findDuplicateCategory } from "@/lib/expenseCategoryName";
 import { getTransportPayableRows, getTransportOpeningBalances, transportNumber, transportPaymentNumber, transportPaymentAmountError, buildTransporterStatement, getTransportDetail, resolveTransporterName, dispatchDriverSnapshot, allocateDriverPayment, driverPaymentNumber } from "@/lib/transport";
+import { transportNameEditable, normalizeTransportText } from "@/lib/transportEdit";
 import { goodsReturnedValue, settlementEffectAmounts, unitCostInCurrency, goodsSettlementError } from "@/lib/goodsSettlementTotals";
 
 // getCurrentUser() already returns null for a locked/deactivated account (see lib/session.ts),
@@ -2000,6 +2001,36 @@ export async function createTransport(input: TransportInput) {
   revalidateSuppliers();
   revalidatePath("/inventory/declarer-dispatch");
   return { ok: true, id: t.id };
+}
+
+// Edit a Transport's NAME and REFERENCE only (2026-11-23). The data written is exactly { transporterName?, reference? } — never the amount, currency, date, payments, driver, source link or any balance.
+// Rules live in lib/transportEdit.ts: the transporter name is editable only for a Transport that shows it (no driver) and that no source save re-writes (not lineAllocated); the reference is always editable.
+export type TransportDetailsUpdateInput = { id: string; transporterName?: string; reference?: string };
+export async function updateTransportDetails(input: TransportDetailsUpdateInput) {
+  const user = await requirePermission("suppliers", "edit");
+  if (!input?.id) return { ok: false, error: "Transport not found." };
+  const t = await prisma.transport.findUnique({ where: { id: input.id }, include: { dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } });
+  if (!t) return { ok: false, error: "Transport not found." };
+  const data: { transporterName?: string; reference?: string } = {}; const changes: string[] = [];
+  if (input.transporterName !== undefined) {
+    const n = normalizeTransportText(input.transporterName, "Transporter name"); if (!n.ok) return { ok: false, error: n.error };
+    if (n.value !== t.transporterName) {
+      if (!transportNameEditable({ lineAllocated: t.lineAllocated, driverName: dispatchDriverSnapshot(t.dispatch).driverName })) return { ok: false, error: t.lineAllocated ? "This Transport's name comes from its purchase / dispatch form — change it there." : "This Transport follows its dispatch's driver — change the driver on the dispatch." };
+      data.transporterName = n.value; changes.push(`Transporter name "${t.transporterName || "—"}" → "${n.value || "—"}"`);
+    }
+  }
+  if (input.reference !== undefined) {
+    const r = normalizeTransportText(input.reference, "Reference"); if (!r.ok) return { ok: false, error: r.error };
+    if (r.value !== t.reference) { data.reference = r.value; changes.push(`Reference "${t.reference || "—"}" → "${r.value || "—"}"`); }
+  }
+  if (changes.length === 0) return { ok: true, id: t.id, changed: false };
+  await prisma.transport.update({ where: { id: t.id }, data });
+  await audit(user.id, "update", "Transport", `Transport ${transportNumber(t.seq)} details edited — ${changes.join("; ")}`);
+  revalidateSuppliers();
+  revalidatePath("/suppliers/transport");
+  revalidatePath("/reports");
+  revalidatePath("/inventory/declarer-dispatch");
+  return { ok: true, id: t.id, changed: true };
 }
 
 export type TransportPaymentInput = {

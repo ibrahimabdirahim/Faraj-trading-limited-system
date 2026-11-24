@@ -10,6 +10,7 @@
 import { resolveRate, getActiveFinanceRate, emptyRateUsage, tallyRate, type RateUsage, type ResolvedRate } from "./rateResolution";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
+import { transportNameEditable } from "./transportEdit";
 import { fmtDateInput, declarerDispatchNumber } from "./format";
 import { lineTransportPerUnit } from "./lineTransport";
 
@@ -457,6 +458,8 @@ export type TransportDetail = {
   lines: { productName: string; quantity: number; unitCost: number; currency: string; value: number; transportCost: number; transportPerUnit: number }[];
   payments: TransportPaymentRow[];
   createdByName: string;
+  // 2026-11-23 (additive): the recorded free-text name and whether it may be edited (lib/transportEdit.ts) — display / form only.
+  recordedTransporterName: string; nameEditable: boolean;
 };
 
 export async function getTransportDetail(id: string): Promise<TransportDetail | null> {
@@ -483,7 +486,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
   const transportPerUnit = t.lineAllocated && perUnits.length === 1 ? perUnits[0] : (t.lineAllocated ? null : (totalQuantity > 0 ? lineTransportPerUnit(t.amount, totalQuantity) : null));
   return {
     id: t.id, seq: t.seq, transporterName: resolveTransporterName(driver.driverName, t.transporterName), amount: t.amount, currency: t.currency === "USD" ? "USD" : "CDF",
-    date: fmtDateInput(t.date), reference: t.reference, notes: t.notes,
+    date: fmtDateInput(t.date), reference: t.reference, notes: t.notes, recordedTransporterName: t.transporterName, nameEditable: transportNameEditable({ lineAllocated: t.lineAllocated, driverName: driver.driverName }),
     paid, pendingPaid, outstanding: t.amount - paid, status: transportPaymentStatus(t.amount, paid), lineAllocated: t.lineAllocated,
     driverId: driver.driverId, driverName: driver.driverName, driverNo: driver.driverNo, driverStatus: t.dispatch?.driver?.status ?? null,
     sourceType,

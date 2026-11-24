@@ -8,7 +8,8 @@ import ConfirmDeleteModal from "@/components/shared/ConfirmDeleteModal";
 import { toast } from "@/lib/toast";
 import { fmt, fmtDate, money, unitMoney } from "@/lib/format";
 import { transportNumber, transportRoom, TRANSPORT_SOURCE_LABEL, type TransportDetail, type TransportPaymentStatus } from "@/lib/transport";
-import { getTransportDetailAction, deleteTransportPayment } from "@/app/actions";
+import { getTransportDetailAction, deleteTransportPayment, updateTransportDetails } from "@/app/actions";
+import { TRANSPORT_TEXT_MAX } from "@/lib/transportEdit";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 
@@ -25,7 +26,7 @@ const SOURCE_LABEL = TRANSPORT_SOURCE_LABEL;
 // canDelete (2026-09-25 redesign): the Payments list here is where a transport payment is deleted
 // — the SAME password-gated deleteTransportPayment action (suppliers:delete) the former Payments
 // tab used; the modal then re-reads the detail so Paid/Outstanding/Status reflect the reversal.
-export default function TransportDetailModal({ transportId, canPay, canDelete = false, tz, onClose }: { transportId: string; canPay: boolean; canDelete?: boolean; tz: string; onClose: () => void }) {
+export default function TransportDetailModal({ transportId, canPay, canDelete = false, canEdit = false, tz, onClose }: { transportId: string; canPay: boolean; canDelete?: boolean; canEdit?: boolean; tz: string; onClose: () => void }) {
   const router = useRouter();
   const [detail, setDetail] = useState<TransportDetail | null | undefined>(undefined);
   const [reload, setReload] = useState(0);
@@ -36,6 +37,17 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
     return () => { cancelled = true; };
   }, [transportId, reload]);
   const cur = detail?.currency ?? "CDF";
+  // Name / reference editing (2026-11-23): ONLY these two text fields are sent; the server re-checks permission, validation and which fields may change.
+  const [editing, setEditing] = useState(false); const [nameDraft, setNameDraft] = useState(""); const [refDraft, setRefDraft] = useState(""); const [saving, setSaving] = useState(false); const [editError, setEditError] = useState("");
+  function startEdit() { if (!detail) return; setNameDraft(detail.recordedTransporterName); setRefDraft(detail.reference); setEditError(""); setEditing(true); }
+  async function saveEdit() {
+    if (!detail) return; setSaving(true); setEditError("");
+    try {
+      const res = await updateTransportDetails({ id: detail.id, ...(detail.nameEditable ? { transporterName: nameDraft } : {}), reference: refDraft });
+      if (!res.ok) { setEditError(res.error ?? "Could not save."); return; }
+      toast(res.changed ? "Transport updated" : "No changes", transportNumber(detail.seq)); setEditing(false); setReload((n) => n + 1); router.refresh();
+    } catch (err) { if (isNextRedirectError(err)) throw err; setEditError("Could not save. Please try again."); } finally { setSaving(false); }
+  }
 
   return (
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -53,6 +65,10 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
                 <div className="review-block" style={{ marginBottom: 0 }}>
                   <div className="review-line"><span className="rl">Driver</span><span className="rv">{detail.driverId ? <Link href={`/inventory/drivers/${detail.driverId}`}>{detail.driverName}</Link> : detail.transporterName}</span></div>
+                  {editing && detail.nameEditable && <div className="review-line"><span className="rl">Transporter name</span><span className="rv"><input className="field" value={nameDraft} maxLength={TRANSPORT_TEXT_MAX} onChange={(e) => setNameDraft(e.target.value)} aria-label="Transporter name" data-testid="edit-transporter-name" /></span></div>}
+                  {editing && !detail.nameEditable && <div className="review-line"><span className="rl">Transporter name</span><span className="rv t-sub" data-testid="name-locked-note">{detail.lineAllocated ? "Set on its purchase / dispatch form" : "Follows the dispatch's driver"}</span></div>}
+                  <div className="review-line"><span className="rl">Reference</span><span className="rv" data-testid="transport-reference">{editing ? <input className="field" value={refDraft} maxLength={TRANSPORT_TEXT_MAX} onChange={(e) => setRefDraft(e.target.value)} aria-label="Reference" data-testid="edit-reference" /> : (detail.reference || "—")}</span></div>
+                  {editError && <div className="review-line" role="alert" style={{ color: "var(--crit)", fontSize: 12.5 }}>{editError}</div>}
                   <div className="review-line"><span className="rl">Driver No</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{detail.driverNo || "—"}</span></div>
                   <div className="review-line"><span className="rl">{detail.sourceType === "unlinked" ? "Source" : SOURCE_LABEL[detail.sourceType]}</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{detail.sourceType === "unlinked" ? SOURCE_LABEL.unlinked : (detail.sourceNumber || "—")}</span></div>
                   {detail.sourceType !== "unlinked" && <div className="review-line"><span className="rl">{detail.sourceType === "dispatch" ? "Declarer" : "Supplier"}</span><span className="rv">{detail.declarerName ?? detail.supplierName ?? "—"}</span></div>}
@@ -120,6 +136,8 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
         </div>
         <div className="modal-foot">
           <button type="button" className="btn" onClick={onClose}>Close</button>
+          {detail && canEdit && !editing && <button type="button" className="btn" onClick={startEdit} data-testid="edit-transport">Edit name / reference</button>}
+          {detail && editing && <><button type="button" className="btn" disabled={saving} onClick={() => setEditing(false)}>Cancel</button><button type="button" className="btn btn-primary" disabled={saving} onClick={saveEdit} data-testid="save-transport-edit">{saving ? "Saving…" : "Save"}</button></>}
           <div className="spacer" />
           {detail && canPay && transportRoom(detail) > 0 && (
             <RecordTransportPaymentForm transportId={detail.id} transportSeq={detail.seq} transporterName={detail.transporterName} driverName={detail.driverName} driverNo={detail.driverNo} transportCost={detail.amount} paidSoFar={detail.paid} currency={cur} outstanding={transportRoom(detail)} tz={tz} />

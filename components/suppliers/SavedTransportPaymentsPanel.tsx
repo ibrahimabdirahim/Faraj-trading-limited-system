@@ -246,7 +246,7 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, otherPaymen
           )}
         </>
       )}
-      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} canDelete={canDelete} tz={tz} onClose={() => setDetailFor(null)} />}
+      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} canDelete={canDelete} canEdit={canEdit} tz={tz} onClose={() => setDetailFor(null)} />}
     </div>
   );
 }

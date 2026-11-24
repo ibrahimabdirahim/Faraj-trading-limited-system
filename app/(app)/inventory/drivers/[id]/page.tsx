@@ -24,12 +24,13 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
   const { user, allowed } = await checkPageAccess("inventory", "view");
   if (!allowed) return <AccessDenied module="Inventory" />;
   const canViewTransport = await hasPermission(user.id, "suppliers", "view");
-  const [profile, canEdit, canPay, tz] = await Promise.all([
+  const [profile, canEdit, canPay, canEditTransport, tz] = await Promise.all([
     // Transport rows/payments/totals are read only for a viewer who may see them — an
     // inventory-only viewer's page payload never carries a transport figure.
     getDriverProfile(id, { withTransport: canViewTransport }),
     hasPermission(user.id, "inventory", "edit"),
     hasPermission(user.id, "suppliers", "create"),
+    hasPermission(user.id, "suppliers", "edit"), // may edit a Transport's name / reference (updateTransportDetails re-checks)
     getConfiguredTimezone(),
   ]);
   if (!profile) notFound();
@@ -43,7 +44,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
           {canEdit && <DriverForm driver={{ ...profile.driver, openingBalance: profile.openingBalance }} trigger={<button type="button" className="btn"><Icon name="edit" className="ico" size={15} />Edit driver</button>} />}
         </div>
       </div>
-      <DriverProfile profile={profile} canViewTransport={canViewTransport} canPay={canPay} tz={tz} />
+      <DriverProfile profile={profile} canViewTransport={canViewTransport} canPay={canPay} canEditTransport={canViewTransport && canEditTransport} tz={tz} />
     </>
   );
 }

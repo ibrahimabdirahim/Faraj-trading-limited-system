@@ -43,9 +43,9 @@ const SORTERS = {
   status: (r: TransportPayableRow) => r.status,
 };
 
-export default function TransportPayableTable({ rows, openingBalances, sources, canCreate, canDelete, canExport, tz }: {
+export default function TransportPayableTable({ rows, openingBalances, sources, canCreate, canEdit = false, canDelete, canExport, tz }: {
   rows: TransportPayableRow[]; drivers: DriverListEntry[]; openingBalances: TransportOpeningBalanceRow[]; sources: TransportSourceOption[];
-  canCreate: boolean; canDelete: boolean; canExport?: boolean; tz: string;
+  canCreate: boolean; canEdit?: boolean; canDelete: boolean; canExport?: boolean; tz: string;
 }) {
   const [{ q, from, to }, setFilter, resetFilters] = useUrlFilters(FILTER_DEFAULTS);
   const [statementFor, setStatementFor] = useState<string | null>(null);
@@ -163,7 +163,7 @@ export default function TransportPayableTable({ rows, openingBalances, sources, 
         </div>
       )}
       {statementFor && <TransporterStatementModal transporterName={statementFor} onClose={() => setStatementFor(null)} />}
-      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} canDelete={canDelete} tz={tz} onClose={() => setDetailFor(null)} />}
+      {detailFor && <TransportDetailModal transportId={detailFor} canPay={canCreate} canDelete={canDelete} canEdit={canEdit} tz={tz} onClose={() => setDetailFor(null)} />}
     </div>
   );
 }
