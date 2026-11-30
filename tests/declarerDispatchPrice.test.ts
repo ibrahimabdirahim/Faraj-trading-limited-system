@@ -58,13 +58,14 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
     const declarer = await makeDeclarer();
     const product = await makeProduct("widget");
     try {
+      // bought BEFORE the dispatch is recorded: since 2026-11-30 a purchase entered after an approval never reaches its charge
+      await buyFor(declarer.id, product.id, 10, 2.5, "USD");
       const dispatch = await prisma.declarerDispatch.create({
         data: {
           declarerId: declarer.id, date: new Date("2026-02-15"), status: "approved",
           lines: { create: [{ productId: product.id, quantity: 10, unitCost: 25.5, currency: "USD" }] },
         },
       });
-      await buyFor(declarer.id, product.id, 10, 2.5, "USD");
       const statement = await getDeclarerStatement({ declarerId: declarer.id, from: new Date("2026-02-01"), to: new Date("2026-03-01"), currency: "USD" });
       assert.ok(statement, "statement must be returned");
       const usd = statement!.statements.find((s) => s.currency === "USD")!;
@@ -144,6 +145,8 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
     const productCdf = await makeProduct("cdfitem");
     const productUsd = await makeProduct("usditem");
     try {
+      // bought BEFORE the dispatch is recorded: since 2026-11-30 a purchase entered after an approval never reaches its charge
+      await buyFor(declarer.id, productCdf.id, 2, 40_000, "CDF"); await buyFor(declarer.id, productUsd.id, 100, 7, "USD");
       await prisma.declarerDispatch.create({
         data: {
           declarerId: declarer.id, date: new Date("2026-02-15"), status: "approved",
@@ -153,7 +156,6 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
           ] },
         },
       });
-      await buyFor(declarer.id, productCdf.id, 2, 40_000, "CDF"); await buyFor(declarer.id, productUsd.id, 100, 7, "USD");
       const statement = await getDeclarerStatement({ declarerId: declarer.id, from: new Date("2026-02-01"), to: new Date("2026-03-01") });
       const cdf = statement!.statements.find((s) => s.currency === "CDF");
       const usd = statement!.statements.find((s) => s.currency === "USD");

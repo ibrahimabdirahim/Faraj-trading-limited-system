@@ -13,6 +13,7 @@ import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHist
 import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, BRANCH_EXPENSE_FOLD_WHERE, loadBranchAttributedPayments, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchGoodsSettlementEffect, computeCustomerSaleEffect, computeCustomerPaymentEffect, computeBranchExpenseEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
 import { supplierPaymentAccountSign, branchPaymentAccountSign, OPENING_CONVENTION_BUSINESS } from "@/lib/accountSigns";
+import { editedBranchTreatment } from "@/lib/paymentTreatment";
 import {
   findDueTaskNotifications, getTaskDetail, getTaskList, logTaskActivity, getTaskActivityLog, computeNextReminderDate,
   TASK_CATEGORY_LABELS,
@@ -31,7 +32,7 @@ import { isCurrencyCode } from "@/lib/currencyOptions";
 import { declarerValuationIn } from "@/lib/declarerStockCost";
 import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, getWarehouseStockRowsForWarehouses, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, getDeclarerCharges, relevantCharges, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer, loadDeclarerFifoInputs } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, getDeclarerCharges, relevantCharges, declarationAllocationFor, prepareDeclarationAmendment, guardEstablishedCharges, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer, loadDeclarerFifoInputs } from "@/lib/declarers";
 import { declarerAdjustmentError, signedAdjustmentQuantity } from "@/lib/declarerStockAdjustment";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -1898,6 +1899,8 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       const existing = await tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { lines: true } });
       const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, existing.declarerId, lines, input.goodsReceiptId || null, input.declarerId || null);
       if (stockError) throw new RejectedError(stockError);
+      // Established declaration charges are never rewritten by editing the purchase they came from (lib/declarers.ts guardEstablishedCharges).
+      const chargesHold = await guardEstablishedCharges(tx, [...new Set([existing.declarerId, input.declarerId || null].filter((x): x is string => !!x))]);
       const claim = await tx.supplierPurchase.updateMany({
         where: { id: input.id, version: input.version, voidedAt: null },
         data: {
@@ -1916,6 +1919,8 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
       const savedLines = input.transport ? lines : carryOverLineTransport(existing.lines, lines);
       await tx.supplierPurchaseLine.createMany({ data: savedLines.map((l) => ({ purchaseId: input.id, productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, transportCost: l.transportCost || 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) });
       if (input.transport) recordedTransport = await syncLineTransport(tx, { purchaseId: input.id }, lineTransportTotal(lines), input.transport, parseBusinessDate(input.date), user.id);
+      const chargeError = await chargesHold();
+      if (chargeError) throw new RejectedError(chargeError);
       return tx.supplierPurchase.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
     };
     // Stock locks (2026-10-19): every declarer whose stock this edit can reduce — the purchase's current
@@ -2217,7 +2222,8 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
     throw err;
   }
   const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
-  await audit(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}`);
+  const savedRow = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id } });
+  await auditChange(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}`, paymentSnapshot(existing), paymentSnapshot(savedRow));
   if (planned.change) await auditDriverChange(user.id, planned.change, `Edit Transport Payment screen (${transportNumber(existing.transport.seq)})`);
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -2424,7 +2430,7 @@ export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
     throw err;
   }
   const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id: input.id } });
-  await audit(user.id, "update", "DriverPayment", `Driver payment updated — ${driverPaymentAuditText(p, existing.driver.name)}`);
+  await auditChange(user.id, "update", "DriverPayment", `Driver payment updated — ${driverPaymentAuditText(p, existing.driver.name)}`, paymentSnapshot(existing), paymentSnapshot(p));
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
   return { ok: true, id: p.id };
 }
@@ -2708,7 +2714,20 @@ export async function deleteSupplierPurchase(id: string, password: string) {
   // make the check atomic with the delete, so a payment/transport saved concurrently can't slip in.
   const referenced = await purchaseReferenceBlockers(id);
   if (referenced) return { ok: false, error: referenced };
-  const gone = await prisma.supplierPurchase.deleteMany({ where: { id, voidedAt: { not: null }, declarerPayments: { none: {} }, transports: { none: {} } } });
+  let gone = { count: 0 };
+  try {
+    const remove = async (tx: Prisma.TransactionClient) => {
+      const chargesHold = await guardEstablishedCharges(tx, p.declarerId ? [p.declarerId] : []);
+      gone = await tx.supplierPurchase.deleteMany({ where: { id, voidedAt: { not: null }, declarerPayments: { none: {} }, transports: { none: {} } } });
+      const chargeError = await chargesHold();
+      if (chargeError) throw new RejectedError(chargeError);
+    };
+    if (p.declarerId) await withAdvisoryLock(LOCK.DECLARER_STOCK, p.declarerId, remove);
+    else await prisma.$transaction(remove);
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
   if (gone.count === 0) return { ok: false, error: (await purchaseReferenceBlockers(id)) ?? STALE_VERSION_ERROR };
   await audit(user.id, "delete", "SupplierPurchase", `${p.supplier.name} · ${p.invoiceNumber || "no invoice #"} (previously voided: ${p.voidReason})`);
   revalidateSuppliers();
@@ -2761,7 +2780,10 @@ export async function voidSupplierPurchase(id: string, reason: string, password:
       const runVoid = async (tx: Prisma.TransactionClient) => {
         const stockError = await checkPurchaseStockReduction(tx, existing.lines, existing.goodsReceiptId, existing.declarerId, [], null, null);
         if (stockError) throw new RejectedError(stockError);
+        const chargesHold = await guardEstablishedCharges(tx, existing.declarerId ? [existing.declarerId] : []);
         await tx.supplierPurchase.update({ where: { id }, data: { voidedAt: new Date(), voidedById: user.id, voidReason: reason.trim() } });
+        const chargeError = await chargesHold();
+        if (chargeError) throw new RejectedError(chargeError);
       };
       // Stock locks (2026-10-19): the purchase's declarer (if any) FIRST, the Central Branch LAST —
       // LOCK.WAREHOUSE_STOCK is always the last lock taken (see lib/txRetry.ts), and a declarer-routed
@@ -2946,6 +2968,7 @@ async function saveDeclarerOpeningStock(userId: string, declarerId: string, decl
     await withAdvisoryLock(LOCK.DECLARER_STOCK, declarerId, async (tx) => {
       const stockError = await checkDeclarerStockReduction(tx, new Map([[declarerId, deltas]]));
       if (stockError) throw new RejectedError(stockError);
+      const chargesHold = await guardEstablishedCharges(tx, [declarerId]);
       if (toDelete.length > 0) await tx.declarerOpeningStock.deleteMany({ where: { id: { in: toDelete.map((e) => e.id) } } });
       for (const l of lines) {
         await tx.declarerOpeningStock.upsert({
@@ -2954,6 +2977,8 @@ async function saveDeclarerOpeningStock(userId: string, declarerId: string, decl
           update: { quantity: l.quantity, unitCost: l.unitCost, currency: l.currency, goodsValue: l.goodsValue, exchangeRate: l.exchangeRate, date, updatedById: userId },
         });
       }
+      const chargeError = await chargesHold();
+      if (chargeError) throw new RejectedError(chargeError);
     });
   } catch (err) {
     if (err instanceof RejectedError) return err.message;
@@ -3151,6 +3176,19 @@ async function branchPaidNote(branchId: string | null, paidByBranch: boolean): P
   return ` · Paid with ${branch?.name ?? "branch"} money — branch outstanding reduced, no company cash moved`;
 }
 
+// Old / new values of a payment for its edit audit entry: every stored field that decides what it moves, from where, and how.
+function paymentSnapshot(row: Record<string, unknown>): Record<string, unknown> {
+  const keys = ["supplierId", "declarerId", "customerId", "driverId", "transportId", "kind", "date", "amount", "currency", "amountUsd", "amountCdf", "usdSettlesCdf", "cdfSettlesUsd", "exchangeRate", "branchId", "affectsBranchBalance", "purchaseId", "saleId", "method", "referenceNumber", "notes", "charges", "chargesCurrency", "status"];
+  return Object.fromEntries(keys.filter((k) => k in row).map((k) => [k, row[k] instanceof Date ? fmtDateInput(row[k] as Date) : row[k]]));
+}
+// Said in the audit line only when an edit changed where the money comes from.
+async function treatmentNote(before: { branchId: string | null; affectsBranchBalance: boolean }, after: { branchId: string | null; affectsBranchBalance: boolean }): Promise<string> {
+  if (before.branchId === after.branchId && before.affectsBranchBalance === after.affectsBranchBalance) return "";
+  const names = new Map((await prisma.branch.findMany({ where: { id: { in: [before.branchId, after.branchId].filter((x): x is string => !!x) } }, select: { id: true, name: true } })).map((b) => [b.id, b.name]));
+  const text = (r: { branchId: string | null; affectsBranchBalance: boolean }) => r.affectsBranchBalance && r.branchId ? `${names.get(r.branchId) ?? "branch"} money` : `company cash${r.branchId ? ` (branch ${names.get(r.branchId) ?? "—"} as reference)` : ""}`;
+  return ` · paid from: ${text(before)} → ${text(after)}`;
+}
+
 export async function createDeclarerPayment(input: DeclarerPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
@@ -3224,14 +3262,17 @@ export async function updateDeclarerPayment(input: DeclarerPaymentUpdateInput) {
   if (existing.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
   const purchaseError = await validateDeclarerPaymentPurchase(input.declarerId, input.purchaseId);
   if (purchaseError) return { ok: false, error: purchaseError };
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
   const branchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (branchError) return branchError;
   const claim = await prisma.declarerPayment.updateMany({
     where: { id: input.id, version: input.version, locked: false },
-    data: { declarerId: input.declarerId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, affectsBranchBalance: !!input.branchId, purchaseId: input.purchaseId || null, version: { increment: 1 } },
+    data: { declarerId: input.declarerId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, affectsBranchBalance: editedBranchTreatment(existing, input.branchId), purchaseId: input.purchaseId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
-  await audit(user.id, "update", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}`);
+  const saved = await prisma.declarerPayment.findUniqueOrThrow({ where: { id: input.id }, include: { declarer: true } });
+  await auditChange(user.id, "update", "DeclarerPayment", `${saved.declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}${await treatmentNote(existing, saved)}`, paymentSnapshot(existing), paymentSnapshot(saved));
   revalidateDeclarers();
   return { ok: true, id: input.id };
 }
@@ -3607,6 +3648,7 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
   let dispatch;
   let recordedTransport: LineTransportResult | null = null;
   let priorLinesSnap: { productId: string; quantity: number; unitCost: number; currency: string }[] = [];
+  let priorCharge: ChargeUnits[] = [], newCharge: ChargeUnits[] = [];
   try {
     // Locked to the DESTINATION declarer (input.declarerId) — see checkDeclarerDispatchStock's
     // own comment on why excludeDispatchId is a no-op today (this dispatch is guaranteed pending,
@@ -3641,6 +3683,9 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
       // Same rule as updateSupplierPurchase: no `transport` in the input leaves every allocation
       // (and the Transport obligation) exactly as it was.
       const savedLines = input.transport ? costedLines : carryOverLineTransport(await tx.declarerDispatchLine.findMany({ where: { dispatchId: input.id }, select: { productId: true, transportCost: true } }), costedLines);
+      // The established declaration charge follows an approved edit (lib/declarerCharges.ts amendAllocation); captured before the lines are replaced.
+      const chargesHold = approvedEdit ? await guardEstablishedCharges(tx, [input.declarerId], { removing: input.id }) : null;
+      const amendment = approvedEdit ? await prepareDeclarationAmendment(tx, input.declarerId, input.id) : null;
       await tx.declarerDispatchLine.deleteMany({ where: { dispatchId: input.id } });
       const updated = await tx.declarerDispatch.update({
         where: { id: input.id },
@@ -3656,6 +3701,13 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
         include: { lines: { include: { product: true } } },
       });
       if (input.transport) recordedTransport = await syncLineTransport(tx, { dispatchId: input.id }, lineTransportTotal(lines), input.transport, date, user.id);
+      if (amendment && chargesHold) {
+        const allocation = await amendment.next();
+        await tx.declarerDispatch.update({ where: { id: input.id }, data: { declarationAllocation: allocation } });
+        const chargeError = await chargesHold(); // never moves ANOTHER dispatch's charge
+        if (chargeError) throw new RejectedError(chargeError);
+        priorCharge = amendment.previous; newCharge = allocation;
+      }
       return updated;
     };
     dispatch = approvedEdit && central
@@ -3677,7 +3729,7 @@ const driverResolved = await resolveDeclarerDispatchDriver(input.driverId);
       lines: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency })),
     });
     const rateNote = validRate(input.exchangeRate) && validRate(input.exchangeRate) !== existing.exchangeRate ? ` · exchange rate ${existing.exchangeRate ?? "none"} → ${validRate(input.exchangeRate)}` : "";
-    await auditChange(user.id, "update-approved", "DeclarerDispatch", `DD-${1000 + existing.seq} (approved) edited — ${declarer.name}${rateNote}${driverChange}`, snap(existing, priorLinesSnap), snap(dispatch, dispatch.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency }))));
+    await auditChange(user.id, "update-approved", "DeclarerDispatch", `DD-${1000 + existing.seq} (approved) edited — ${declarer.name}${rateNote}${driverChange} · declaration charge ${declarationTotals(priorCharge) || "none"} → ${declarationTotals(newCharge) || "none"}`, snap(existing, priorLinesSnap), snap(dispatch, dispatch.lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, currency: l.currency }))));
     revalidatePath("/inventory"); revalidatePath("/products"); revalidatePath("/suppliers/transport");
   }
   revalidateDeclarers();
@@ -3746,6 +3798,15 @@ async function recostApprovedDispatchFromFifo(client: Prisma.TransactionClient, 
   return changes;
 }
 
+// The charge an approval established / an unapproval reverses / an edit changed, for the audit trail: one total per currency, never converted.
+type ChargeUnits = { source: string; quantity: number; declarationFee: number; currency: string };
+function declarationTotals(allocation: ChargeUnits[]): string {
+  const totals = new Map<string, number>();
+  for (const a of allocation) if (a.source === "purchase" && a.declarationFee > 0) totals.set(a.currency, (totals.get(a.currency) ?? 0) + a.quantity * a.declarationFee);
+  return [...totals].sort().map(([c, n]) => money(n, c === "USD" ? "USD" : "CDF")).join(" + ");
+}
+const declarationChargeText = (allocation: ChargeUnits[]): string => { const t = declarationTotals(allocation); return t ? ` · declaration charge ${t}` : " · no declaration charge"; };
+
 export async function approveDeclarerDispatch(id: string) {
   return withPerf("action:approveDeclarerDispatch", async () => {
     const user = await requirePermission("inventory", "approve");
@@ -3770,6 +3831,7 @@ export async function approveDeclarerDispatch(id: string) {
       return { ok: false, error: `No company exchange rate is set, so this dispatch's ${example.transportCost > 0 && transportCurrency && transportCurrency !== example.currency ? `${transportCurrency} transport` : `${example.currency} landed cost`} can't be expressed in ${example.transportCost > 0 && transportCurrency && transportCurrency !== example.currency ? example.currency : example.product.currency} for Central Stock. Set the rate in Settings → Exchange Rate, then approve.` };
     }
     let recosted: Awaited<ReturnType<typeof recostApprovedDispatchFromFifo>> = [];
+    let charged: Awaited<ReturnType<typeof declarationAllocationFor>> = [];
     try {
       await withAdvisoryLock(LOCK.DECLARER_STOCK, existing.declarerId, async (tx) => {
         const stockCheck = await checkDeclarerDispatchStock(existing.declarerId, existing.lines.map((l) => ({ productId: l.productId, quantity: l.quantity })), { excludeDispatchId: existing.id, client: tx });
@@ -3778,12 +3840,15 @@ export async function approveDeclarerDispatch(id: string) {
         if (claim.count === 0) throw new RejectedError("This dispatch was already approved by someone else.");
         // FIFO (2026-11-16): re-cost THIS dispatch's lines from the layers they really consume — same transaction, same lock — so Central Stock receives the cost of the units that actually left.
         recosted = await recostApprovedDispatchFromFifo(tx, existing.declarerId, id, currentRate && currentRate > 0 ? currentRate : null);
+        // The declaration charge is ESTABLISHED here and stored (2026-11-30): later purchases, adjustments and edits never change it.
+        charged = await declarationAllocationFor(tx, existing.declarerId, id);
+        await tx.declarerDispatch.update({ where: { id }, data: { declarationAllocation: charged } });
       });
     } catch (err) {
       if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
       throw err;
     }
-    await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}${recosted.length ? ` · cost re-derived from the FIFO layers consumed: ${recosted.map((c) => `${existing.lines.find((l) => l.id === c.lineId)?.product.name ?? "product"} ${c.from.unitCost.toFixed(2)} ${c.from.currency} → ${c.to.unitCost.toFixed(2)} ${c.to.currency}`).join("; ")}` : ""}`);
+    await audit(user.id, "approve", "DeclarerDispatch", `${existing.declarer.name} → Central Stock — ${declarerDispatchDescribeLines(existing.lines.map((l) => ({ quantity: l.quantity, productName: l.product.name })))}${recosted.length ? ` · cost re-derived from the FIFO layers consumed: ${recosted.map((c) => `${existing.lines.find((l) => l.id === c.lineId)?.product.name ?? "product"} ${c.from.unitCost.toFixed(2)} ${c.from.currency} → ${c.to.unitCost.toFixed(2)} ${c.to.currency}`).join("; ")}` : ""}${declarationChargeText(charged)}`);
     revalidateDeclarers();
     revalidatePath("/products");
     return { ok: true };
@@ -3809,6 +3874,7 @@ export async function unapproveDeclarerDispatch(id: string) {
   // Central Branch last) so it can't race a concurrent Goods Dispatch past the check.
   const central = await getCentralBranch();
   const lines = await prisma.declarerDispatchLine.findMany({ where: { dispatchId: id }, select: { productId: true, quantity: true } });
+  let reversed: Awaited<ReturnType<typeof getDeclarerCharges>> extends Map<string, infer C> ? C : never = [];
   try {
     const run = async (tx: Prisma.TransactionClient) => {
       if (central && lines.length > 0) {
@@ -3825,7 +3891,11 @@ export async function unapproveDeclarerDispatch(id: string) {
           if (after < -1e-9) throw new RejectedError(`Cannot unapprove this dispatch — ${product.name} would have ${qtyText(after)}${product.unit ? ` ${product.unit}` : ""} in Central Stock (available: ${qtyText(onHand)}, this change would remove ${qtyText(removing)}). Goods from it have already been dispatched, sold, settled or adjusted out of Central Stock.`);
         }
       }
-      await tx.declarerDispatch.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null } });
+      const chargesHold = await guardEstablishedCharges(tx, [existing.declarerId], { removing: id });
+      reversed = (await getDeclarerCharges([existing.declarerId], tx)).get(existing.declarerId)?.filter((c) => c.dispatchId === id) ?? [];
+      await tx.declarerDispatch.update({ where: { id }, data: { status: "pending", locked: false, approvedAt: null, approvedById: null, declarationAllocation: Prisma.DbNull } });
+      const chargeError = await chargesHold();
+      if (chargeError) throw new RejectedError(chargeError);
       // Re-checked AFTER the dispatch row is locked by the update above (2026-10-30 transport audit): an approved payment that landed since the early check
       // would otherwise be left on an obligation that just stopped counting. A payment approval reads this row FOR SHARE, so one of the two always loses.
       if (await tx.transportPayment.count({ where: { status: "approved", transport: { dispatchId: id } } }) > 0) throw new RejectedError("Cannot unapprove — an approved transport payment already settles part of this dispatch's transport. Unapprove the payment first.");
@@ -3837,7 +3907,7 @@ export async function unapproveDeclarerDispatch(id: string) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "unapprove", "DeclarerDispatch", `${existing.declarer.name} unapproved`);
+  await audit(user.id, "unapprove", "DeclarerDispatch", `${existing.declarer.name} unapproved · ${declarerDispatchNumber(existing.seq)}${declarationChargeText(reversed.map((c) => ({ ...c, source: "purchase" })))} reversed`);
   revalidateDeclarers();
   return { ok: true };
 }
@@ -3991,12 +4061,7 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
-  // Editing always re-saves under the current "both" settlement direction (2026-09-06) —
-  // reversing the old stored effect and applying the new one is handled entirely by
-  // recomputing from these fields wherever balances are folded (foldOpeningBalance /
-  // settleSupplierPayments), never by touching the old row a second time.
-  const usdSettlesCdf = true;
-  const cdfSettlesUsd = true;
+  // The settlement direction saved with the payment is never re-derived by an edit (2026-11-30); balances are recomputed from the row wherever they are folded.
   if (!input.supplierId) return { ok: false, error: "Supplier is required." };
   const amountError = validatePaymentAmounts(amountUsd, amountCdf, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -4015,14 +4080,16 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (newBranchError) return newBranchError;
   // Overpayment is always allowed here too — same rule as createSupplierPayment above.
-  const attributesToBranch = !!input.branchId && existing?.kind !== "receive_cash"; // Receive Cash is money in — never attributed
+  if (!existing) return { ok: false, error: "Payment not found." };
+  // The saved cash treatment is kept unless the branch selection itself changes (lib/paymentTreatment.ts). Receive Cash is money in — never attributed.
+  const attributesToBranch = existing.kind !== "receive_cash" && editedBranchTreatment(existing, input.branchId);
   const claim = await prisma.supplierPayment.updateMany({
     where: { id: input.id, version: input.version, locked: false },
-    data: { supplierId: input.supplierId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, affectsBranchBalance: attributesToBranch, version: { increment: 1 } },
+    data: { supplierId: input.supplierId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, affectsBranchBalance: attributesToBranch, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
-  await audit(user.id, "update", supplierPaymentAuditEntity(p.kind), `${p.kind === "receive_cash" ? "Receive Cash · " : ""}${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
+  await auditChange(user.id, "update", supplierPaymentAuditEntity(p.kind), `${p.kind === "receive_cash" ? "Receive Cash · " : ""}${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}${await treatmentNote(existing, p)}`, paymentSnapshot(existing), paymentSnapshot(p));
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -4571,7 +4638,7 @@ export async function getSupplierPaymentsPage(offset: number, filters: SupplierP
     id: p.id, version: p.version, seq: p.seq, supplierId: p.supplierId, supplierName: p.supplier.name, date: fmtDateInput(p.date),
     amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
     method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", charges: p.charges, chargesCurrency: p.chargesCurrency,
-    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null, kind: p.kind,
+    status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance, kind: p.kind,
   }));
   return { items, hasMore };
 }
@@ -4900,7 +4967,7 @@ export async function getDeclarerPaymentsPage(offset: number, filters: DeclarerP
       id: p.id, version: p.version, seq: p.seq, declarerId: p.declarerId, declarerName: p.declarer.name, date: fmtDateInput(p.date),
       amountUsd: p.amountUsd, amountCdf: p.amountCdf, usdSettlesCdf: p.usdSettlesCdf, cdfSettlesUsd: p.cdfSettlesUsd, exchangeRate: p.exchangeRate,
       method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", charges: p.charges, chargesCurrency: p.chargesCurrency,
-      status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null,
+      status: p.status, locked: p.locked, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance,
       purchaseId: p.purchaseId, supplierName, products,
     };
   });
@@ -6318,8 +6385,6 @@ export async function updateCustomerPayment(input: CustomerPaymentUpdateInput) {
   const amountUsd = Number(input.amountUsd) || 0;
   const amountCdf = Number(input.amountCdf) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
-  const usdSettlesCdf = true;
-  const cdfSettlesUsd = true;
   if (!input.customerId) return { ok: false, error: "Customer is required." };
   const amountError = validatePaymentAmounts(amountUsd, amountCdf, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -6337,11 +6402,11 @@ export async function updateCustomerPayment(input: CustomerPaymentUpdateInput) {
   if (newBranchError) return newBranchError;
   const claim = await prisma.customerPayment.updateMany({
     where: { id: input.id, version: input.version, locked: false },
-    data: { customerId: input.customerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, saleId: input.saleId || null, version: { increment: 1 } },
+    data: { customerId: input.customerId, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, saleId: input.saleId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const p = await prisma.customerPayment.findUniqueOrThrow({ where: { id: input.id } });
-  await audit(user.id, "update", "CustomerPayment", `${customer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`);
+  await auditChange(user.id, "update", "CustomerPayment", `${customer.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)}`, existing ? paymentSnapshot(existing) : null, paymentSnapshot(p));
   revalidateCustomers();
   return { ok: true, id: p.id };
 }
@@ -9257,11 +9322,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
   const amountCdf = Number(input.amountCdf) || 0;
   const amountUsd = Number(input.amountUsd) || 0;
   const exchangeRate = Number(input.exchangeRate) || 0;
-  // Editing always re-saves under the current "both" settlement direction (2026-09-06) — see
-  // createBranchPayment's matching comment; reversing the old effect and applying the new one is
-  // handled entirely by recomputing from these fields wherever balances are folded
-  // (foldBranchGoodsBalance), never by touching the old row a second time.
-  const settlementDirection = "both";
+  // An edit keeps the row's own settlement and flow direction (2026-11-30): how a saved collection moves the branch balance is a stored fact, never re-derived.
   if (!input.branchId) return { ok: false, error: "Branch is required." };
   const amountError = validateBothCurrencyPaymentAmounts(amountCdf, amountUsd, exchangeRate);
   if (amountError) return { ok: false, error: amountError };
@@ -9290,10 +9351,6 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
     linkNote = await withAdvisoryLock(LOCK.CREATE_DEDUP, input.branchId, async (tx) => {
       let dailyReportId = existing.dailyReportId;
       let note: string | null = null;
-      // flowDirection is a constant now (2026-09-20 correction) — never client-supplied and never
-      // dependent on the branch's balance. See createBranchPayment's matching comment.
-      const flowDirection = deriveBranchPaymentFlowDirection();
-
       if (branchOrDateChanged) {
         const oldReportId = existing.dailyReportId;
         // Resolve the link for the NEW branch/date the same way createBranchPayment does, BEFORE
@@ -9310,7 +9367,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
         }
         const claim = await tx.branchPayment.updateMany({
           where: { id: input.id, version: input.version, locked: false },
-          data: { branchId: input.branchId, date: newDate, amountCdf, amountUsd, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, settlementDirection, flowDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 }, dailyReportId },
+          data: { branchId: input.branchId, date: newDate, amountCdf, amountUsd, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 }, dailyReportId },
         });
         if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
         if (oldReportId && oldReportId !== dailyReportId) await recomputeLinkedDailyReportTotals(tx, oldReportId);
@@ -9318,7 +9375,7 @@ export async function updateBranchPayment(input: BranchPaymentUpdateInput) {
       } else {
         const claim = await tx.branchPayment.updateMany({
           where: { id: input.id, version: input.version, locked: false },
-          data: { amountCdf, amountUsd, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, settlementDirection, flowDirection, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
+          data: { amountCdf, amountUsd, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", version: { increment: 1 } },
         });
         if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
         if (dailyReportId) await recomputeLinkedDailyReportTotals(tx, dailyReportId);

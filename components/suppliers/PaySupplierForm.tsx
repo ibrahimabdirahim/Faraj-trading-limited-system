@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import { createSupplierPayment, updateSupplierPayment, getCurrentExchangeRateForForm } from "@/app/actions";
+import { editedBranchTreatment, BRANCH_MONEY_NOTE, COMPANY_CASH_KEPT_NOTE } from "@/lib/paymentTreatment";
 import { fmt, todayInZone } from "@/lib/format";
 import { applyCurrencySettlementDirection } from "@/lib/currencySettlementMath";
 import { SUPPLIER_RECEIVE_CASH, supplierPaymentAccountSign } from "@/lib/accountSigns";
@@ -18,7 +19,7 @@ type BranchOption = { id: string; name: string };
 type Payment = {
   id: string; version: number; supplierId: string; date: string; amountUsd: number; amountCdf: number;
   exchangeRate: number | null;
-  method: string; referenceNumber: string; notes: string; branchId: string | null;
+  method: string; referenceNumber: string; notes: string; branchId: string | null; affectsBranchBalance: boolean;
   kind?: string; // "receive_cash" when the row being edited is a Receive Cash
   charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
 };
@@ -184,7 +185,7 @@ export default function PaySupplierForm({ suppliers, branches, payment, tz, mode
                   <option value="">No specific branch</option>
                   {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
-                  {branchId && !receiveCash && <div className="t-sub" style={{ marginTop: 6 }} data-testid="branch-attribution-note">Paid with that branch’s money: when approved, it reduces the branch’s outstanding balance. Available Cash does not change.</div>}
+                  {branchId && !receiveCash && <div className="t-sub" style={{ marginTop: 6 }} data-testid="branch-attribution-note">{!payment || editedBranchTreatment(payment, branchId) ? BRANCH_MONEY_NOTE : COMPANY_CASH_KEPT_NOTE}</div>}
               </div>
               <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />

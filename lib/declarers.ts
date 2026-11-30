@@ -8,8 +8,9 @@ import { transportInCurrency } from "./lineTransport";
 import { lastPurchasePrice } from "./lastPurchasePrice";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { businessDayEndNow } from "./timezone";
-import { fmtDateInput, fmt } from "./format";
+import { fmtDateInput, fmt, declarerDispatchNumber } from "./format";
 import type { PrismaOrTx } from "./distribution";
+import { resolveChargeAllocations, allocateForApproval, amendAllocation, chargesFromAllocations, parseChargeAllocation, chargeFingerprint, type ChargeLayer, type ChargeDispatch, type ChargeReduction, type ChargeAllocation, type DeclarerCharge } from "./declarerCharges";
 
 // Declarer — a customs/import declaration agent. A SEPARATE financial party from Supplier (see
 // SupplierPurchase.declarerId/SupplierPurchaseLine.declarationFee's own schema comments for the
@@ -85,29 +86,94 @@ export function foldDeclarerBalance(
   };
 }
 
-// One dispatch line's charge from one purchase layer. `date` = the dispatch's business date (when it becomes owed); `layerDate` = the purchase's date.
-export type DeclarerCharge = { declarerId: string; productId: string; dispatchId: string; lineId: string; date: Date; layerDate: Date; quantity: number; declarationFee: number; amount: number; currency: string; exchangeRate: number | null };
-// PURE: the charges a set of FIFO inputs produces (keyed "declarerId|productId", as loadDeclarerFifoInputs returns them).
-export function declarerChargesFromInputs(inputs: Map<string, DeclarerFifoInputs>): Map<string, DeclarerCharge[]> {
-  const out = new Map<string, DeclarerCharge[]>();
-  for (const [key, { inflows, outflows }] of inputs) {
-    const [declarerId, productId] = key.split("|");
-    const layers = new Map(inflows.map((i) => [i.key, i]));
-    const outs = new Map(outflows.map((o) => [o.key, o]));
-    for (const c of replayFifo(inflows, outflows).consumptions) {
-      if (c.outflowKind !== "dispatch") continue;
-      const layer = layers.get(c.layerKey), o = outs.get(c.outflowKey);
-      if (!layer || !o || layer.kind !== "purchase" || !(layer.declarationFee > 0)) continue;
-      const list = out.get(declarerId) ?? [];
-      list.push({ declarerId, productId, dispatchId: o.refs.dispatchId ?? "", lineId: o.id, date: o.date, layerDate: layer.date, quantity: c.quantity, declarationFee: layer.declarationFee, amount: c.quantity * layer.declarationFee, currency: layer.currency, exchangeRate: layer.exchangeRate });
-      out.set(declarerId, list);
-    }
-  }
-  return out;
+export type { DeclarerCharge };
+
+// The facts declaration charges are established from (lib/declarerCharges.ts): every purchase line routed through the declarers (voided ones too — a dispatch approved
+// before a void keeps its charge), Opening Goods, approved dispatches with their stored allocation, and quantity decreases.
+async function loadChargeFacts(declarerIds: string[], client: PrismaOrTxClient) {
+  const [lines, opening, dispatches, decreases] = await Promise.all([
+    client.supplierPurchaseLine.findMany({ where: { productId: { not: null }, purchase: { declarerId: { in: declarerIds } } }, select: { id: true, productId: true, quantity: true, declarationFee: true, purchase: { select: { id: true, declarerId: true, date: true, createdAt: true, voidedAt: true, currency: true, exchangeRate: true } } } }),
+    client.declarerOpeningStock.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, currency: true, exchangeRate: true, date: true, createdAt: true } }),
+    client.declarerDispatch.findMany({ where: { status: "approved", declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, date: true, approvedAt: true, createdAt: true, declarationAllocation: true, lines: { orderBy: { id: "asc" }, select: { id: true, productId: true, quantity: true } } } }),
+    client.declarerStockAdjustment.findMany({ where: { declarerId: { in: declarerIds }, quantity: { lt: 0 } }, select: { id: true, declarerId: true, productId: true, quantity: true, createdAt: true } }),
+  ]);
+  const layers: ChargeLayer[] = [
+    ...lines.map((l) => ({ declarerId: l.purchase.declarerId as string, productId: l.productId as string, source: "purchase" as const, sourceId: l.purchase.id, id: l.id, date: l.purchase.date, createdAt: l.purchase.createdAt, voidedAt: l.purchase.voidedAt, quantity: l.quantity, declarationFee: l.declarationFee, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate })),
+    ...opening.map((o) => ({ declarerId: o.declarerId, productId: o.productId, source: "opening" as const, sourceId: o.id, id: o.id, date: o.date, createdAt: o.createdAt, voidedAt: null, quantity: o.quantity, declarationFee: 0, currency: o.currency, exchangeRate: o.exchangeRate })),
+  ];
+  const established: ChargeDispatch[] = dispatches.map((d) => ({ id: d.id, declarerId: d.declarerId, date: d.date, establishedAt: d.approvedAt ?? d.createdAt, createdAt: d.createdAt, lines: d.lines, stored: parseChargeAllocation(d.declarationAllocation) }));
+  const reductions: ChargeReduction[] = decreases.map((x) => ({ id: x.id, declarerId: x.declarerId, productId: x.productId, quantity: -x.quantity, createdAt: x.createdAt }));
+  return { layers, dispatches: established, reductions };
 }
+
 export async function getDeclarerCharges(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<Map<string, DeclarerCharge[]>> {
-  return declarerChargesFromInputs(await loadDeclarerFifoInputs(declarerIds, client));
+  if (declarerIds.length === 0) return new Map();
+  const f = await loadChargeFacts(declarerIds, client);
+  return chargesFromAllocations(f.dispatches, resolveChargeAllocations(f.layers, f.dispatches, f.reductions).allocations);
 }
+
+// The obligation a dispatch's approval establishes. Read-only: approveDeclarerDispatch stores the result inside its transaction and declarer-stock lock, AFTER the status flip.
+export async function declarationAllocationFor(client: PrismaOrTxClient, declarerId: string, dispatchId: string): Promise<ChargeAllocation[]> {
+  const f = await loadChargeFacts([declarerId], client);
+  const dispatch = f.dispatches.find((d) => d.id === dispatchId);
+  if (!dispatch) throw new Error("declarationAllocationFor: the dispatch is not approved");
+  return allocateForApproval(f.layers, f.dispatches, f.reductions, dispatch);
+}
+
+// For the protected edit of an APPROVED dispatch: call BEFORE its lines are replaced; call `next` AFTER, in the same transaction, and store what it returns. Read-only.
+export async function prepareDeclarationAmendment(client: PrismaOrTxClient, declarerId: string, dispatchId: string): Promise<{ previous: ChargeAllocation[]; next: () => Promise<ChargeAllocation[]> }> {
+  const was = await loadChargeFacts([declarerId], client);
+  const old = was.dispatches.find((d) => d.id === dispatchId);
+  if (!old) throw new Error("prepareDeclarationAmendment: the dispatch is not approved");
+  const previous = resolveChargeAllocations(was.layers, was.dispatches, was.reductions).allocations.get(dispatchId) ?? [];
+  return {
+    previous,
+    next: async () => {
+      const now = await loadChargeFacts([declarerId], client);
+      const dispatch = now.dispatches.find((d) => d.id === dispatchId)!;
+      return amendAllocation(previous, old.lines, dispatch, now.layers, now.dispatches, now.reductions);
+    },
+  };
+}
+
+// THE guard for every change that could rewrite an established charge (a purchase edit / void / delete, an Opening Goods edit, unapproving an earlier dispatch).
+// Take it BEFORE the change and call the returned check AFTER it, in the same transaction; a non-null result is the refusal and the transaction must roll back.
+//  · a charge derived for a dispatch with no stored allocation must come out exactly as before;
+//  · units an approved dispatch was CHARGED for must still exist on their purchase, under the same declarer.
+// The correction path is the existing one: unapprove the dispatch named, make the change, approve it again.
+export async function guardEstablishedCharges(client: PrismaOrTxClient, declarerIds: string[], opts: { removing?: string } = {}): Promise<() => Promise<string | null>> {
+  if (declarerIds.length === 0) return async () => null;
+  const read = async () => {
+    const f = await loadChargeFacts(declarerIds, client);
+    const derived = f.dispatches.filter((d) => !d.stored && d.id !== opts.removing);
+    const { allocations } = resolveChargeAllocations(f.layers, f.dispatches, f.reductions);
+    const charges = [...chargesFromAllocations(f.dispatches, allocations).values()].flat();
+    const all = chargeFingerprint(charges);
+    const fingerprints = new Map(derived.map((d) => [d.id, all.get(d.id) ?? ""]));
+    // Units established dispatches (stored or derived allocation) took from a purchase that the purchase no longer provides.
+    const provided = new Map<string, number>();
+    for (const l of f.layers) if (l.source === "purchase" && l.voidedAt === null) { const k = `${l.declarerId}|${l.sourceId}|${l.productId}`; provided.set(k, (provided.get(k) ?? 0) + l.quantity); }
+    const used = new Map<string, { quantity: number; dispatchIds: Set<string> }>();
+    for (const d of f.dispatches) for (const a of allocations.get(d.id) ?? []) {
+      if (a.source !== "purchase" || !(a.declarationFee > 0) || d.id === opts.removing) continue; // units without a declaration value carry no charge: only the ordinary stock guard applies
+      const k = `${d.declarerId}|${a.sourceId}|${a.productId}`; const u = used.get(k) ?? { quantity: 0, dispatchIds: new Set<string>() };
+      u.quantity += a.quantity; u.dispatchIds.add(d.id); used.set(k, u);
+    }
+    const short = new Map([...used].map(([k, u]) => [k, { missing: u.quantity - (provided.get(k) ?? 0), dispatchIds: u.dispatchIds }]));
+    return { fingerprints, short };
+  };
+  const before = await read();
+  return async () => {
+    const after = await read();
+    const affected = new Set<string>();
+    for (const [id, was] of before.fingerprints) if (after.fingerprints.has(id) && after.fingerprints.get(id) !== was) affected.add(id);
+    for (const [k, now] of after.short) if (now.missing > 1e-9 && now.missing > (before.short.get(k)?.missing ?? 0) + 1e-9) for (const id of now.dispatchIds) affected.add(id);
+    if (affected.size === 0) return null;
+    const rows = await client.declarerDispatch.findMany({ where: { id: { in: [...affected] } }, orderBy: { seq: "asc" }, select: { seq: true } });
+    return `This change would rewrite the declaration charge already established on ${rows.map((r) => declarerDispatchNumber(r.seq)).join(", ")}. Unapprove ${rows.length === 1 ? "that dispatch" : "those dispatches"} first (newest first), make the change, then approve again.`;
+  };
+}
+
 // The charges that count against an account: dispatched on/after the opening balance's effective date AND from goods bought on/after it
 // (the opening balance already carries what was owed for earlier purchases, so those are never charged a second time).
 export function relevantCharges(charges: DeclarerCharge[], opening: { effectiveDate: Date } | null): DeclarerCharge[] {
@@ -407,7 +473,7 @@ export async function loadDeclarerFifoInputs(declarerIds: string[], client: Pris
   for (const d of dispatchLines) slot(d.dispatch.declarerId, d.productId).outflows.push({ key: `dispatch:${d.id}`, kind: "dispatch", id: d.id, date: d.dispatch.date, createdAt: d.dispatch.createdAt, quantity: d.quantity, refs: { dispatchId: d.dispatch.id } });
   // Adjustments: a negative one removes stock by FIFO like a dispatch. A positive one (2026-11-28, owner decision) is costed at the product's most recent purchase on or before
   // its date — this declarer's own, else the company's — taking that line's per-unit price, declaration fee and transport (the landed cost every purchase layer uses). It is a
-  // valuation only: adjusted units never carry a declaration CHARGE (declarerChargesFromInputs charges purchase layers only). No such purchase → counted, flagged, never valued.
+  // valuation only: adjusted units never create or remove a declaration CHARGE (lib/declarerCharges.ts keeps charges apart from this valuation). No such purchase → counted, flagged, never valued.
   const positive = adjustments.filter((a) => a.quantity > 0);
   const priceProducts = [...new Set(positive.map((a) => a.productId))];
   const priceLines = priceProducts.length === 0 ? [] : await client.supplierPurchaseLine.findMany({

@@ -168,6 +168,45 @@ describe("driver reassignment: Eric → Joseph", () => {
     assert.equal(r.counts.t8TotalsMismatches, 0, r.findings.filter((f) => f.check === "T8").map((f) => f.detail).join(" | "));
   });
 
+  // The owner's report (2026-11-30): reassigned 2,000 FC, then Joseph showed 0 on the Drivers List — because its 2,000 payment had been approved.
+  test("one transport, payment pending then approved: the obligation sits with the new driver at 2,000 while pending, and 0 once approved; profile = Drivers List; the edit form is told what is really paid", async (t) => {
+    if (!ready) return t.skip(skip);
+    token = `${tag}-editor`;
+    const [x, y] = await Promise.all(["Old", "New"].map((n) => prisma.driver.create({ data: { name: `${tag} ${n}` } })));
+    const d = await prisma.declarerDispatch.create({ data: { declarerId, date: D("2026-02-12"), status: "approved", locked: true, exchangeRate: 2_000, driverId: x.id, driverName: x.name, lines: { create: [{ productId, quantity: 1, unitCost: 105, currency: "CDF" }] } } });
+    const tr = await prisma.transport.create({ data: { dispatchId: d.id, amount: 2_000, currency: "CDF", date: D("2026-02-12") } });
+    const pay = await prisma.transportPayment.create({ data: { transportId: tr.id, amount: 2_000, currency: "CDF", date: D("2026-02-13"), status: "pending", locked: false } });
+    const balances = async () => {
+      const list = await getDrivers({ withTransport: true });
+      const out = [] as number[];
+      for (const who of [x, y]) {
+        const listed = list.find((r) => r.id === who.id)!.transport.reduce((a, r) => a + r.outstanding, 0);
+        assert.equal((await getDriverProfile(who.id, { withTransport: true }))!.totals.reduce((a, r) => a + r.outstanding, 0), listed, "driver profile = Drivers List");
+        out.push(listed);
+      }
+      return out;
+    };
+    const total = async () => (await getTransportBalance()).cdf;
+    const saved = async () => splitSavedTransportPayments(await getTransportPayableRows()).all.find((p) => p.id === pay.id)!;
+    assert.deepEqual(await balances(), [2_000, 0]); const before = await total();
+    assert.equal((await A().updateTransportDetails({ id: tr.id, driverId: y.id })).ok, true);
+    assert.deepEqual(await balances(), [0, 2_000], "moved while the payment is pending"); assert.equal(await total(), before, "company total unchanged");
+    let s = await saved(); assert.deepEqual([s.driverName, s.transportPaid, s.transportRoom + s.amount], [y.name, 0, 2_000]);
+    // approved: the same obligation, still the new driver's, now fully paid
+    await prisma.transportPayment.update({ where: { id: pay.id }, data: { status: "approved", locked: true, approvedAt: new Date() } });
+    assert.deepEqual(await balances(), [0, 0]); assert.equal(await total(), before + 2_000);
+    assert.deepEqual([(await getDriverProfile(y.id, { withTransport: true }))!.transports.map((r) => [r.id, r.amount, r.paid, r.outstanding])], [[[tr.id, 2_000, 2_000, 0]]]);
+    assert.equal((await A().updateTransportDetails({ id: tr.id, driverId: x.id })).ok, true);
+    assert.deepEqual(await balances(), [0, 0], "a settled obligation moves without changing either balance"); assert.equal(await total(), before + 2_000);
+    // approved part-payment plus a pending one: "Already paid" is the approved figure, never 0
+    await prisma.transportPayment.update({ where: { id: pay.id }, data: { amount: 500 } });
+    const second = await prisma.transportPayment.create({ data: { transportId: tr.id, amount: 300, currency: "CDF", date: D("2026-02-14"), status: "pending", locked: false } });
+    s = splitSavedTransportPayments(await getTransportPayableRows()).all.find((p) => p.id === second.id)!;
+    assert.deepEqual([s.transportPaid, s.transportAmount - s.transportPaid, s.transportRoom + s.amount], [500, 1_500, 1_500]);
+    const panel = (await import("node:fs")).readFileSync(new URL("../components/suppliers/SavedTransportPaymentsPanel.tsx", import.meta.url), "utf8");
+    assert.match(panel, /paidSoFar=\{p\.transportPaid\}/, "the edit form is never handed a hard-coded 0");
+  });
+
   test("unauthorised users cannot reassign", async (t) => {
     if (!ready) return t.skip(skip);
     token = `${tag}-viewer`; const before = await owed();

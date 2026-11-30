@@ -31,10 +31,13 @@ export type EditableTransportPayment = { id: string; version: number; amount: nu
 
 export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport", payment }: {
   transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD";
-  // Room left to pay (outstanding minus other saved payments). In edit mode: room INCLUDING this payment's own amount.
+  // Room left to pay (outstanding minus other saved payments) — the amount cap. In edit mode: room INCLUDING this payment's own amount. paidSoFar = APPROVED payments only.
   outstanding: number; tz: string; buttonLabel?: string; payment?: EditableTransportPayment;
 }) {
   const editing = !!payment;
+  // What is still owed on this transport (the same figure the driver balances use) and the part of it other pending payments have reserved.
+  const owed = transportCost - paidSoFar;
+  const reserved = Math.max(0, owed - outstanding);
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -123,8 +126,13 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                 <div className="review-line"><span className="rl">Already paid</span><span className="rv num">{money(paidSoFar, currency)}</span></div>
                 <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
                   <span className="rl" style={{ fontWeight: 700 }}>Remaining outstanding</span>
-                  <span className="rv num" style={{ fontWeight: 700 }}>{money(outstanding, currency)}</span>
+                  <span className="rv num" style={{ fontWeight: 700 }}>{money(owed, currency)}</span>
                 </div>
+                {reserved > 0 && <>
+                  <div className="review-line" data-testid="payment-reserved"><span className="rl">Reserved by {editing ? "other " : ""}pending payments</span><span className="rv num">{money(reserved, currency)}</span></div>
+                  <div className="review-line"><span className="rl">Available for this payment</span><span className="rv num">{money(outstanding, currency)}</span></div>
+                </>}
+                {editing && <div className="t-sub" style={{ fontSize: 12, paddingTop: 6 }} data-testid="payment-pending-note">This payment is pending, so it is not part of “Already paid” yet. It reduces the outstanding balance only once it is approved.</div>}
               </div>
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment amount</label>

@@ -18,6 +18,8 @@ type Payment = {
   exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string;
   charges?: number; chargesCurrency?: string; // optional bank / transaction charges (2026-10-30)
+  // Set when the saved record moves the balance differently from a new one; an edit keeps it (2026-11-30).
+  keptTreatmentNote?: string;
 };
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
@@ -37,8 +39,8 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 // computeBranchPaymentEffect (lib/currencySettlementMath.ts) always REDUCES what the branch owes
 // (2026-09-21): the balance is signed, positive = owes Faraj, so a payment walks it down toward zero and,
 // if larger than the debt, through it into a credit. This is the exact same function
-// createBranchPayment/updateBranchPayment call server-side to decide and persist the real
-// flowDirection, so this preview can never disagree with what actually gets saved.
+// createBranchPayment calls server-side to decide and persist flowDirection. An edit keeps the saved
+// row's own direction (2026-11-30); where that differs from a new record the form says so (keptTreatmentNote).
 // `mode="give-cash"` (2026-09-21) reuses this exact form for the OPPOSITE transaction — Faraj
 // handing cash to the branch (createBranchCashGiven): same fields, same validation, same balance
 // lookup, but the preview INCREASES what the branch owes (computeBranchCashGivenEffect) and every
@@ -193,6 +195,7 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
                 into a single blended number (see §12/§13). A payment greater than the
                 outstanding balance is always allowed (matches Supplier Payment's own rule) —
                 the projected balance can and should go negative to show that clearly. */}
+            {payment?.keptTreatmentNote && <div className="t-sub" style={{ marginBottom: 8 }} data-testid="kept-treatment-note">{payment.keptTreatmentNote}</div>}
             {balance && (cdfVal > 0 || usdVal > 0) && rateVal > 0 && (
               <div className="review-block">
                 <div className="review-line"><span className="rl">{giveCash ? "Balance After Give Cash (CDF)" : "Balance After Payment (CDF)"}</span><span className="rv num" style={{ fontWeight: 700 }}>{fmt(afterCdf ?? 0)}</span></div>

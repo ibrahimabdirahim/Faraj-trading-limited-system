@@ -249,9 +249,8 @@ describe("source inspection — one canonical formula, reused, never a second ca
     assert.match(src, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;\s*const transportCurrency = l\.dispatch\.transports\[0\]\?\.currency \?\? l\.currency;\s*const dispatchShare = transportPerUnit\(l, l\.currency, transportCurrency, dispatchRate\);/);
   });
 
-  test("transport is never read when computing a Declarer's own fee-based balance (declarerChargesFromInputs) — that stays declaration fees only, a separate ledger from Transport/TransportPayment", () => {
-    const src = code("lib/declarers.ts");
-    const charges = src.slice(src.indexOf("export function declarerChargesFromInputs"), src.indexOf("export async function getDeclarerCharges"));
-    assert.match(charges, /amount: c\.quantity \* layer\.declarationFee/); assert.doesNotMatch(charges, /transport/i);
+  test("transport is never read when computing a Declarer's own fee-based balance (lib/declarerCharges.ts) — that stays declaration fees only, a separate ledger from Transport/TransportPayment", () => {
+    const charges = fs.readFileSync(path.join(__dirname, "../lib/declarerCharges.ts"), "utf8").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    assert.match(charges, /amount: a\.quantity \* a\.declarationFee/); assert.doesNotMatch(charges, /transport/i);
   });
 });

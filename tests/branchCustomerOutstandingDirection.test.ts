@@ -195,7 +195,7 @@ describe("the form previews use the same direction as the server folds", () => {
 
   test("every path that creates a Branch Payment takes its direction from the one canonical function", () => {
     const actions = read("app/actions.ts");
-    assert.equal(actions.split("const flowDirection = deriveBranchPaymentFlowDirection();").length - 1, 2, "createBranchPayment + updateBranchPayment");
+    assert.equal(actions.split("const flowDirection = deriveBranchPaymentFlowDirection();").length - 1, 1, "createBranchPayment only — since 2026-11-30 an edit keeps the saved row's own direction");
     assert.match(read("lib/branchDailyLink.ts"), /const flowDirection = deriveBranchPaymentFlowDirection\(\);/);
     assert.doesNotMatch(actions, /flowDirection: "us_to_branch"/);
   });

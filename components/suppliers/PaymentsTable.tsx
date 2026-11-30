@@ -31,7 +31,7 @@ export type PaymentRow = {
   id: string; version: number; seq: number; supplierId: string; supplierName: string; date: string; amountUsd: number; amountCdf: number;
   usdSettlesCdf: boolean; cdfSettlesUsd: boolean; exchangeRate: number | null;
   method: string; referenceNumber: string; notes: string; createdByName: string; status: string; locked: boolean;
-  branchId: string | null; branchName: string | null;
+  branchId: string | null; branchName: string | null; affectsBranchBalance: boolean;
   kind?: string; // "receive_cash" = Receive Cash (cash IN from the supplier); otherwise a payment
   charges?: number; chargesCurrency?: string; // bank / transaction charges (2026-10-30)
 };
@@ -109,7 +109,7 @@ function RowActions({ row, isReceiveCash, suppliers, branches, canApprove, canEd
           payment={{
             id: row.id, version: row.version, supplierId: row.supplierId, date: row.date,
             amountUsd: row.amountUsd, amountCdf: row.amountCdf, exchangeRate: row.exchangeRate,
-            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, kind: row.kind, charges: row.charges, chargesCurrency: row.chargesCurrency,
+            method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, branchId: row.branchId, affectsBranchBalance: row.affectsBranchBalance, kind: row.kind, charges: row.charges, chargesCurrency: row.chargesCurrency,
           }}
         />
       )}

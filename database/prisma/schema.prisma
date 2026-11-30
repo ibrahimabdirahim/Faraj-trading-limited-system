@@ -2242,6 +2242,9 @@ model DeclarerDispatch {
   notes           String    @default("")
   status          String    @default("pending") // pending | approved
   locked          Boolean   @default(false)
+  // The declaration charge ESTABLISHED at approval (2026-11-30): which purchase units this dispatch is charged for, with each one's declaration value, currency and saved
+  // rate (lib/declarerCharges.ts). Cleared on unapprove. Null = pending, or approved before this column: then derived from what was recorded by the approval; never backfilled.
+  declarationAllocation Json?
   // The company FC/$ rate (CDF per 1 USD, the ExchangeRate timeline's current row) captured by
   // approveDeclarerDispatch at the moment the goods enter Central Stock (2026-10-07 "Declarer →
   // Central transport costing"). Central Stock values this dispatch's lines — the dispatch's own

@@ -261,9 +261,10 @@ describe("10/11/12: server action — audit, duplicate guard, permission", () =>
     assert.match(actions, /function supplierPaymentAuditEntity\(kind: string \| null \| undefined\): string \{\n  return kind === "receive_cash" \? "SupplierReceiveCash" : "SupplierPayment";/);
     assert.match(create, /audit\(user\.id, "create", supplierPaymentAuditEntity\(kind\), kind === "receive_cash"\n\s+\? `Receive Cash \$\{paymentNumber\(p\.seq\)\}: \$\{supplier\.name\} · /);
     assert.match(create, /· \$\{fmtDate\(p\.date\)\}\$\{p\.referenceNumber \? ` · ref \$\{p\.referenceNumber\}` : ""\}\$\{p\.notes \? ` · \$\{p\.notes\}` : ""\}`/);
-    for (const verb of ["update", "delete", "unapprove"]) assert.match(actions, new RegExp(`audit\\(user\\.id, "${verb}", supplierPaymentAuditEntity\\(p\\.kind\\),`), verb);
+    for (const verb of ["delete", "unapprove"]) assert.match(actions, new RegExp(`audit\\(user\\.id, "${verb}", supplierPaymentAuditEntity\\(p\\.kind\\),`), verb);
+    assert.match(actions, /auditChange\(user\.id, "update", supplierPaymentAuditEntity\(p\.kind\),[^\n]*paymentSnapshot\(existing\), paymentSnapshot\(p\)/, "update records old and new values (2026-11-30)");
     assert.match(actions, /user\.id, "approve", supplierPaymentAuditEntity\(p\.kind\),/);
-    assert.doesNotMatch(actions, /audit\(user\.id, "\w+", "SupplierPayment",/, "no audit call hard-codes the payment entity any more");
+    assert.doesNotMatch(actions, /audit(?:Change)?\(user\.id, "\w+", "SupplierPayment",/, "no audit call hard-codes the payment entity any more");
   });
 });
 

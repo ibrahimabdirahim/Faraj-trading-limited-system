@@ -138,7 +138,7 @@ describe("6/8. server-side workflow, permissions, transitions and audit", () => 
     assert.match(f, /if \(existing\.locked \|\| existing\.status === "approved"\) return \{ ok: false, error: "This payment is approved and locked\. Unapprove it first to make changes\." \}/);
     assert.match(f, /updateMany\(\{\s*where: \{ id: input\.id, version: input\.version, locked: false, status: "pending" \}/);
     assert.match(f, /version: \{ increment: 1 \}/); assert.doesNotMatch(f, /transportPayment\.create\(/);
-    assert.match(f, /audit\(user\.id, "update", "TransportPayment"/);
+    assert.match(f, /auditChange\(user\.id, "update", "TransportPayment"[^\n]*paymentSnapshot\(existing\), paymentSnapshot\(savedRow\)/);
     assert.doesNotMatch(f, /status: "approved"/, "editing can never approve");
   });
   test("approve: pending → approved + locked + approvedAt as ONE compare-and-set inside the per-obligation lock; a second approval is rejected; audited", () => {

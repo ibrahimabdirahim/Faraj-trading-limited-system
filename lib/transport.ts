@@ -56,7 +56,7 @@ export function transportPaymentNumber(seq: number): string {
 export type SavedTransportPayment = TransportPaymentRow & {
   status: "pending" | "approved"; locked: boolean; version: number; seq: number;
   transportId: string; transportSeq: number; transporterName: string; driverName: string | null; sourceLabel: string;
-  transportAmount: number; transportRoom: number; transportCurrency: string;
+  transportAmount: number; transportPaid: number; /* approved payments only */ transportRoom: number; transportCurrency: string;
 };
 export function splitSavedTransportPayments(rows: TransportPayableRow[]): { all: SavedTransportPayment[]; pending: SavedTransportPayment[]; approved: SavedTransportPayment[] } {
   const all: SavedTransportPayment[] = [];
@@ -66,7 +66,7 @@ export function splitSavedTransportPayments(rows: TransportPayableRow[]): { all:
       all.push({
         ...p, status: approved ? "approved" : "pending", locked: p.locked ?? approved, version: p.version ?? 1, seq: p.seq ?? 0,
         transportId: t.id, transportSeq: t.seq, transporterName: t.transporterName, driverName: t.driverName, sourceLabel: t.sourceLabel,
-        transportAmount: t.amount, transportRoom: transportRoom(t), transportCurrency: t.currency,
+        transportAmount: t.amount, transportPaid: t.paid, transportRoom: transportRoom(t), transportCurrency: t.currency,
       });
     }
   }

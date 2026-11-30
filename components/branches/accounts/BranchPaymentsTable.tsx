@@ -112,6 +112,7 @@ function RowActions({ row, branches, canEdit, canApprove, canDelete, tz }: { row
             id: row.id, version: row.version, branchId: row.branchId, date: row.date, amountCdf: row.amountCdf, amountUsd: row.amountUsd,
             exchangeRate: row.exchangeRate,
             method: row.method, referenceNumber: row.referenceNumber, notes: row.notes, charges: row.charges, chargesCurrency: row.chargesCurrency,
+            keptTreatmentNote: row.flowDirection === "us_to_branch" || row.settlementDirection !== "both" ? "This record was saved under an earlier balance rule and keeps it when edited, so the balance preview below does not apply to it." : undefined,
           }}
         />
       )}
