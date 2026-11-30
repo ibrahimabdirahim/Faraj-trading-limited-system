@@ -15,6 +15,7 @@
 // own running total.
 import { fmt, fmtDate, fmtQty, money } from "./format";
 import { convertOneWay } from "./currencySettlementMath";
+import { declarerEquivalent } from "./declarerEquivalent";
 import type { CurrencyStatement, StatementRow } from "./statementReport";
 
 // Every amount carries both its display string (what the on-screen table and PDF cells render
@@ -46,6 +47,8 @@ export type LedgerRow =
       // "$500", never only its converted 1,400,000 FC. null amount (rendered "—") only for the Opening Balance row. Debit/Credit stay the statement
       // currency's own figure (what the running balance uses).
       originalCurrency: "CDF" | "USD" | null; original: string; originalValue: number | null;
+      // Declarer Statement presentation (2026-11-30): equivalentDecimals keeps cents on a USD equivalent; noUnitEquivalent = the unit value is not in this row's currency.
+      equivalentDecimals?: number; noUnitEquivalent?: boolean;
     }
   | {
       kind: "totals"; entityName: string;
@@ -113,7 +116,7 @@ function buildDataRow(entityName: string, statement: CurrencyStatement, r: State
   // equivalent row it is the statement-currency figure itself (what Debit/Credit show).
   const equivalentValue = r.exchangeRate ? (isEquivalent ? originalAmount : convertOneWay(originalAmount, statement.currency, r.exchangeRate)) : null;
   const equivalentCurrency = isEquivalent ? statement.currency : otherCurrency;
-  return {
+  const base: LedgerRow = {
     kind: "data", entityName, date: fmtDate(r.date), reference: r.reference, description: r.description,
     currency: statement.currency,
     qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
@@ -127,6 +130,22 @@ function buildDataRow(entityName: string, statement: CurrencyStatement, r: State
     equivalent: equivalentValue !== null ? `${equivalentCurrency} ${fmt(equivalentValue)}` : "—", equivalentValue,
     originalCurrency, original: originalValue != null && (r.debit || r.credit) ? money(originalValue, originalCurrency) : "—", originalValue: originalValue != null && (r.debit || r.credit) ? originalValue : null,
   };
+  return r.declarerRow ? { ...base, ...declarerPresentation(r, statement.currency) } : base;
+}
+
+// DECLARER STATEMENT presentation (2026-11-30). Shows what the row itself already records; changes no debit, credit, balance, total or conversion.
+//  · Equivalent = the row's money in the OTHER currency (lib/declarerEquivalent.ts); a USD figure keeps its cents;
+//  · an equivalent row of a dispatch priced in the other currency also shows its quantity and declaration value.
+function declarerPresentation(r: StatementRow, ledgerCurrency: "CDF" | "USD") {
+  const other: "CDF" | "USD" = ledgerCurrency === "USD" ? "CDF" : "USD";
+  const equivalentValue = r.equivalentTotal !== undefined ? r.equivalentTotal : declarerEquivalent(r, ledgerCurrency);
+  // A dispatch priced in the other currency: the quantity and declaration value behind this equivalent row (in their own currency).
+  const goods = r.shownGoods ? { qty: fmtQty(r.shownGoods.quantity), qtyValue: r.shownGoods.quantity, unitValue: money(r.shownGoods.unitValue, other), unitValueValue: r.shownGoods.unitValue, noUnitEquivalent: true } : {};
+  return { ...goods, ...declarerEquivalentCell(equivalentValue, other) };
+}
+function declarerEquivalentCell(value: number | null, currency: "CDF" | "USD") {
+  const decimals = currency === "USD" ? 2 : 0;
+  return { equivalentValue: value, equivalentDecimals: decimals, equivalent: value !== null ? `${currency} ${fmt(value, decimals)}` : "—" };
 }
 
 // True for the cross-converted half of a two-currency transaction (the builders word it "… (CDF equivalent)", "… (USD equivalent)" or "Sale (equivalent)").
@@ -142,6 +161,14 @@ function isEquivalentRow(description: string): boolean {
 // and never changes, the primary statement's own running total (that stays exactly foldOpeningBalance's/foldBranchGoodsBalance's untouched
 // native-currency fold) — see this file's own header comment for why.
 function buildReferenceRow(entityName: string, primaryCurrency: "CDF" | "USD", otherStatement: CurrencyStatement, r: StatementRow): LedgerRow {
+  const row = referenceRow(entityName, primaryCurrency, otherStatement, r);
+  if (!r.declarerRow || row.kind !== "data") return row;
+  // Here Debit / Credit are the converted figure in this statement's currency, so the equivalent in the other currency is the amount as recorded — only where it was converted.
+  const recorded = row.debitValue || row.creditValue ? r.debit || r.credit : null;
+  return { ...row, noUnitEquivalent: true, ...declarerEquivalentCell(recorded, otherStatement.currency) };
+}
+
+function referenceRow(entityName: string, primaryCurrency: "CDF" | "USD", otherStatement: CurrencyStatement, r: StatementRow): LedgerRow {
   const originalAmount = r.debit || r.credit;
   const convertedAmount = r.exchangeRate ? convertOneWay(originalAmount, otherStatement.currency, r.exchangeRate) : null;
   return {

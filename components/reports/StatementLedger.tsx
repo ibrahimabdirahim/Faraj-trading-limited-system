@@ -89,18 +89,19 @@ function StatementSummaryCards({ kind, statement, previousConvention }: { kind: 
 }
 
 // Declarer ledger widths (px). `base` fits each column title on one line; a column grows only when a value in it is longer. Description takes what is left.
-const DECLARER_BASE_WIDTHS: (number | null)[] = [100, 104, null, 60, 196, 120, 110, 144, 70, 112, 124];
+// The same column positions as every statement; position 7 (Original Amount) is not shown on a Declarer Statement, so it takes no width.
+const DECLARER_BASE_WIDTHS: (number | null)[] = [100, 104, null, 60, 196, 120, 110, 0, 70, 112, 124];
 const DECLARER_DESCRIPTION_FLOOR = 160; // fits "DESCRIPTION / GOODS" on one line
 function declarerColumnWidths(rows: LedgerRow[]): { widths: (number | null)[]; minWidth: number } {
   const longest = DECLARER_BASE_WIDTHS.map(() => 0);
   const see = (i: number, text: string) => { longest[i] = Math.max(longest[i], text.length); };
   for (const r of rows) {
-    if (r.kind === "data") [r.date, r.reference, "", r.qty, r.unitValue, r.debit, r.credit, r.original, r.rate, r.equivalent, r.balance].forEach((t, i) => see(i, t));
+    if (r.kind === "data") [r.date, r.reference, "", r.qty, r.unitValue, r.debit, r.credit, "", r.rate, r.equivalent, r.balance].forEach((t, i) => see(i, t));
     else if (r.kind === "totals") { see(3, r.totalQty); r.byCurrency.forEach((c) => { see(5, c.totalDebit); see(6, c.totalCredit); }); }
     else if (r.kind === "closing") r.byCurrency.forEach((c) => see(10, c.closing));
   }
   // ~7.2px per character at the table's 13px bold figures, plus the cell padding. Date, Qty and Rate always fit their base width.
-  const widths = DECLARER_BASE_WIDTHS.map((base, i) => (base === null ? null : i === 0 || i === 3 || i === 8 ? base : Math.max(base, Math.ceil(longest[i] * 7.2) + 30)));
+  const widths = DECLARER_BASE_WIDTHS.map((base, i) => (base === null ? null : base === 0 ? 0 : i === 0 || i === 3 || i === 8 ? base : Math.max(base, Math.ceil(longest[i] * 7.2) + 30)));
   return { widths, minWidth: widths.reduce<number>((a, v) => a + (v ?? 0), 0) + DECLARER_DESCRIPTION_FLOOR };
 }
 
@@ -138,19 +139,19 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
             <col style={w(4, 110)} />
             <col style={w(5, 130)} />
             <col style={w(6, 130)} />
-            <col style={w(7, 140)} />
+            {!declarer && <col style={w(7, 140)} />}
             <col style={w(8, 80)} />
             <col style={w(9, 150)} />
             <col style={w(10, 140)} />
           </colgroup>
           <thead>
-            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>{entityLabel === "Declarer" ? "Declaration Value / Unit" : "Unit Value"}</th><th>Debit</th><th>Credit</th><th>Original Amount</th><th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
+            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>{entityLabel === "Declarer" ? "Declaration Value / Unit" : "Unit Value"}</th><th>Debit</th><th>Credit</th>{!declarer && <th>Original Amount</th>}<th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
           </thead>
           <tbody>
             {rows.map((r, i) => {
               if (r.kind === "separator") return (
                 <tr key={i} className="statement-ledger-separator">
-                  <td colSpan={11}>
+                  <td colSpan={declarer ? 10 : 11}>
                     <span>{entityLabel.toUpperCase()}: {r.entityName.toUpperCase()}</span>
                     <span className="statement-ledger-separator-opening" style={{ whiteSpace: "pre-line" }}>{r.openingLabel}</span>
                   </td>
@@ -177,7 +178,7 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
                       </div>
                     ))}
                   </td>
-                  <td></td>
+                  {!declarer && <td></td>}
                   <td></td>
                   <td></td>
                   <td></td>
@@ -185,7 +186,7 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
               );
               if (r.kind === "closing") return (
                 <tr key={i} className="statement-ledger-closing">
-                  <td colSpan={10}>CLOSING BALANCE</td>
+                  <td colSpan={declarer ? 9 : 10}>CLOSING BALANCE</td>
                   <td className="num">
                     {r.byCurrency.map((c, ci) => (
                       <div key={ci} className="statement-currency-line" style={{ color: c.closingNegative ? "var(--crit)" : undefined }}>
@@ -206,11 +207,11 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
                   <td className="num">{r.qty}</td>
                   {/* Equivalent at this TRANSACTION's own stored rate (the Rate column beside it) — never
                       today's; nothing renders for a row with no rate or no unit value. */}
-                  <td className="num">{r.unitValue}{r.unitValueValue != null && <UnitValueEquivalent amount={r.unitValueValue} currency={r.currency} rate={r.rateValue} />}</td>
+                  <td className="num">{r.unitValue}{r.unitValueValue != null && !r.noUnitEquivalent && <UnitValueEquivalent amount={r.unitValueValue} currency={r.currency} rate={r.rateValue} />}</td>
                   <td className="num">{r.debit}</td>
                   <td className="num">{r.credit}</td>
-                  {/* The transaction exactly as recorded — its own currency and amount (a USD purchase read in the CDF statement still says $500). */}
-                  <td className="num">{r.original}</td>
+                  {/* The transaction exactly as recorded — its own currency and amount (a USD purchase read in the CDF statement still says $500). Not on a Declarer Statement (2026-11-30). */}
+                  {!declarer && <td className="num">{r.original}</td>}
                   <td className="num">{r.rate}</td>
                   <td className="num">{r.equivalent}</td>
                   <td className="num" style={{ fontWeight: 700, color: r.balanceNegative ? "var(--crit)" : undefined }}>

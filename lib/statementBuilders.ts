@@ -38,7 +38,7 @@ import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type Se
 import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
 import { eligibleSinceOpening, openingAmountsAsOf, isOpeningEffectiveBy } from "./openingEligibility";
 import { formatBusinessDate } from "./businessDate";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, declarerDispatchNumber, companyExpenseNumber, fmtQty, fmt } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, declarerDispatchNumber, companyExpenseNumber, fmtQty, fmt, money } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -74,6 +74,9 @@ type Entry = {
   // date or description. The Summary Statement view groups rows by it (lib/statementSummary.ts);
   // it never affects delta/debit/credit/balance.
   txn?: string;
+  // DECLARER STATEMENT presentation only (2026-11-30) — never read by any total or balance.
+  declarerRow?: boolean;
+  shownGoods?: { quantity: number; unitValue: number }; // see StatementRow.shownGoods
 };
 
 export type StatementRow = {
@@ -86,6 +89,12 @@ export type StatementRow = {
   dualCurrency?: boolean;
   // See Entry.txn — carried through unchanged.
   txn?: string;
+  // See Entry.declarerRow — presentation only.
+  declarerRow?: boolean;
+  // The quantity and unit value (in the OTHER currency) behind an equivalent row: shown, never added to a total.
+  shownGoods?: { quantity: number; unitValue: number };
+  // Declarer Summary rows only: the group's equivalent (lib/declarerEquivalent.ts); null = unknown. Absent on detailed rows.
+  equivalentTotal?: number | null;
 };
 
 export type CurrencyStatement = {
@@ -175,7 +184,7 @@ function buildCurrencyStatement(currency: "CDF" | "USD", openingBalance: number,
     running = running + e.delta;
     return {
       date: e.date, reference: e.reference, description: e.description, debit: e.debit, credit: e.credit, balance: running, kind: e.kind,
-      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue, exchangeRate: e.exchangeRate, dualCurrency: e.dualCurrency, txn: e.txn,
+      productName: e.productName, quantity: e.quantity, unitValue: e.unitValue, exchangeRate: e.exchangeRate, dualCurrency: e.dualCurrency, txn: e.txn, declarerRow: e.declarerRow, shownGoods: e.shownGoods,
     };
   });
   return {
@@ -526,6 +535,13 @@ export type DeclarerStatement = {
   statements: CurrencyStatement[];
 };
 
+// "Payment Made (Cash)" when only this statement's currency changed hands; otherwise the amounts as handed over.
+function declarerPaymentText(method: string, amountCdf: number, amountUsd: number, ledger: "CDF" | "USD"): string {
+  const handed = ([["CDF", amountCdf], ["USD", amountUsd]] as const).filter(([, v]) => v !== 0);
+  if (handed.length === 2) return `Payment Made (${method}, ${money(amountCdf, "CDF")} + ${money(amountUsd, "USD")})`;
+  return handed.length === 1 && handed[0][0] !== ledger ? `Payment Made (${method}, paid ${money(handed[0][1], handed[0][0])})` : `Payment Made (${method})`;
+}
+
 function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: DeclarerCharge[], from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): DeclarerStatement {
   // Same eligibility as the canonical Declarer balance (lib/declarers.ts's relevantSince / relevantCharges).
   const declarer = {
@@ -551,7 +567,7 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: Dec
       if (!l.productId) continue;
       (p.currency === "USD" ? usdEntries : cdfEntries).push({
         date: p.date, reference: ref, description: `Goods Received (${p.supplier.name}) — ${l.productName}`,
-        debit: 0, credit: 0, delta: 0, kind: "settlement", exchangeRate: null,
+        debit: 0, credit: 0, delta: 0, kind: "settlement", exchangeRate: p.exchangeRate, declarerRow: true, // the purchase's own saved rate, so the declaration value can be read in both currencies
         productName: l.productName, quantity: l.quantity, unitValue: l.declarationFee,
       });
     }
@@ -561,24 +577,25 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: Dec
     stamp.begin(`payment:${pay.id}`);
     if (pay.date < from || pay.date >= to) continue;
     const ref = pay.referenceNumber || paymentNumber(pay.seq);
+    // The statement has no Original Amount column, so the description says what was handed over whenever it is not simply this statement's own currency.
+    const text = (ledger: "CDF" | "USD") => declarerPaymentText(pay.method, pay.amountCdf, pay.amountUsd, ledger);
+    const shown = { declarerRow: true };
     // delta is POSITIVE here (payments ADD — see the purchase loop's comment above for the full
     // foldDeclarerBalance sign reasoning, 2026-09-14 accounting fix) — shown under the "Credit"
     // column for the same display-only reason.
     if (pay.usdSettlesCdf && pay.cdfSettlesUsd) {
       const applied = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "both", pay.exchangeRate);
-      const cdfDesc = pay.amountUsd > 0 ? `Payment Made (${pay.method}, incl. $${pay.amountUsd})` : `Payment Made (${pay.method})`;
-      const usdDesc = pay.amountCdf > 0 ? `Payment Made (${pay.method}, incl. ${pay.amountCdf} CDF)` : `Payment Made (${pay.method})`;
-      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: cdfDesc, debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate });
-      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: usdDesc, debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (applied.cdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: text("CDF"), debit: 0, credit: applied.cdf, delta: applied.cdf, kind: "payment", exchangeRate: pay.exchangeRate, ...shown });
+      if (applied.usd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: text("USD"), debit: 0, credit: applied.usd, delta: applied.usd, kind: "payment", exchangeRate: pay.exchangeRate, ...shown });
     } else if (pay.usdSettlesCdf) {
       const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "usd_to_cdf", pay.exchangeRate).cdf;
-      if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (converted !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: text("CDF"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate, ...shown });
     } else if (pay.cdfSettlesUsd) {
       const converted = applyCurrencySettlementDirection(pay.amountCdf, pay.amountUsd, "cdf_to_usd", pay.exchangeRate).usd;
-      if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate });
+      if (converted !== 0) usdEntries.push({ date: pay.date, reference: ref, description: text("USD"), debit: 0, credit: converted, delta: converted, kind: "payment", exchangeRate: pay.exchangeRate, ...shown });
     } else {
-      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null });
-      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: `Payment Made (${pay.method})`, debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null });
+      if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: text("CDF"), debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null, declarerRow: true });
+      if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: text("USD"), debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null, declarerRow: true });
     }
   }
 
@@ -606,11 +623,11 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: Dec
         const dualCurrency = otherAmount !== 0;
         (usd ? usdEntries : cdfEntries).push({
           date: d.date, reference: ref, description: `Goods Dispatched — ${l.product.name}`, debit: c.amount, credit: 0, delta: -c.amount, kind: "goods",
-          exchangeRate: c.exchangeRate, dualCurrency, productName: l.product.name, quantity: c.quantity, unitValue: c.declarationFee,
+          exchangeRate: c.exchangeRate, dualCurrency, productName: l.product.name, quantity: c.quantity, unitValue: c.declarationFee, declarerRow: true,
         });
         if (dualCurrency) (usd ? cdfEntries : usdEntries).push({
           date: d.date, reference: ref, description: `Goods Dispatched (${usd ? "CDF" : "USD"} equivalent) — ${l.product.name}`,
-          debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: c.exchangeRate, dualCurrency,
+          debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: c.exchangeRate, dualCurrency, declarerRow: true, shownGoods: { quantity: c.quantity, unitValue: c.declarationFee },
         });
       }
       const uncharged = l.quantity - charged;
@@ -626,7 +643,10 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: Dec
   return {
     declarer: { id: declarer.id, name: declarer.name, company: declarer.company, contactPerson: declarer.contactPerson, phone: declarer.phone },
     from, to, generatedAt,
-    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries, openingRule.note),
+    // TOTAL quantity of a Declarer Statement = every CHARGED unit dispatched in the period, whichever currency its declaration value is in (2026-11-30) — the same in
+    // both currency statements; uncharged goods are not counted. A display figure only: no amount or balance is read from it.
+    statements: selectStatements(currency, opening.balanceCdf, opening.balanceUsd, cdfEntries, usdEntries, openingRule.note)
+      .map((s) => ({ ...s, totalGoodsQuantity: counted.filter((c) => c.date >= from && c.date < to).reduce((a, c) => a + c.quantity, 0) })),
   };
 }
 

@@ -6,6 +6,7 @@
 // record's own id (never by reference, date, description or amount), sums their real numeric
 // debit/credit/quantity, and carries the balance the detailed statement already computed after the
 // transaction's last row.
+import { declarerGroupEquivalent } from "./declarerEquivalent";
 import type { CurrencyStatement, StatementRow } from "./statementBuilders";
 
 export type StatementView = "detailed" | "summary";
@@ -27,6 +28,17 @@ function transactionLabel(r: StatementRow): string {
     if (d.endsWith(suffix)) d = d.slice(0, -suffix.length);
   }
   return d.replace(/ — (FC|USD) component$/, "");
+}
+
+function goodsQuantity(rows: StatementRow[]): number | undefined {
+  const quantities = rows.map((r) => r.quantity ?? r.shownGoods?.quantity).filter((q): q is number => q != null);
+  return quantities.length > 0 ? quantities.reduce((a, q) => a + q, 0) : undefined;
+}
+
+function singleRate(rows: StatementRow[]): number | null {
+  const money = rows.filter((r) => r.debit || r.credit);
+  const rates = new Set((money.length > 0 ? money : rows.filter((r) => r.exchangeRate != null)).map((r) => r.exchangeRate));
+  return rates.size === 1 ? [...rates][0] : null;
 }
 
 export function summarizeStatement(statement: CurrencyStatement): CurrencyStatement {
@@ -68,6 +80,10 @@ export function summarizeStatement(statement: CurrencyStatement): CurrencyStatem
       exchangeRate: rated ? rated.exchangeRate : null,
       dualCurrency: g.rows.some((r) => r.dualCurrency) || undefined,
       txn: first.txn,
+      declarerRow: first.declarerRow,
+      // Declarer Statement: the equivalent is added row by row; a Rate is shown only when the group's money shares ONE saved rate.
+      // The quantity includes goods priced in the other currency (carried on their equivalent rows) — each line appears once in a currency ledger.
+      ...(first.declarerRow ? { equivalentTotal: declarerGroupEquivalent(g.rows, statement.currency), exchangeRate: singleRate(g.rows), quantity: goodsQuantity(g.rows) } : {}),
     };
   });
   return { ...statement, rows };
