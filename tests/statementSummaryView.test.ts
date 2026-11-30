@@ -279,31 +279,36 @@ describe("C/D. Summary statement — Supplier and Customer", () => {
 });
 
 describe("Declarer summary and Dispatch summary", () => {
-  test("Declarer: a multi-line declared purchase is ONE row carrying the total declaration charge; separate purchases stay separate; closing unchanged", async (t) => {
+  test("Declarer: a multi-line dispatch is ONE row carrying its total declaration charge; separate dispatches stay separate; closing unchanged", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const tag = tagOf();
     const supplier = await prisma.supplier.create({ data: { name: `${tag} sup` } });
     const declarer = await prisma.declarer.create({ data: { name: `${tag} decl` } });
+    const goods = await Promise.all(["A", "B", "C", "D"].map((n) => prisma.product.create({ data: { name: `${tag} ${n}`, unit: "Piece", status: "Active", currency: "CDF", baseCost: 0, openingQuantity: 0 } })));
     try {
-      const mk = (date: string, lines: [string, number, number][], rate: number | null) => prisma.supplierPurchase.create({ data: { supplierId: supplier.id, declarerId: declarer.id, date: new Date(date), invoiceNumber: "", currency: "CDF", exchangeRate: rate, totalAmount: sum(lines.map(([, q]) => q * 1_000)), lines: { create: lines.map(([n, q, fee]) => ({ productName: n, quantity: q, unitCost: 1_000, lineTotal: q * 1_000, declarationFee: fee })) } } });
+      const mk = (date: string, lines: [string, number, number][], rate: number | null) => prisma.supplierPurchase.create({ data: { supplierId: supplier.id, declarerId: declarer.id, date: new Date(date), invoiceNumber: "", currency: "CDF", exchangeRate: rate, totalAmount: sum(lines.map(([, q]) => q * 1_000)), lines: { create: lines.map(([n, q, fee]) => ({ productId: goods["ABCD".indexOf(n)].id, productName: n, quantity: q, unitCost: 1_000, lineTotal: q * 1_000, declarationFee: fee })) } } });
       const p1 = await mk("2026-09-03", [["A", 2, 100], ["B", 3, 50], ["C", 1, 200]], 2_800);
       const p2 = await mk("2026-09-03", [["D", 5, 100]], 2_800);
+      const send = (lines: [string, number][]) => prisma.declarerDispatch.create({ data: { declarerId: declarer.id, date: new Date("2026-09-05"), status: "approved", locked: true, lines: { create: lines.map(([n, q]) => ({ productId: goods["ABCD".indexOf(n)].id, quantity: q, unitCost: 1_000, currency: "CDF" })) } } });
+      const s1 = await send([["A", 2], ["B", 3], ["C", 1]]), s2 = await send([["D", 5]]);
       for (const cur of ["CDF", "USD"] as const) {
         const detailed = pick((await getDeclarerStatement({ declarerId: declarer.id, from: FROM, to: TO }))!.statements, cur), summary = summarizeStatement(detailed);
         assertReconciles(detailed, summary); assertOrderPreserved(detailed, summary);
-        assert.equal(summary.rows.length, 2);
-        const r1 = summary.rows.find((r) => r.txn === `declaration:${p1.id}`)!;
+        assert.equal(summary.rows.length, cur === "CDF" ? 4 : 2, "two dispatch charges, plus the two receipts (information) in the purchases' own currency");
+        assert.ok(summary.rows.filter((r) => r.txn === `received:${p1.id}` || r.txn === `received:${p2.id}`).every((r) => r.debit === 0 && r.credit === 0));
+        const r1 = summary.rows.find((r) => r.txn === `dispatch:${s1.id}`)!;
         assert.ok(near(r1.debit, cur === "CDF" ? 550 : 550 / 2_800, 1e-9), "charge = Σ quantity × declaration fee");
-        assert.equal(summary.rows.filter((r) => r.txn === `declaration:${p2.id}`).length, 1);
+        assert.equal(summary.rows.filter((r) => r.txn === `dispatch:${s2.id}`).length, 1);
       }
     } finally {
-      await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } });
+      await prisma.declarerDispatch.deleteMany({ where: { declarerId: declarer.id } }); await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } });
+      await prisma.product.deleteMany({ where: { id: { in: goods.map((g) => g.id) } } });
       await prisma.declarer.delete({ where: { id: declarer.id } });
       await prisma.supplier.delete({ where: { id: supplier.id } });
     }
   });
 
-  test("Declarer statement: a two-line approved Declarer Dispatch is ONE zero-balance-impact summary row", async (t) => {
+  test("Declarer statement: a two-line approved Declarer Dispatch with no declaration value is ONE zero-balance-impact summary row", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const tag = tagOf();
     const declarer = await prisma.declarer.create({ data: { name: `${tag} decl` } });
@@ -315,7 +320,7 @@ describe("Declarer summary and Dispatch summary", () => {
       const summary = summarizeStatement(detailed);
       assertReconciles(detailed, summary);
       assert.equal(summary.rows.length, 1);
-      assert.equal(summary.rows[0].txn, `dispatch:${d.id}`); assert.equal(summary.rows[0].debit, 3_500); assert.equal(summary.rows[0].quantity, 5);
+      assert.equal(summary.rows[0].txn, `dispatch:${d.id}`); assert.equal(summary.rows[0].debit, 0, "no declaration value → no charge (the goods' purchase cost is never shown as a debit)"); assert.equal(summary.rows[0].quantity, 5);
       assert.equal(summary.rows[0].balance, detailed.closingBalance, "an informational dispatch never moves the balance");
     } finally {
       await prisma.declarerDispatch.deleteMany({ where: { declarerId: declarer.id } });
@@ -423,6 +428,6 @@ describe("G. View selector, headings, exports and access (source pins)", () => {
     const b = read("lib/statementBuilders.ts");
     assert.doesNotMatch(b, /Math\.abs\(\s*(?:statement|running|closing|balance)/, "no sign-hiding abs on balances");
     assert.match(b, /stamp\.end\(\);\n  return \{\n    supplier:/);
-    assert.equal((b.match(/stamp\.begin\(/g) ?? []).length, 15, "every source loop is stamped with its record id");
+    assert.equal((b.match(/stamp\.begin\(/g) ?? []).length, 16, "every source loop is stamped with its record id");
   });
 });

@@ -157,12 +157,17 @@ describe("Central Stock incoming cost from a Declarer Dispatch (real database)",
     assert.equal(await prisma.transport.count({ where: { dispatchId: id, lineAllocated: true } }), 1, "one line-allocated Transport row per dispatch (syncLineTransport)");
     assert.equal((await centralRow(p.id)).stockValue, 44_000);
   });
-  test("I. historical records: every pre-existing dispatch still has no captured rate and is untouched; the known 27-Sep 'africa' snapshot is not changed", async (t) => {
+  // Own fixture (2026-11-29): a dispatch recorded after rates were introduced legitimately HAS a captured rate, so this can never be judged from whatever the local database holds.
+  test("I. historical records: a dispatch with no captured rate is never backfilled by reading it, and its line snapshot is not changed", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
-    const others = await prisma.declarerDispatch.findMany({ where: { NOT: { notes: tag } }, include: { lines: true } });
-    assert.ok(others.every((d) => d.exchangeRate === null), "no backfill");
-    const africa = others.flatMap((d) => d.lines).find((l) => l.unitCost === 2_000 && l.quantity === 50);
-    if (africa) assert.equal(africa.unitCost, 2_000, "the historical snapshot stays as recorded");
+    const p = await product("I", "CDF"); await buy(p, "CDF", 100, 2_000, 50, 5_000);
+    const id = await dispatch([{ p, qty: 20, transport: 2_000 }], "CDF", null);
+    await prisma.declarerDispatch.update({ where: { id }, data: { exchangeRate: null } }); // the legacy shape
+    const read = () => prisma.declarerDispatch.findUniqueOrThrow({ where: { id }, include: { lines: { orderBy: { id: "asc" } } } });
+    const before = await read();
+    await centralRow(p.id); await incoming(p.id); await landedOf(p.id);
+    assert.deepEqual(await read(), before, "no backfill, no re-pricing");
+    assert.equal(before.exchangeRate, null);
   });
 });
 
@@ -183,7 +188,7 @@ describe("approval captures the rate, refuses a silent omission, and keeps its l
   });
   test("Central Stock reads the captured rate for the dispatch leg and the landed cost; the migration is additive", () => {
     const lib = code("lib/distribution.ts");
-    assert.match(lib, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;/); assert.match(lib, /const sourceRate = l\.dispatch\.exchangeRate \?\? sourceRates\.get\(l\.dispatch\.declarerId\)\?\.get\(l\.productId\)\?\.\[l\.currency === "USD" \? "USD" : "CDF"\] \?\? null;\s+const historical = sourceRate \?\? undefined;/); // 2026-10-30: no captured rate → the source purchases\' recorded rates (lib/centralSourceRate.ts), never today\'s
+    assert.doesNotMatch(read("database/prisma/migrations/20261007150000_declarer_dispatch_exchange_rate/migration.sql"), /\bUPDATE\b|\bDELETE\b/i, "the rate column was added without touching a stored dispatch"); assert.match(lib, /const dispatchRate = l\.dispatch\.exchangeRate \?\? rate;/); assert.match(lib, /const sourceRate = l\.dispatch\.exchangeRate \?\? sourceRates\.get\(l\.dispatch\.declarerId\)\?\.get\(l\.productId\)\?\.\[l\.currency === "USD" \? "USD" : "CDF"\] \?\? null;\s+const historical = sourceRate \?\? undefined;/); // 2026-10-30: no captured rate → the source purchases\' recorded rates (lib/centralSourceRate.ts), never today\'s
     assert.match(lib, /costFrom\(unitWithTransport, l\.currency, productCurrency, historical\), dispatchShare \? costFrom\(dispatchShare, l\.currency, productCurrency, historical\) : undefined,\s*orGap\(costGap\(unitWithTransport, l\.currency, sourceRate\), transportGap\(l, l\.currency, transportCurrency, l\.dispatch\.exchangeRate \?\? sourceRate\)\)\);/); // 2026-10-29: + the rate-gap flag (presentation only — no cost changes)
     const sql = read("database/prisma/migrations/20261007150000_declarer_dispatch_exchange_rate/migration.sql");
     assert.match(sql, /ALTER TABLE "DeclarerDispatch" ADD COLUMN "exchangeRate" DOUBLE PRECISION;/);

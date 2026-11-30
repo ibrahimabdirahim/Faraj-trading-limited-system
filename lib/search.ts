@@ -154,7 +154,7 @@ export async function globalSearch(rawQuery: string, userId: string, roleKey: st
         orderBy: { createdAt: "desc" },
         take: TAKE,
       }).then((rows) => rows.map((p) => ({
-        module: "Branch Payments", id: p.id,
+        module: "Cash Collection", id: p.id,
         title: `${p.branch.name} — ${[p.amountCdf > 0 ? `${p.amountCdf} CDF` : null, p.amountUsd > 0 ? `$${p.amountUsd}` : null].filter(Boolean).join(" · ")}`,
         subtitle: [p.method, p.referenceNumber].filter(Boolean).join(" · "),
         createdAt: p.createdAt, status: p.status, href: "/branches/accounts/payments",

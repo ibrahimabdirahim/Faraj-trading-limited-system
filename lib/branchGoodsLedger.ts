@@ -71,6 +71,14 @@ export function buildLedger(detail: BranchGoodsDetail, currency: "CDF" | "USD") 
     if (!amt) continue;
     txns.push({ date: p.date, type: "Payment", reference: branchPaymentNumber(p.seq), description: p.method, amount: amt, status: p.status });
   }
+  // Supplier / Declarer payments attributed to this branch (2026-11-28) — REDUCE what is owed, at their own stored rate, the same "both" conversion the fold applies.
+  for (const p of detail.attributedPayments ?? []) {
+    if (p.status !== "approved" || !counted(p.date)) continue;
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, "both", p.exchangeRate);
+    const amt = branchPaymentAccountSign("branch_to_us") * (currency === "CDF" ? applied.cdf : applied.usd);
+    if (!amt) continue;
+    txns.push({ date: p.date, type: "Payment", reference: p.reference, description: p.description, amount: amt, status: p.status });
+  }
   for (const s of detail.settlements) {
     if (s.status !== "approved" || !counted(s.date)) continue;
     // Goods Settlement — a branch settling what it owes with physical goods instead of cash.

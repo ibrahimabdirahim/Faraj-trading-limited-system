@@ -5,6 +5,7 @@
 // introduces a second formula — this file only sums/groups numbers that already exist, for one
 // dashboard-level "at a glance" view. See each function's own home file for the real math.
 import { getSuppliersWithBalances, getSupplierBalancesAsOf, getBranchesWithGoodsBalances, getApprovedCompanyExpensesTotal, getOverallCashCollected, getAvailableCash, sumBalances, getCashHistorical, type CashHistoricalBreakdown } from "./metrics";
+import { cashAtHandUsd, type CashAtHandUsd } from "./cashAtHand";
 import { getCustomersWithBalances, getCustomerBalancesAsOf } from "./customers";
 import { getDeclarerStockByDeclarer, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
@@ -161,6 +162,7 @@ export async function getManagementSummary(branchIds?: string[], range?: { from:
 export type GeneralReportUsd = {
   suppliers: number; branches: number; customers: number; declarers: number;
   centralStock: number; declarerStock: number; expenses: number; cash: number; transport: number; variance: number;
+  cashAtHand: CashAtHandUsd; // the Cash row's own breakdown (native USD, native CDF, Finance rate, converted, total)
   // Expenses / Transport are valued at the rates stored on their own records (2026-11-04). What had no stored rate, record by record, so it can be audited.
   rateBasis: { financeRate: number | null; expenses: { fallback: ExpenseHistoricalBreakdown["fallback"]; usage: RateUsage }; transport: { fallback: TransportHistoricalBreakdown["fallback"]; usage: RateUsage }; cash: { fallback: CashHistoricalBreakdown["fallback"] } };
   historicalMissing: { expenses: ExpenseHistoricalBreakdown["missing"]; transport: TransportHistoricalBreakdown["missing"]; cash: CashHistoricalBreakdown["missing"] };
@@ -225,11 +227,11 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
   // Expenses: the Expense Report's final Ending Balances (getGeneralReportExpenses above), whether or not a scope is passed.
   const scopedExpenses = await getGeneralReportExpenses(scope ?? {});
   const expenses = scopedExpenses.usd;
-  // Cash (2026-11-04, extended 2026-11-05): getCashHistorical, lib/metrics.ts — the same calculation as the Cash Report. Native USD + every CDF movement ÷ the rate stored on ITS OWN record;
-  // a movement with no rate of its own at the labelled active Finance fallback (the Dashboard keeps showing the native CDF and USD balances separately). Only when NO rate exists at any level does
-  // it stay the native USD balance, the CDF named as unconverted in the Cash Report — never a partial conversion, never today's rate over a stored one.
+  // Cash (2026-11-28, owner decision): Cash at Hand = native USD + the CDF cash balance ÷ the ACTIVE Finance rate (lib/cashAtHand.ts), the balances being Available Cash itself.
+  // The same figure as the Dashboard Financial Position. No Finance rate → the CDF is NOT CONVERTED and named in unconvertedCdf.
   const historicalCash = await getCashHistorical();
   const cash = historicalCash.generalReportUsd;
+  const cashAtHand = cashAtHandUsd(historicalCash.balance, historicalCash.financeRate);
   // Transport has no per-transaction historical rate concept either (Transport.exchangeRate
   // doesn't exist — it's single-currency, see its own schema comment) — same current-rate
   // fallback as Expenses/Cash above, never a hardcoded or fabricated rate.
@@ -251,9 +253,10 @@ export async function getGeneralReportUsd(summary: ManagementSummary, scope?: { 
     // Variance = the sum of the rows AS DISPLAYED (each to the cent), so the page, Print, PDF, Excel and CSV always add up exactly.
     variance: roundCents([suppliers, branches, customers, declarers, centralStock, declarerStock, expenses, cash, transport].reduce((a, v) => a + roundCents(v), 0)),
     rateMissing,
-    historicalMissing: { expenses: scopedExpenses.missing, transport: historicalTransport.missing, cash: historicalCash.missing },
+    cashAtHand,
+    historicalMissing: { expenses: scopedExpenses.missing, transport: historicalTransport.missing, cash: [] },
     // Which records were valued at the ACTIVE Finance rate because they carry no rate of their own (identified, never silent) and how much CDF each rate level valued.
-    rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage }, cash: { fallback: historicalCash.fallback } },
+    rateBasis: { financeRate: historicalTransport.financeRate, expenses: { fallback: scopedExpenses.fallback, usage: scopedExpenses.rateUsage }, transport: { fallback: historicalTransport.fallback, usage: historicalTransport.rateUsage }, cash: { fallback: [] } },
     unconvertedCdf: {
       suppliers: summary.unconvertedCdf.suppliers, branches: summary.unconvertedCdf.branches, customers: summary.unconvertedCdf.customers, declarers: summary.unconvertedCdf.declarers,
       centralStock: summary.centralStockNotValued.cdfNative, declarerStock: summary.declarerStockNotValued.cdfNative, expenses: scopedExpenses.unconvertedCdf, cash: historicalCash.valuation === "full" ? 0 : historicalCash.balance.cdf + 0, transport: generalReportTransportUnconvertedCdf(historicalTransport) + 0,

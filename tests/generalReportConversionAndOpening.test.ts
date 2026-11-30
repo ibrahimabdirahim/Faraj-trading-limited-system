@@ -221,10 +221,15 @@ describe("Supplier and Declarer — eligibility and unconverted (real database)"
     if (!dbAvailable) return t.skip(skipReason);
     const supplier = await prisma.supplier.create({ data: { name: `${tag()} sup` } });
     const d = await prisma.declarer.create({ data: { name: `${tag()} decl` } });
+    let productId = "";
     try {
       await prisma.declarerOpeningBalance.create({ data: { declarerId: d.id, amountCdf: 0, amountUsd: 50, effectiveDate: D("2026-09-15") } });
       await prisma.supplierPurchase.create({ data: { supplierId: supplier.id, declarerId: d.id, date: D("2026-09-20"), currency: "CDF", totalAmount: 2_000, exchangeRate: null, lines: { create: [{ productName: "A", quantity: 2, unitCost: 1_000, lineTotal: 2_000, declarationFee: 1_000 }] } } });
+      const product = await prisma.product.create({ data: { name: `${tag()} prod`, currency: "CDF", baseCost: 0 } }); productId = product.id;
+      await prisma.supplierPurchaseLine.updateMany({ where: { purchase: { supplierId: supplier.id } }, data: { productId: product.id } });
       const at = async (single: string) => (await getDeclarerBalancesAsOf(endOf(single), [d.id]))[0];
+      assert.equal((await at("2026-09-30")).balanceCdf, 0, "goods received are not charged until dispatched");
+      await prisma.declarerDispatch.create({ data: { declarerId: d.id, date: D("2026-09-21"), status: "approved", lines: { create: [{ productId: product.id, quantity: 2, unitCost: 1_000, currency: "CDF" }] } } });
       assert.deepEqual([(await at("2026-09-14")).balanceUsd, (await at("2026-09-14")).unconvertedUsd], [0, 0]);
       const end = await at("2026-09-30");
       assert.deepEqual([end.balanceCdf, end.balanceUsd, end.unconvertedCdf, end.unconvertedUsd], [-2_000, 50, -2_000, 50]);
@@ -233,7 +238,8 @@ describe("Supplier and Declarer — eligibility and unconverted (real database)"
       assert.equal(st.find((s) => s.currency === "CDF")!.closingBalance, -2_000); assert.equal(st.find((s) => s.currency === "USD")!.closingBalance, 50);
       assert.match(st[0].openingNote ?? "", /includes the opening balance effective 15 Sep 2026/);
     } finally {
-      await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } }); await prisma.declarerOpeningBalance.deleteMany({ where: { declarerId: d.id } });
+      await prisma.declarerDispatch.deleteMany({ where: { declarerId: d.id } }); await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } }); await prisma.declarerOpeningBalance.deleteMany({ where: { declarerId: d.id } });
+      await prisma.product.deleteMany({ where: { id: productId } });
       await prisma.declarer.delete({ where: { id: d.id } }); await prisma.supplier.delete({ where: { id: supplier.id } });
     }
   });

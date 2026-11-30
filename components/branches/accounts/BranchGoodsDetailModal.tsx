@@ -98,6 +98,23 @@ export default function BranchGoodsDetailModal({ branchId, onClose }: { branchId
                 </div>
               )}
 
+              {detail.attributedPayments.length > 0 && (
+                <>
+                  <label className="field-label">Supplier / Declarer payments attributed to this branch</label>
+                  <div className="review-block">
+                    {detail.attributedPayments.map((p) => (
+                      <div className="review-line" key={p.id}>
+                        <span className="rl">
+                          <b>{p.reference}</b> · {fmtDate(p.date)} · {p.description}
+                          {" "}<span className={`status ${p.status === "approved" ? "locked" : "pending"}`} style={{ marginLeft: 6 }}><i />{p.status === "approved" ? "Approved" : "Pending"}</span>
+                        </span>
+                        <span className="rv num">{[p.amountCdf ? `${fmt(p.amountCdf)} FC` : "", p.amountUsd ? `$${fmt(p.amountUsd, 2)}` : ""].filter(Boolean).join(" + ")}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
               <label className="field-label">Goods Settlement history</label>
               {detail.settlements.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 14 }}>No goods settlements recorded yet.</div>

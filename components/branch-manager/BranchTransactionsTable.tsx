@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { branchKindLabel } from "@/lib/branchKindLabel";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
@@ -42,7 +43,7 @@ export default function BranchTransactionsTable({ rows, filters, kinds, limit }:
       </form>
       <nav className="bm-chips" aria-label="Transaction type">
         <Link href={chipHref(filters, "")} className={`bm-chip ${!filters.kind ? "active" : ""}`}>All</Link>
-        {kinds.map((k) => <Link key={k} href={chipHref(filters, k)} className={`bm-chip ${filters.kind === k ? "active" : ""}`}>{k === "Goods Dispatch" ? "Dispatch" : k === "Goods Settlement" ? "Settlement" : k === "Branch-to-Branch Payment" ? "Branch-to-Branch" : k}</Link>)}
+        {kinds.map((k) => <Link key={k} href={chipHref(filters, k)} className={`bm-chip ${filters.kind === k ? "active" : ""}`}>{k === "Goods Dispatch" ? "Dispatch" : k === "Goods Settlement" ? "Settlement" : k === "Branch-to-Branch Payment" ? "Branch-to-Branch" : branchKindLabel(k)}</Link>)}
       </nav>
       {rows.length === 0 ? (
         <EmptyState icon="transfer" title="No transactions found" description={hasFilter ? "No transactions match these filters." : "Transactions recorded for your branch will appear here."} />
@@ -58,7 +59,7 @@ export default function BranchTransactionsTable({ rows, filters, kinds, limit }:
                   return (
                     <tr key={`${r.kind}-${r.id}`}>
                       <td className="num">{fmtDate(r.date)}</td>
-                      <td><span className={`bm-tx-ico tone-${s.tone}`}><Icon name={s.icon} size={12} /></span>{r.kind}</td>
+                      <td><span className={`bm-tx-ico tone-${s.tone}`}><Icon name={s.icon} size={12} /></span>{branchKindLabel(r.kind)}</td>
                       <td style={{ fontFamily: "var(--mono)" }}>{r.reference}</td>
                       <td className="num">{r.amountCdf ? `${fmt(r.amountCdf)} CDF` : ""}{r.amountCdf && r.amountUsd ? " + " : ""}{r.amountUsd ? `$${fmt(r.amountUsd, 2)}` : ""}{!r.amountCdf && !r.amountUsd ? "—" : ""}</td>
                       <td><StatusBadge status={r.statusTone} tone={r.statusTone} label={r.status} /></td>

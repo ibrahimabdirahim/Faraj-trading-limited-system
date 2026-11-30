@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 // own grants (none by default) — never offered here beyond what the permission model allows.
 export default async function BranchManagerPaymentsPage({ searchParams }: { searchParams: Promise<{ new?: string }> }) {
   const { user, allowed, branch } = await requireBranchManagerPage("branches", "view");
-  if (!allowed) return <AccessDenied module="Branch Payments" />;
+  if (!allowed) return <AccessDenied module="Cash Collection" />;
   if (!branch) return <NoBranchAssigned />;
   const [canCreate, canEdit, canApprove, canDelete, canExport, tz, access] = await Promise.all([
     hasPermission(user.id, "branches", "create"), hasPermission(user.id, "branches", "edit"), hasPermission(user.id, "branches", "approve"),
@@ -33,7 +33,7 @@ export default async function BranchManagerPaymentsPage({ searchParams }: { sear
   const branches = [{ id: branch.id, name: branch.name }];
   return (
     <>
-      <PageHeader title="Make Payment" subtitle={`${branch.name} · record branch payments`} actions={canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} autoOpen={autoOpen} submitLabel="Make Payment" /> : undefined} />
+      <PageHeader title="Make Payment" subtitle={`${branch.name} · record cash collections`} actions={canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} autoOpen={autoOpen} submitLabel="Make Payment" /> : undefined} />
       <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />
     </>
   );

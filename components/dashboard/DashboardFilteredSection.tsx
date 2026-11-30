@@ -154,7 +154,7 @@ export default function DashboardFilteredSection({
       <div className="dash-kpi-row kpi-grid-v2 dash" style={{ opacity: loading ? 0.5 : 1, transition: "opacity .15s", pointerEvents: loading ? "none" : undefined }}>
         {/* One card, two currencies, each with its own delta — replaces the old two single-currency
             KpiCard instances (Cash Collected CDF / Cash Collected USD). Still a reporting figure
-            only — what branches reported collecting; Branch Payments never subtract from this
+            only — what branches reported collecting; Cash Collections never subtract from this
             (see Available Cash below, the only KPI a payment affects) — same "Report Only" tag,
             now shown once for the card rather than duplicated per currency. */}
         <DualCurrencyKpiCard

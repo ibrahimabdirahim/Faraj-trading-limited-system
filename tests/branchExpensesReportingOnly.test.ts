@@ -238,13 +238,13 @@ describe("§11/§12: Branch/General Report accounting totals and Branch Statemen
   test("source: lib/reports.ts's buildDailyBranchStatement no longer subtracts expCdf/expUsd from the branch-day's net/closing cash", () => {
     const reports = read("lib/reports.ts");
     assert.doesNotMatch(reports, /const netCdf = cashCdf - expCdf, netUsd = cashUsd - expUsd;/);
-    assert.match(reports, /const netCdf = cashCdf, netUsd = cashUsd;/);
+    assert.match(reports, /const netCdf = cashCdf - supplierByBranch\.cdf - declarerByBranch\.cdf, netUsd = cashUsd - supplierByBranch\.usd - declarerByBranch\.usd;/);
   });
 
   test("source: the Summary block's netCashPositionCdf/Usd no longer subtracts expCdf/expUsd", () => {
     const reports = read("lib/reports.ts");
     assert.doesNotMatch(reports, /netCashPositionCdf: revenueCdf - expCdf - paymentsCdf/);
-    assert.match(reports, /netCashPositionCdf: revenueCdf - paymentsCdf, netCashPositionUsd: revenueUsd - paymentsUsd,/);
+    assert.match(reports, /netCashPositionCdf: revenueCdf - \(paymentsCdf - branchPaidCdf\), netCashPositionUsd: revenueUsd - \(paymentsUsd - branchPaidUsd\),/);
   });
 });
 

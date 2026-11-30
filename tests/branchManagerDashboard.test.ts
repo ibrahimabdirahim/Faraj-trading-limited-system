@@ -404,7 +404,7 @@ describe("§7 My Branch, Daily Reports and Transactions pages — branch-scoped,
       await seedBranch(f, b, wh.id, other);
       const all = await getBranchTransactionsFeed(b.id, 100);
       assert.equal(all.length, 6, "opening balance is not a transaction; 6 seeded rows (dispatch, give cash, payment, settlement, B2B out, B2B in)");
-      for (const k of BRANCH_TRANSACTION_KINDS.filter((k) => k !== "Branch Expense" && k !== "Daily Report" && k !== "Expense")) assert.ok(all.some((r) => r.kind === k), k);
+      for (const k of BRANCH_TRANSACTION_KINDS.filter((k) => k !== "Branch Expense" && k !== "Daily Report" && k !== "Expense" && k !== "Attributed Payment")) assert.ok(all.some((r) => r.kind === k), k);
       const byKind = await getBranchTransactionsFeed(b.id, 100, { kind: "Branch Payment" });
       assert.deepEqual(byKind.map((r) => r.kind), ["Branch Payment"]);
       const byDate = await getBranchTransactionsFeed(b.id, 100, { from: "2026-09-08", to: "2026-09-09" });

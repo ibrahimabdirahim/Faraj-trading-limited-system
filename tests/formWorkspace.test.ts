@@ -159,7 +159,7 @@ describe("design language — the Receive Payment reference applied system-wide 
   });
   test("Receive Payment / Give Cash: header subtitle + business-date chip, sections Branch & Date → Outstanding Balance band → Payment Details → Notes; same actions and maths", () => {
     const f = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
-    assert.match(f, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Payment" : submitLabel\}\s*meta=/); assert.doesNotMatch(f, /subtitle=/, "2026-10-19 UI text cleanup: no restating subtitle"); // submitLabel defaults to "Receive Payment" (2026-10-02)
+    assert.match(f, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Cash Collection" : submitLabel\}\s*meta=/); assert.doesNotMatch(f, /subtitle=/, "2026-10-19 UI text cleanup: no restating subtitle"); // submitLabel defaults to "Receive Payment" (2026-10-02)
     assert.match(f, /meta=\{<><Icon name="history" size=\{18\} \/><div><b>Business Date: \{fmtDate\(date\)\}<\/b><span>\{tz\}<\/span><\/div><\/>\}/);
     const heads = [...f.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
     assert.deepEqual(heads, ["Branch &amp; Date", "Outstanding Balance", "Payment Details", "Notes"]);

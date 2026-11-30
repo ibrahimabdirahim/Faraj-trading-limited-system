@@ -12,6 +12,7 @@ export type Consumed = { layerKey: string; layerDate: string; layerLabel: string
 export type MovementRow = {
   key: string; date: string; type: MovementType; tone: "in" | "out" | "neutral";
   description: string; notes: string;
+  driverName: string;              // dispatch rows: the dispatch's driver ("" = none recorded, and every non-dispatch row)
   stockIn: number; stockOut: number;
   running: number;                 // stock quantity after this movement (pending dispatches have no stock effect: they repeat the previous balance)
   layer: LayerCost | null;         // inflow rows: the cost layer this movement created (with what is left of it)
@@ -36,19 +37,19 @@ export function buildMovementHistory(detail: DeclarerProductStockDetail): Moveme
   for (const l of detail.layers) {
     const type: MovementType = l.kind === "opening" ? "opening" : l.kind === "purchase" ? "purchase" : "adjustment-in";
     const adj = l.kind === "adjustment" ? detail.adjustments.find((a) => `adjustment:${a.id}` === l.key) : undefined;
-    drafts.push({ key: l.key, date: l.date, type, tone: type === "adjustment-in" ? "neutral" : "in", description: l.kind === "adjustment" ? (adj?.reason ?? "Stock adjustment (+)") : labelOf(l), notes: adj?.notes ?? "", stockIn: l.originalQuantity, stockOut: 0, layer: layerCost(l), consumed: [], uncostedOut: 0, order: 0, seq: seq++ });
+    drafts.push({ key: l.key, date: l.date, type, tone: type === "adjustment-in" ? "neutral" : "in", description: l.kind === "adjustment" ? (adj?.reason ?? "Stock adjustment (+)") : labelOf(l), notes: adj?.notes ?? "", driverName: "", stockIn: l.originalQuantity, stockOut: 0, layer: layerCost(l), consumed: [], uncostedOut: 0, order: 0, seq: seq++ });
   }
   // outflows = approved dispatch lines + negative adjustments; a PENDING dispatch has no stock effect (listed, never counted)
   for (const d of detail.dispatches) {
     const approved = d.status === "approved"; const lineId = d.lineId;
     const consumed = approved ? consumedOf(detail.layerConsumptions.filter((c) => c.dispatchLineId === lineId)) : [];
     const covered = consumed.reduce((a, c) => a + c.quantity, 0);
-    drafts.push({ key: `dispatch:${lineId}`, date: dayOf(d.date), type: approved ? "dispatch" : "dispatch-pending", tone: approved ? "out" : "neutral", description: d.reference || "Dispatch", notes: approved ? "" : "Pending — no stock effect yet", stockIn: 0, stockOut: approved ? d.quantity : 0, layer: null, consumed, uncostedOut: approved ? Math.max(0, d.quantity - covered) : 0, order: 1, seq: seq++ });
+    drafts.push({ key: `dispatch:${lineId}`, date: dayOf(d.date), type: approved ? "dispatch" : "dispatch-pending", tone: approved ? "out" : "neutral", description: d.reference || "Dispatch", driverName: d.driverName?.trim() ?? "", notes: approved ? "" : "Pending — no stock effect yet", stockIn: 0, stockOut: approved ? d.quantity : 0, layer: null, consumed, uncostedOut: approved ? Math.max(0, d.quantity - covered) : 0, order: 1, seq: seq++ });
   }
   for (const a of detail.adjustments) {
     if (!(a.quantity < 0)) continue;
     const consumed = consumedOf(detail.adjustmentConsumptions.filter((c) => c.adjustmentId === a.id)); const covered = consumed.reduce((x, c) => x + c.quantity, 0);
-    drafts.push({ key: `adjustment:${a.id}`, date: dayOf(a.date), type: "adjustment-out", tone: "neutral", description: a.reason, notes: a.notes, stockIn: 0, stockOut: -a.quantity, layer: null, consumed, uncostedOut: Math.max(0, -a.quantity - covered), order: 1, seq: seq++ });
+    drafts.push({ key: `adjustment:${a.id}`, date: dayOf(a.date), type: "adjustment-out", tone: "neutral", description: a.reason, notes: a.notes, driverName: "", stockIn: 0, stockOut: -a.quantity, layer: null, consumed, uncostedOut: Math.max(0, -a.quantity - covered), order: 1, seq: seq++ });
   }
   drafts.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0) || x.order - y.order || x.seq - y.seq);
   let running = 0;

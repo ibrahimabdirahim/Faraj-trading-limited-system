@@ -15,7 +15,7 @@ import Icon from "@/components/shared/Icon";
 // colour per workflow (.bm-qa.tone-*), icon, title, one-line description and a chevron.
 export const BRANCH_MANAGER_ACTIONS = [
   { href: "/branch-manager/receive-goods?new=1", label: "Receive Goods", sub: "Record goods from dispatch", icon: "box", tone: "info", needsCreate: false },
-  { href: "/branch-manager/payments?new=1", label: "Make Payment", sub: "Make branch payments", icon: "coins", tone: "good", needsCreate: true },
+  { href: "/branch-manager/payments?new=1", label: "Make Payment", sub: "Record cash collections", icon: "coins", tone: "good", needsCreate: true },
   { href: "/branch-manager/goods-settlement?new=1", label: "Goods Settlement", sub: "Settle dispatched goods", icon: "check", tone: "warn", needsCreate: true },
   { href: "/branch-manager/expense?new=1", label: "Branch Expense", sub: "Record branch expenses (non-financial)", icon: "file", tone: "purple", needsCreate: true },
 ] as const;

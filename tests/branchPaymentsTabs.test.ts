@@ -14,7 +14,7 @@ import { branchGiveCashAccountSign, branchPaymentAccountSign } from "../lib/acco
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const h = React.createElement;
 const tabs = [
-  { key: "branch-payment", label: "Branch Payment", action: h("button", { id: "new-payment" }, "+ Branch Payment"), panel: h("table", { id: "branch-payment-table" }) },
+  { key: "branch-payment", label: "Cash Collection", action: h("button", { id: "new-payment" }, "+ Branch Payment"), panel: h("table", { id: "branch-payment-table" }) },
   { key: "give-cash", label: "Give Cash", action: h("button", { id: "new-give-cash" }, "Give Cash"), panel: h("table", { id: "give-cash-table" }) },
 ];
 
@@ -67,7 +67,7 @@ describe("the Branch Payments page", () => {
 
   test("uses the tab strip with Branch Payment FIRST (default), Give Cash second and Branch to Branch Payment third, unmounting the inactive ones — no stacked tables", () => {
     assert.match(page, /<PaymentsTypeSwitch\n\s+unmountInactive idPrefix="branch-payments"/);
-    const bp = page.indexOf('key: "branch-payment", label: "Branch Payment"'), gc = page.indexOf('key: "give-cash", label: "Give Cash"'), b2b = page.indexOf('key: "branch-to-branch", label: "Branch to Branch Payment"');
+    const bp = page.indexOf('key: "branch-payment", label: "Cash Collection"'), gc = page.indexOf('key: "give-cash", label: "Give Cash"'), b2b = page.indexOf('key: "branch-to-branch", label: "Branch to Branch Payment"');
     assert.ok(bp > 0 && gc > bp && b2b > gc, "Branch Payment tab is listed first (default), then Give Cash, then Branch to Branch Payment");
     assert.equal((page.match(/<BranchPaymentsTable /g) ?? []).length, 1);
     assert.equal((page.match(/<BranchCashGivenTable /g) ?? []).length, 1);
@@ -91,7 +91,7 @@ describe("the Branch Payments page", () => {
     assert.match(bpTable, /<label className="field-label">Status<\/label>/);
     assert.match(bpTable, /getBranchPaymentsExportData\(/); assert.doesNotMatch(bpTable, /getBranchCashGiven/);
     assert.match(gcTable, /getBranchCashGivenExportData\(/); assert.doesNotMatch(gcTable, /getBranchPayments/);
-    assert.match(bpTable, /<ExportToolbar filename="branch-payments"/);
+    assert.match(bpTable, /<ExportToolbar filename="cash-collections"/);
     assert.match(gcTable, /<ExportToolbar filename="branch-cash-given"/);
     assert.match(gcTable, /title="No cash given yet"/, "an empty Give Cash tab shows an empty state, never a blank tab");
   });

@@ -5,6 +5,7 @@ import { replayFifo, fifoSlices, sliceValueInOther, unknownCostQuantity, layerRe
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { transportInCurrency } from "./lineTransport";
+import { lastPurchasePrice } from "./lastPurchasePrice";
 import { getCurrentExchangeRate } from "./currencySettlement";
 import { businessDayEndNow } from "./timezone";
 import { fmtDateInput, fmt } from "./format";
@@ -18,8 +19,11 @@ import type { PrismaOrTx } from "./distribution";
 
 type PrismaOrTxClient = typeof prisma | Prisma.TransactionClient;
 
-// ---- Declarer debt (quantity × declarationFee across every purchase under this declarer, minus
-// every approved DeclarerPayment) ----
+// ---- Declarer debt: the declaration value of the goods DISPATCHED (approved Declarer Dispatches), minus every approved DeclarerPayment ----
+// CHARGE ON DISPATCH (2026-11-28, owner decision; replaces "charge on purchase"): buying goods through a declarer only records goods held — nothing is owed yet.
+// When goods are dispatched, quantity × the declaration value of the purchase layer(s) the dispatch consumes (the same FIFO replay that values the stock) is owed.
+// Applies to all history; no saved record is edited. Opening Goods and stock-adjustment units carry no declaration value, so they never charge; units removed by a
+// negative adjustment are not dispatched, so they never charge either.
 
 function settleDeclarerFees(rows: { amount: number; currency: string; exchangeRate: number | null }[]): { cdf: number; usd: number } {
   let cdf = 0, usd = 0;
@@ -81,6 +85,35 @@ export function foldDeclarerBalance(
   };
 }
 
+// One dispatch line's charge from one purchase layer. `date` = the dispatch's business date (when it becomes owed); `layerDate` = the purchase's date.
+export type DeclarerCharge = { declarerId: string; productId: string; dispatchId: string; lineId: string; date: Date; layerDate: Date; quantity: number; declarationFee: number; amount: number; currency: string; exchangeRate: number | null };
+// PURE: the charges a set of FIFO inputs produces (keyed "declarerId|productId", as loadDeclarerFifoInputs returns them).
+export function declarerChargesFromInputs(inputs: Map<string, DeclarerFifoInputs>): Map<string, DeclarerCharge[]> {
+  const out = new Map<string, DeclarerCharge[]>();
+  for (const [key, { inflows, outflows }] of inputs) {
+    const [declarerId, productId] = key.split("|");
+    const layers = new Map(inflows.map((i) => [i.key, i]));
+    const outs = new Map(outflows.map((o) => [o.key, o]));
+    for (const c of replayFifo(inflows, outflows).consumptions) {
+      if (c.outflowKind !== "dispatch") continue;
+      const layer = layers.get(c.layerKey), o = outs.get(c.outflowKey);
+      if (!layer || !o || layer.kind !== "purchase" || !(layer.declarationFee > 0)) continue;
+      const list = out.get(declarerId) ?? [];
+      list.push({ declarerId, productId, dispatchId: o.refs.dispatchId ?? "", lineId: o.id, date: o.date, layerDate: layer.date, quantity: c.quantity, declarationFee: layer.declarationFee, amount: c.quantity * layer.declarationFee, currency: layer.currency, exchangeRate: layer.exchangeRate });
+      out.set(declarerId, list);
+    }
+  }
+  return out;
+}
+export async function getDeclarerCharges(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<Map<string, DeclarerCharge[]>> {
+  return declarerChargesFromInputs(await loadDeclarerFifoInputs(declarerIds, client));
+}
+// The charges that count against an account: dispatched on/after the opening balance's effective date AND from goods bought on/after it
+// (the opening balance already carries what was owed for earlier purchases, so those are never charged a second time).
+export function relevantCharges(charges: DeclarerCharge[], opening: { effectiveDate: Date } | null): DeclarerCharge[] {
+  return relevantSince(relevantSince(charges, opening).map((c) => ({ date: c.layerDate, charge: c })), opening).map((x) => x.charge);
+}
+
 // One purchase's own declaration-fee total (quantity × declarationFee, summed across its lines)
 // — the unit this app's "compute, don't store" convention feeds into foldDeclarerBalance above,
 // same shape as a SupplierPurchase's totalAmount already is for Supplier debt.
@@ -104,26 +137,25 @@ export function relevantSince<T extends { date: Date }>(rows: T[], opening: { ef
   return eligibleSinceOpening(rows, opening);
 }
 
-const DECLARER_PURCHASE_FOLD_SELECT = { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } as const;
 const DECLARER_PAYMENT_FOLD_SELECT = { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } as const;
 
 export async function getDeclarersWithBalances(): Promise<DeclarerBalance[]> {
   const declarers = await prisma.declarer.findMany({
     orderBy: { name: "asc" },
     include: {
-      purchases: { where: { voidedAt: null }, select: DECLARER_PURCHASE_FOLD_SELECT },
+      purchases: { where: { voidedAt: null }, select: { id: true } },
       payments: { where: { status: "approved" }, select: DECLARER_PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
+  const chargesBy = await getDeclarerCharges(declarers.map((d) => d.id));
   const stockMaps = await getDeclarerStockMap(declarers.map((d) => d.id));
   // LIVE = closing on today's business day: the opening counts only once in force by the end of
   // today (openingAmountsAsOf with businessDayEndNow) — the one rule every balance view shares.
   const liveEnd = await businessDayEndNow();
   return declarers.map((d) => {
-    const purchases = relevantSince(d.purchases, d.openingBalance);
     const payments = relevantSince(d.payments, d.openingBalance);
-    const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+    const fees = relevantCharges(chargesBy.get(d.id) ?? [], d.openingBalance);
     const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd } = foldDeclarerBalance(fees, payments, openingAmountsAsOf(d.openingBalance, liveEnd));
     const stockQuantity = [...(stockMaps.get(d.id)?.values() ?? [])].reduce((a, q) => a + q, 0);
     return {
@@ -161,7 +193,7 @@ export async function getDeclarerDispatchesMadeInRange(from: Date, to: Date): Pr
 // Historical point-in-time declarer balance — "what was Declarer X's balance on August 15?"
 // (Faraj AI). Reuses the exact same canonical foldDeclarerBalance formula as
 // getDeclarersWithBalances above (never a second formula); the only difference is that
-// purchases/payments dated on-or-after `asOf` are excluded before folding, so the result is the
+// dispatch charges/payments dated on-or-after `asOf` are excluded before folding, so the result is the
 // balance as it stood at the end of `asOf`, not today's live balance. Mirrors
 // getSupplierBalancesAsOf's own shape exactly (lib/metrics.ts) — "fetch once, filter by date,
 // fold locally," just declarer-side.
@@ -170,15 +202,14 @@ export async function getDeclarerBalancesAsOf(asOf: Date, declarerIds?: string[]
     where: declarerIds ? { id: { in: declarerIds } } : undefined,
     orderBy: { name: "asc" },
     include: {
-      purchases: { where: { voidedAt: null, date: { lt: asOf } }, select: DECLARER_PURCHASE_FOLD_SELECT },
       payments: { where: { status: "approved", date: { lt: asOf } }, select: DECLARER_PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
+  const chargesBy = await getDeclarerCharges(declarers.map((d) => d.id));
   return declarers.map((d) => {
-    const purchases = relevantSince(d.purchases, d.openingBalance);
     const payments = relevantSince(d.payments, d.openingBalance);
-    const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+    const fees = relevantCharges(chargesBy.get(d.id) ?? [], d.openingBalance).filter((c) => c.date < asOf);
     // The opening counts only once in force by `asOf` (openingAmountsAsOf); rows before its
     // effective date stay excluded either way (relevantSince above).
     const { balanceCdf, balanceUsd, unconvertedCdf, unconvertedUsd } = foldDeclarerBalance(fees, payments, openingAmountsAsOf(d.openingBalance, asOf));
@@ -193,15 +224,13 @@ export async function getDeclarerBalanceOnly(declarerId: string, client: PrismaO
   const d = await client.declarer.findUnique({
     where: { id: declarerId },
     select: {
-      purchases: { where: { voidedAt: null }, select: DECLARER_PURCHASE_FOLD_SELECT },
       payments: { where: { status: "approved" }, select: DECLARER_PAYMENT_FOLD_SELECT },
       openingBalance: true,
     },
   });
   if (!d) return null;
-  const purchases = relevantSince(d.purchases, d.openingBalance);
   const payments = relevantSince(d.payments, d.openingBalance);
-  const fees = purchases.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+  const fees = relevantCharges((await getDeclarerCharges([declarerId], client)).get(declarerId) ?? [], d.openingBalance);
   const { balanceCdf, balanceUsd } = foldDeclarerBalance(fees, payments, openingAmountsAsOf(d.openingBalance, await businessDayEndNow()));
   return { balanceCdf, balanceUsd };
 }
@@ -376,11 +405,27 @@ export async function loadDeclarerFifoInputs(declarerIds: string[], client: Pris
   // Opening Goods = the oldest layer, with its recorded cost and rate (its unitCost is already a full landed cost). A line saved with NO cost (0) has no reliable cost: it is counted, flagged, never valued.
   for (const o of opening) slot(o.declarerId, o.productId).inflows.push({ key: `opening:${o.id}`, kind: "opening", id: o.id, date: o.date, createdAt: o.createdAt, quantity: o.quantity, costKnown: o.unitCost > 0, unitCost: o.unitCost, declarationFee: 0, transportCost: 0, currency: o.currency, exchangeRate: o.exchangeRate, refs: {} });
   for (const d of dispatchLines) slot(d.dispatch.declarerId, d.productId).outflows.push({ key: `dispatch:${d.id}`, kind: "dispatch", id: d.id, date: d.dispatch.date, createdAt: d.dispatch.createdAt, quantity: d.quantity, refs: { dispatchId: d.dispatch.id } });
-  // Adjustments: a negative one removes stock by FIFO like a dispatch; a positive one adds units with NO cost source (a quantity only) — counted, flagged, never given an invented cost.
+  // Adjustments: a negative one removes stock by FIFO like a dispatch. A positive one (2026-11-28, owner decision) is costed at the product's most recent purchase on or before
+  // its date — this declarer's own, else the company's — taking that line's per-unit price, declaration fee and transport (the landed cost every purchase layer uses). It is a
+  // valuation only: adjusted units never carry a declaration CHARGE (declarerChargesFromInputs charges purchase layers only). No such purchase → counted, flagged, never valued.
+  const positive = adjustments.filter((a) => a.quantity > 0);
+  const priceProducts = [...new Set(positive.map((a) => a.productId))];
+  const priceLines = priceProducts.length === 0 ? [] : await client.supplierPurchaseLine.findMany({
+    where: { productId: { in: priceProducts }, unitCost: { gt: 0 }, purchase: { voidedAt: null } },
+    select: { productId: true, quantity: true, unitCost: true, declarationFee: true, transportCost: true, purchase: { select: { declarerId: true, date: true, createdAt: true, currency: true, exchangeRate: true, transports: { where: { lineAllocated: true }, select: { currency: true } } } } },
+  });
+  const pricePoints = priceLines.map((l) => ({
+    productId: l.productId as string, declarerId: l.purchase.declarerId, date: l.purchase.date, createdAt: l.purchase.createdAt, unitCost: l.unitCost, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate,
+    declarationFee: l.declarationFee,
+    transportPerUnit: l.quantity > 0 ? (transportInCurrency(l.transportCost, (l.purchase.transports[0]?.currency ?? l.purchase.currency) as "CDF" | "USD", l.purchase.currency as "CDF" | "USD", l.purchase.exchangeRate) ?? 0) / l.quantity : 0,
+  }));
   for (const a of adjustments) {
     const s = slot(a.declarerId, a.productId);
     if (a.quantity < 0) s.outflows.push({ key: `adjustment:${a.id}`, kind: "adjustment", id: a.id, date: a.date, createdAt: a.createdAt, quantity: -a.quantity, refs: { adjustmentId: a.id } });
-    else if (a.quantity > 0) s.inflows.push({ key: `adjustment:${a.id}`, kind: "adjustment", id: a.id, date: a.date, createdAt: a.createdAt, quantity: a.quantity, costKnown: false, unitCost: 0, declarationFee: 0, transportCost: 0, currency: "", exchangeRate: null, refs: { adjustmentId: a.id } });
+    else if (a.quantity > 0) {
+      const last = lastPurchasePrice(pricePoints, a.productId, a.date, a.declarerId);
+      s.inflows.push({ key: `adjustment:${a.id}`, kind: "adjustment", id: a.id, date: a.date, createdAt: a.createdAt, quantity: a.quantity, costKnown: !!last, unitCost: last?.unitCost ?? 0, declarationFee: last?.declarationFee ?? 0, transportCost: (last?.transportPerUnit ?? 0) * a.quantity, currency: last?.currency ?? "", exchangeRate: last?.exchangeRate ?? null, refs: { adjustmentId: a.id } });
+    }
   }
   return map;
 }
@@ -662,7 +707,7 @@ export type DeclarerProductStockDetail = {
   // unitCost + declarationFee + transportCost always reconciles to the summary landedCost below).
   purchases: { id: string; date: Date; supplierName: string; invoiceNumber: string; quantity: number; unitCost: number; declarationFee: number; transportCost: number; currency: string; exchangeRate: number | null }[];
   // lineId (2026-11-19, additive) = the dispatch LINE this row is, so the unified Cost & Movement History can attach that line's FIFO layer consumption.
-  dispatches: { id: string; lineId: string; date: Date; reference: string; status: string; quantity: number; unitCost: number; currency: string }[];
+  dispatches: { id: string; lineId: string; date: Date; reference: string; status: string; driverName?: string; quantity: number; unitCost: number; currency: string }[];
   // Manual Declarer Stock Adjustments for this declarer + product (2026-11-02), newest first — signed quantity, with the on-hand quantity before / after.
   adjustments: { id: string; seq: number; date: Date; quantity: number; quantityBefore: number; quantityAfter: number; reason: string; notes: string }[];
   purchasedQuantity: number; approvedDispatchedQuantity: number; adjustedQuantity: number;
@@ -705,7 +750,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     }),
     prisma.declarerDispatchLine.findMany({
       where: { productId, dispatch: { declarerId } },
-      select: { id: true, quantity: true, unitCost: true, currency: true, dispatchId: true, dispatch: { select: { date: true, reference: true, status: true } } },
+      select: { id: true, quantity: true, unitCost: true, currency: true, dispatchId: true, dispatch: { select: { date: true, reference: true, status: true, driverName: true, driver: { select: { name: true } } } } },
       orderBy: { dispatch: { date: "asc" } },
     }),
     getDeclarerStockRows(declarerId),
@@ -737,6 +782,7 @@ export async function getDeclarerProductStockDetail(declarerId: string, productI
     }),
     dispatches: dispatchLines.map((l) => ({
       id: l.dispatchId, lineId: l.id, date: l.dispatch.date, reference: l.dispatch.reference, status: l.dispatch.status,
+      driverName: l.dispatch.driverName.trim() || l.dispatch.driver?.name.trim() || "", // the dispatch's own recorded driver (else the linked record's name)
       quantity: l.quantity, unitCost: l.unitCost, currency: l.currency,
     })),
     adjustments: adjustmentRows,
@@ -858,9 +904,8 @@ export async function getDeclarerDetail(declarerId: string): Promise<DeclarerDet
   });
   if (!d) return null;
 
-  const purchasesForFold = relevantSince(d.purchases, d.openingBalance);
   const paymentsForFold = relevantSince(d.payments.filter((p) => p.status === "approved"), d.openingBalance);
-  const fees = purchasesForFold.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+  const fees = relevantCharges((await getDeclarerCharges([declarerId])).get(declarerId) ?? [], d.openingBalance);
   const { balanceCdf, balanceUsd, feesCdf, feesUsd, paidCdf, paidUsd, openingCdf, openingUsd } = foldDeclarerBalance(fees, paymentsForFold, openingAmountsAsOf(d.openingBalance, await businessDayEndNow()));
 
   const [stock, openingStock] = await Promise.all([getDeclarerStockRows(declarerId), getDeclarerOpeningStockRows(declarerId)]);

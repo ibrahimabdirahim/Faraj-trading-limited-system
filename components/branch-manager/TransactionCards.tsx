@@ -1,4 +1,5 @@
 import Icon from "@/components/shared/Icon";
+import { branchKindLabel } from "@/lib/branchKindLabel";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { fmt, fmtDate } from "@/lib/format";
 import type { BranchTransactionRow } from "@/lib/branchManagerDashboard";
@@ -18,7 +19,7 @@ export default function TransactionCards({ rows }: { rows: BranchTransactionRow[
             <summary>
               <span className={`bm-act-ico tone-${s.tone}`}><Icon name={s.icon} size={16} /></span>
               <span className="bm-tx-card-main">
-                <span className="bm-tx-card-title">{r.kind}</span>
+                <span className="bm-tx-card-title">{branchKindLabel(r.kind)}</span>
                 <span className="bm-tx-card-sub">{r.reference}</span>
                 <span className="bm-tx-card-sub">{fmtDate(r.date)}</span>
               </span>

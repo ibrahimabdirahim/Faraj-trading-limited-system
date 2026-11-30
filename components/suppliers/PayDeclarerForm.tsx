@@ -251,6 +251,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
                     <option value="">No specific branch</option>
                     {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                   </select>
+                  {branchId && <div className="t-sub" style={{ marginTop: 6 }} data-testid="branch-attribution-note">Paid with that branch’s money: when approved, it reduces the branch’s outstanding balance. Available Cash does not change.</div>}
                 </div>
               )}
               <label className="field-label">Notes</label>

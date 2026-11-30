@@ -43,7 +43,7 @@ type Body = {
   view?: string;
 };
 
-const LEDGER_HEAD = () => ["Date", "Reference", "Description / Goods", "Qty", "Unit Value", "Debit", "Credit", "Original Amount", "Rate", "Equivalent", "Balance"];
+const LEDGER_HEAD = (entityLabel: string) => ["Date", "Reference", "Description / Goods", "Qty", entityLabel === "Declarer" ? "Declaration Value / Unit" : "Unit Value", "Debit", "Credit", "Original Amount", "Rate", "Equivalent", "Balance"];
 const LEDGER_COLS = 11; // column count of LEDGER_HEAD — separator / closing rows span it
 
 // Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing/Qty
@@ -132,14 +132,17 @@ async function buildLedgerPdf(opts: {
 
   if (rows.length > 0) {
     const body = ledgerBodyRows(rows, entityLabel);
+    // Declarer only: very large figures use a slightly smaller type so every column still fits the page.
+    const declarerLargeFigures = entityLabel === "Declarer" && rows.some((r) => r.kind === "data" && [r.debit, r.credit, r.original, r.balance].some((v) => v.length > 16));
     autoTable(doc, {
-      head: [LEDGER_HEAD()],
+      head: [LEDGER_HEAD(entityLabel)],
       body,
       startY: margin.top,
       margin,
-      styles: { fontSize: 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
+      styles: { fontSize: declarerLargeFigures ? 7 : 8, cellPadding: { top: 4, right: 5, bottom: 4, left: 5 }, lineColor: DOC_THEME.border, lineWidth: 0.5, valign: "middle", font: "helvetica" },
       headStyles: { fillColor: DOC_THEME.brand, textColor: "#FFFFFF", fontSize: 7.5, fontStyle: "bold", cellPadding: { top: 5, right: 5, bottom: 5, left: 5 }, halign: "center", valign: "middle" },
-      columnStyles: { 0: { halign: "left" }, 1: { halign: "left" }, 2: { halign: "left" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" }, 10: { halign: "right" } },
+      // Declarer: the amount columns take their content's width, so a figure is never split from its currency; Description wraps instead.
+      columnStyles: Object.fromEntries(Array.from({ length: LEDGER_COLS }, (_, i) => [i, { halign: i < 3 ? "left" as const : "right" as const, ...(entityLabel === "Declarer" && [5, 6, 7, 10].includes(i) ? { cellWidth: "wrap" as const } : {}) }])),
       showHead: "everyPage",
       didDrawPage: () => drawHeaderOncePerPage(),
       didParseCell: (data) => {
@@ -168,7 +171,7 @@ async function buildLedgerExcel(opts: {
   wb.created = new Date();
   const ws = wb.addWorksheet(safeSheetName(reportType), { views: [{ showGridLines: false }] });
 
-  const columns = LEDGER_HEAD();
+  const columns = LEDGER_HEAD(entityLabel);
   let r = 1;
   ws.getCell(r, 1).value = settings.companyName;
   ws.getCell(r, 1).font = { bold: true, size: 14, color: { argb: "FF131C1A" } };
@@ -314,7 +317,8 @@ async function buildLedgerExcel(opts: {
   }
 
   // Column widths sized to content, capped.
-  const widths = [12, 12, 30, 10, 14, 14, 14, 16, 12, 16, 16];
+  // Declarer: wide enough for its unit column title and for very large amounts (Excel shows #### in a column that is too narrow).
+  const widths = entityLabel === "Declarer" ? [12, 12, 44, 10, 26, 22, 22, 22, 12, 20, 22] : [12, 12, 30, 10, 14, 14, 14, 16, 12, 16, 16];
   widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
   if (headerRowIndex) {
@@ -335,7 +339,7 @@ function csvCell(v: string | number): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 function buildLedgerCsv(rows: LedgerRow[], entityLabel: string): string {
-  const lines: string[] = [LEDGER_HEAD().map(csvCell).join(",")];
+  const lines: string[] = [LEDGER_HEAD(entityLabel).map(csvCell).join(",")];
   for (const r of rows) {
     if (r.kind === "separator") {
       lines.push([`${entityLabel.toUpperCase()}: ${r.entityName.toUpperCase()} — ${r.openingLabel.replace(/\n/g, " ")}`].map(csvCell).join(","));

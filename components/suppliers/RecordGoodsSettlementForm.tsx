@@ -271,16 +271,18 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                     <div className="fg" style={{ maxWidth: 130 }}><label className="field-label">Goods Currency</label>
                       <select className="field" value={lineCurrency} onChange={(e) => handleCurrencyChange(e.target.value)}><option>CDF</option><option>USD</option></select></div>
                   </div>
+                  {/* The Purchase form's own product table (txf-table) and column widths: # · Product · Qty · Unit Value · Total · remove. */}
                   <div style={{ marginTop: 4 }}>
-                    <div className="gs-line-row gs-line-head">
-                      <div>PRODUCT</div><div>QTY</div><div>UNIT VALUE ({lineCurrency})</div><div>TOTAL</div><div />
-                    </div>
-                    <div className="gs-line-rows-scroll">
+                    <div className="card table-wrap txf-table-wrap">
+                    <table className="txf-table txf-table-sm">
+                      <thead><tr><th style={{ width: 30 }}>#</th><th>Product</th><th className="num" style={{ width: 90 }}>Qty</th><th className="num" style={{ width: 160 }}>Unit Value ({lineCurrency})</th><th className="num" style={{ width: 110 }}>Total</th><th style={{ width: 36 }}></th></tr></thead>
+                      <tbody>
                       {lines.map((l, i) => {
                         const rowTotal = calculateLineTotal(parseQty(l.quantity), parseNum(l.value));
                         return (
-                        <div key={i} className="gs-line-row">
-                          <div>
+                        <tr key={i}>
+                          <td className="t-sub">{i + 1}</td>
+                          <td style={{ minWidth: 200 }}>
                           <ProductQuickEntry
                             products={productList}
                             value={{ productId: l.productId, productName: l.productName }}
@@ -329,21 +331,23 @@ export default function RecordGoodsSettlementForm({ suppliers, settlement, produ
                             if (l.productId) return <div className="central-stock-hint">{availableText(central?.[l.productId], unit)}</div>;
                             return null;
                           })()}
-                          </div>
-                          <input className="field num" placeholder="Qty" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} />
-                          <div>
+                          </td>
+                          <td className="num"><input className="field num" placeholder="0" aria-label="Quantity" value={l.quantity} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, quantity: e.target.value } : x)); setError(null); }} /></td>
+                          <td className="num">
                             <div className="cur-input">
                               <span className="pre">{lineCurrency === "USD" ? "$" : "FC"}</span>
                               <input className="num" inputMode="numeric" style={{ textAlign: "right" }} value={l.value} onChange={(e) => { setLines(lines.map((x, j) => j === i ? { ...x, value: e.target.value, autoFilled: false } : x)); setError(null); }} placeholder="0" />
                             </div>
                             <UnitValueEquivalent amount={parseNum(l.value)} currency={lineCurrency as "CDF" | "USD"} rate={rateVal} />
-                            {l.autoFilled && <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>Auto-filled from Central Stock price</div>}
-                          </div>
-                          <div className="num gs-line-total" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</div>
-                          <button className="rm-line" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button>
-                        </div>
+                            {l.autoFilled && <div className="txf-cell-note">Auto-filled from Central Stock price</div>}
+                          </td>
+                          <td className="num" title="Quantity × Unit Value — calculated, not editable">{rowTotal > 0 ? fmt(rowTotal) : "—"}</td>
+                          <td><button type="button" className="rm-line" aria-label="Remove product" onClick={() => { setLines(lines.filter((_, j) => j !== i)); setError(null); }}><Icon name="x" size={15} /></button></td>
+                        </tr>
                         );
                       })}
+                      </tbody>
+                    </table>
                     </div>
                     <button className="add-line" onClick={() => setLines([...lines, { ...EMPTY_LINE }])}><Icon name="plus" size={15} stroke={2.2} />Add Product</button>
                   </div>

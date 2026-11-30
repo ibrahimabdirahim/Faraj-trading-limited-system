@@ -1746,6 +1746,23 @@ table.statement-ledger-table th:last-child,table.statement-ledger-table td:last-
   table.statement-ledger-table th,table.statement-ledger-table td{padding:5px 6px}
 }
 
+/* ---- Declarer Statement ledger only (2026-11-29; every rule is scoped to .statement-ledger-declarer — no other statement is affected). ---- */
+@media screen{.statement-ledger-declarer table.statement-ledger-table{min-width:var(--declarer-ledger-min)}}
+/* The entity / opening-balance row spans the whole table (a flex <td> ignores its colSpan and collapsed into the Date column). */
+.statement-ledger-declarer table.statement-ledger-table .statement-ledger-separator td{display:table-cell;text-align:left}
+.statement-ledger-declarer table.statement-ledger-table .statement-ledger-separator span+span{margin-left:18px}
+/* Phone: Print / PDF / Excel / CSV wrap instead of being cut off at the card edge. */
+.statement-doc:has(.statement-ledger-declarer) .statement-actions{flex-wrap:wrap}
+@media print{
+  /* Fit the page: column widths come from the content, and titles / descriptions may wrap; amounts stay on one line. */
+  .statement-ledger-declarer table.statement-ledger-table col{width:auto!important}
+  .statement-ledger-declarer table.statement-ledger-table th{white-space:normal;letter-spacing:0}
+  .statement-ledger-declarer table.statement-ledger-table{font-size:8px}
+  .statement-ledger-declarer table.statement-ledger-table th,.statement-ledger-declarer table.statement-ledger-table td{padding:4px 4px}
+  .statement-ledger-declarer table.statement-ledger-table td:nth-child(2){overflow-wrap:anywhere}
+  .statement-ledger-declarer table.statement-ledger-table .t-sub{font-size:7.5px!important}
+}
+
 /* ---- Faraj AI — one unified chat panel (components/layout/FarajAIPanel.tsx), opened directly
    from the topbar button (no dropdown menu). Desktop: a fixed-size docked panel, not a full
    center-screen dialog — narrow enough to leave the dashboard visible beside it. Mobile: full

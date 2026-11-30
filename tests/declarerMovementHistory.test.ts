@@ -109,7 +109,7 @@ describe("the rendered unified table", () => {
     assert.ok(html.includes("Inventory movements are displayed chronologically. Approved dispatches consume the oldest available cost layers using FIFO."));
     assert.ok(html.includes("FIFO: 30 @ 1,100 FC (01 Feb 2026) + 10 @ 1,500 FC (01 Mar 2026)"), "the dispatch row carries its layer breakdown"); assert.ok(html.includes("DSP-0001"));
     assert.ok(html.includes("Left 0 of 30 (used up)") && html.includes("Left 40 of 50"), "layer remainders");
-    assert.match(html, /mh-in">\+30</); assert.match(html, /mh-out">−40</); assert.ok(html.includes("no cost source"), "a positive adjustment is never given an invented cost");
+    assert.match(html, /mh-in">\+30</); assert.match(html, /mh-out">−40</); assert.ok(html.includes("no purchase price"), "an adjustment layer with no purchase price is shown as such, never given an invented cost");
     for (const gone of ["Cost layers", "Purchase history", "Stock adjustment history", "Dispatch history", "Layers consumed"]) assert.ok(!html.includes(gone), gone);
     assert.ok(html.includes('data-col="history-total">42 bag</td>') || /history-total[^>]*>42 bag/.test(html), "the footer is the authoritative Current Stock");
   });

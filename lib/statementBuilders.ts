@@ -31,8 +31,8 @@
 // everything below, so client-bundle protection is exactly what it was.
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { foldOpeningBalance, foldBranchGoodsBalance, resolveDateRange, type DateRangePreset } from "./metrics";
-import { foldDeclarerBalance, purchaseDeclarationFeeTotal } from "./declarers";
+import { foldOpeningBalance, foldBranchGoodsBalance, branchAttributedRows, resolveDateRange, type DateRangePreset } from "./metrics";
+import { foldDeclarerBalance, getDeclarerCharges, relevantCharges, type DeclarerCharge } from "./declarers";
 import { foldCustomerBalance } from "./customers";
 import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
@@ -507,21 +507,11 @@ export async function getAllSuppliersStatement(input: { from: Date; to: Date; cu
   return { from: input.from, to: input.to, generatedAt, suppliers: suppliers.map((s) => buildSupplierStatement(s, input.from, input.to, input.currency, generatedAt)) };
 }
 
-// ---- Declarer Statement (2026-09-12, §16-19) — same architecture as Supplier's own statement
-// above, never a second one: opening balance (DeclarerOpeningBalance, folded via the SAME
-// foldDeclarerBalance every other Declarer balance surface uses), Declaration charges (quantity ×
-// declarationFee per purchase line — never the Supplier's own unitCost/totalAmount), and approved
-// Declarer Payments. No Goods Settlement equivalent exists for Declarer.
-//
-// Approved Declarer Dispatches (2026-09-19 — "Declarer Dispatch price missing" fix) ARE now
-// included too, but purely as zero-delta, zero-debit/credit INFORMATIONAL rows (real qty/unit
-// price/currency, no balance impact) — same "real data, no re-derived balance effect" pattern as
-// buildSupplierStatement's own multi-product Goods Settlement rows above. A Dispatch moves goods
-// the Declarer already owns/was already charged for out of Declarer Stock into Central Stock; it
-// creates no new charge and settles nothing, so it must never move the running balance — but the
-// price WAS always sitting on DeclarerDispatchLine.unitCost (a landed-cost snapshot taken at
-// dispatch time, never recalculated — see that column's own schema comment) and simply wasn't
-// being surfaced on this statement at all before this fix.
+// ---- Declarer Statement (2026-09-12, §16-19) — same architecture as Supplier's own statement above, never a second one: opening balance (DeclarerOpeningBalance,
+// folded via the SAME foldDeclarerBalance every other Declarer balance surface uses), declaration charges, and approved Declarer Payments.
+// CHARGE ON DISPATCH (2026-11-28): the money rows are the declaration value of DISPATCHED goods (lib/declarers.ts getDeclarerCharges — never re-derived here).
+// Goods received through a declarer are listed with their declaration value as information only (no debit, no balance effect); a dispatched quantity with no
+// declaration value (opening goods, adjusted stock, goods already covered by the opening balance) is listed without a charge. The ordinary purchase cost is never shown.
 const DECLARER_INCLUDE = {
   purchases: { where: { voidedAt: null }, orderBy: { date: "asc" as const }, include: { supplier: { select: { name: true } }, lines: true } },
   payments: { where: { status: "approved" }, orderBy: { date: "asc" as const } },
@@ -536,15 +526,14 @@ export type DeclarerStatement = {
   statements: CurrencyStatement[];
 };
 
-function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): DeclarerStatement {
-  // Same eligibility as the canonical Declarer balance (lib/declarers.ts's relevantSince, which is
-  // eligibleSinceOpening). Dispatches are zero-delta informational rows and are left as they are.
+function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: DeclarerCharge[], from: Date, to: Date, currency: "CDF" | "USD" | undefined, generatedAt: Date): DeclarerStatement {
+  // Same eligibility as the canonical Declarer balance (lib/declarers.ts's relevantSince / relevantCharges).
   const declarer = {
     ...declarerLedger,
-    purchases: eligibleSinceOpening(declarerLedger.purchases, declarerLedger.openingBalance),
     payments: eligibleSinceOpening(declarerLedger.payments, declarerLedger.openingBalance),
   };
-  const openingFees = declarer.purchases.filter((p) => p.date < from).map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+  const counted = relevantCharges(charges, declarerLedger.openingBalance);
+  const openingFees = counted.filter((c) => c.date < from);
   const openingPayments = declarer.payments.filter((p) => p.date < from);
   const openingRule = openingForStatement(declarer.openingBalance, from, to);
   const opening = foldDeclarerBalance(openingFees, openingPayments, openingRule.opening);
@@ -553,40 +542,18 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
   const usdEntries: Entry[] = [];
   const stamp = makeTxnStamper(cdfEntries, usdEntries);
 
-  for (const p of declarer.purchases) {
-    stamp.begin(`declaration:${p.id}`);
+  // Goods received through this declarer — quantity and declaration value, information only.
+  for (const p of declarerLedger.purchases) {
+    stamp.begin(`received:${p.id}`);
     if (p.date < from || p.date >= to) continue;
-    const declTotal = purchaseDeclarationFeeTotal(p.lines);
-    // A purchase with no declaration fee at all (declarerId set but every line's fee is 0 — rare,
-    // but possible) has nothing to show on the Declarer's own statement.
-    if (declTotal === 0) continue;
-    // Same "both" cross-currency treatment as buildSupplierStatement's own purchase loop — a
-    // declaration charge recorded in one currency also reduces the other via the purchase's own
-    // stored exchangeRate, never today's rate.
-    const applied = applyCurrencySettlementDirection(p.currency === "CDF" ? declTotal : 0, p.currency === "USD" ? declTotal : 0, "both", p.exchangeRate);
-    const otherAmount = p.currency === "USD" ? applied.cdf : applied.usd;
-    const dualCurrency = otherAmount !== 0;
     const ref = p.invoiceNumber || `PR-${p.id.slice(-8).toUpperCase()}`;
-    const lines = p.lines.map((l) => ({ productName: l.productName, quantity: l.quantity, lineTotal: l.quantity * l.declarationFee }));
-    // deltaSign -1 here — same as buildSupplierStatement's own purchase loop (2026-09-14
-    // accounting fix). Declarer's own canonical foldDeclarerBalance (lib/declarers.ts) now uses
-    // the SAME sign relationship as Supplier's foldOpeningBalance: `balance = opening - fees +
-    // paid` (fees SUBTRACT, payments ADD), matching `opening - purchased + paid` exactly — a
-    // declaration charge is money the Declarer owes us, deepening the negative (see
-    // foldDeclarerBalance's own doc comment). Debit/credit COLUMN assignment stays the natural
-    // accounting reading (charge = debit, payment = credit) regardless — this file's own header
-    // comment establishes debit/credit as purely a display choice, decoupled from delta's sign.
-    const entries = splitEntriesByLines(lines, declTotal, {
-      date: p.date, reference: ref, description: `Declaration — ${p.supplier.name}`, kind: "goods", column: "debit", deltaSign: -1,
-      exchangeRate: p.exchangeRate, dualCurrency,
-    });
-    (p.currency === "USD" ? usdEntries : cdfEntries).push(...entries);
-    if (otherAmount !== 0) {
-      const otherEntry: Entry = {
-        date: p.date, reference: ref, description: `Declaration (${p.currency === "USD" ? "CDF" : "USD"} equivalent) — ${p.supplier.name}`,
-        debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: p.exchangeRate, dualCurrency,
-      };
-      (p.currency === "USD" ? cdfEntries : usdEntries).push(otherEntry);
+    for (const l of p.lines) {
+      if (!l.productId) continue;
+      (p.currency === "USD" ? usdEntries : cdfEntries).push({
+        date: p.date, reference: ref, description: `Goods Received (${p.supplier.name}) — ${l.productName}`,
+        debit: 0, credit: 0, delta: 0, kind: "settlement", exchangeRate: null,
+        productName: l.productName, quantity: l.quantity, unitValue: l.declarationFee,
+      });
     }
   }
 
@@ -615,36 +582,44 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
     }
   }
 
-  // Approved Dispatches (2026-09-19 fix — "Declarer Dispatch price missing") — one zero-delta
-  // informational row per line: the real quantity/unit price/goods-value/currency show up in the
-  // Qty/Unit Value/Debit columns (this file's own header comment establishes debit/credit as
-  // purely a DISPLAY choice, decoupled from delta — a Dispatch is shown under Debit for the same
-  // "goods movement" readability a Purchase/Branch Dispatch gets, per that comment), but `delta`
-  // stays 0 so it never touches the opening/closing balance: a Dispatch moves goods the Declarer
-  // already owns/was already charged for out of Declarer Stock into Central Stock, creating no
-  // new charge and settling nothing. Pushed into the LINE's own currency array (currency lives on
-  // DeclarerDispatchLine itself, not the dispatch header — unlike BranchGoodsSettlement — since a
-  // single dispatch can carry lines priced in different currencies). exchangeRate is always null
-  // — DeclarerDispatchLine has no rate column of its own, so the Rate/Equivalent columns correctly
-  // show "—" rather than a fabricated one. Deliberately typed `kind: "settlement"`, NOT `"goods"`
-  // — buildCurrencyStatement's own totalGoods/totalGoodsQuantity sum debit/quantity across every
-  // `"goods"`-kind row, which for Declarer means "declaration charges" (the purchase loop above);
-  // folding a Dispatch's debit/quantity into that same total would inflate "Declaration Charges"
-  // with goods that create no charge — same reasoning the multi-product Goods Settlement rows
-  // above already apply by using `"settlement"` instead of `"goods"` (totalSettlements only sums
-  // `credit`, so a `"settlement"`-kind row's `debit` is never summed anywhere).
+  // Approved Dispatches — each dispatched quantity at its declaration value: the charge (Debit) that reduces the balance, plus its equivalent in the other
+  // currency at the PURCHASE's own stored rate (never today's). Charges of one line with the same value / currency / rate are shown as one row.
   for (const d of declarer.dispatches) {
     stamp.begin(`dispatch:${d.id}`);
     if (d.date < from || d.date >= to) continue;
     const ref = declarerDispatchNumber(d.seq);
+    const unchargedRows: { currency: string; entry: Entry }[] = []; // pushed after every charged row, so a Summary row is led by the charge
     for (const l of d.lines) {
-      const entries = l.currency === "USD" ? usdEntries : cdfEntries;
-      entries.push({
-        date: d.date, reference: ref, description: `Goods Dispatched — ${l.product.name}`,
-        debit: l.quantity * l.unitCost, credit: 0, delta: 0, kind: "settlement", exchangeRate: null,
-        productName: l.product.name, quantity: l.quantity, unitValue: l.unitCost,
-      });
+      const groups = new Map<string, DeclarerCharge>();
+      for (const c of counted) {
+        if (c.lineId !== l.id) continue;
+        const k = `${c.currency}|${c.declarationFee}|${c.exchangeRate ?? ""}`;
+        const g = groups.get(k);
+        if (g) { g.quantity += c.quantity; g.amount += c.amount; } else groups.set(k, { ...c });
+      }
+      let charged = 0;
+      for (const c of groups.values()) {
+        charged += c.quantity;
+        const usd = c.currency === "USD";
+        const applied = applyCurrencySettlementDirection(usd ? 0 : c.amount, usd ? c.amount : 0, "both", c.exchangeRate);
+        const otherAmount = usd ? applied.cdf : applied.usd;
+        const dualCurrency = otherAmount !== 0;
+        (usd ? usdEntries : cdfEntries).push({
+          date: d.date, reference: ref, description: `Goods Dispatched — ${l.product.name}`, debit: c.amount, credit: 0, delta: -c.amount, kind: "goods",
+          exchangeRate: c.exchangeRate, dualCurrency, productName: l.product.name, quantity: c.quantity, unitValue: c.declarationFee,
+        });
+        if (dualCurrency) (usd ? cdfEntries : usdEntries).push({
+          date: d.date, reference: ref, description: `Goods Dispatched (${usd ? "CDF" : "USD"} equivalent) — ${l.product.name}`,
+          debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: c.exchangeRate, dualCurrency,
+        });
+      }
+      const uncharged = l.quantity - charged;
+      if (uncharged > 1e-9) unchargedRows.push({ currency: l.currency, entry: {
+        date: d.date, reference: ref, description: `Goods Dispatched (no declaration charge) — ${l.product.name}`,
+        debit: 0, credit: 0, delta: 0, kind: "settlement", exchangeRate: null, productName: l.product.name, quantity: uncharged,
+      } });
     }
+    for (const u of unchargedRows) (u.currency === "USD" ? usdEntries : cdfEntries).push(u.entry);
   }
 
   stamp.end();
@@ -658,7 +633,8 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, from: Date, 
 export async function getDeclarerStatement(input: { declarerId: string; from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<DeclarerStatement | null> {
   const declarer = await prisma.declarer.findUnique({ where: { id: input.declarerId }, include: DECLARER_INCLUDE });
   if (!declarer) return null;
-  return buildDeclarerStatement(declarer, input.from, input.to, input.currency, new Date());
+  const charges = await getDeclarerCharges([declarer.id]);
+  return buildDeclarerStatement(declarer, charges.get(declarer.id) ?? [], input.from, input.to, input.currency, new Date());
 }
 
 export type AllDeclarersStatement = { from: Date; to: Date; generatedAt: Date; declarers: DeclarerStatement[] };
@@ -669,7 +645,8 @@ export type AllDeclarersStatement = { from: Date; to: Date; generatedAt: Date; d
 export async function getAllDeclarersStatement(input: { from: Date; to: Date; currency?: "CDF" | "USD" }): Promise<AllDeclarersStatement> {
   const declarers = await prisma.declarer.findMany({ orderBy: { name: "asc" }, include: DECLARER_INCLUDE });
   const generatedAt = new Date();
-  return { from: input.from, to: input.to, generatedAt, declarers: declarers.map((d) => buildDeclarerStatement(d, input.from, input.to, input.currency, generatedAt)) };
+  const charges = await getDeclarerCharges(declarers.map((d) => d.id));
+  return { from: input.from, to: input.to, generatedAt, declarers: declarers.map((d) => buildDeclarerStatement(d, charges.get(d.id) ?? [], input.from, input.to, input.currency, generatedAt)) };
 }
 
 // ---- Customer Statement (2026-09-12, §13/§19) — same architecture as Supplier's own statement
@@ -885,6 +862,9 @@ const BRANCH_INCLUDE = {
   // statements (Credit on the FROM side, Debit on the TO side), same reference on each.
   transfersOut: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { toBranch: { select: { name: true } } } },
   transfersIn: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { fromBranch: { select: { name: true } } } },
+  // Supplier / Declarer payments attributed to this branch (2026-11-28) — they reduce what the branch owes (lib/metrics.ts's BRANCH_ATTRIBUTED_WHERE).
+  supplierPayments: { where: { status: "approved", affectsBranchBalance: true, kind: "payment" }, orderBy: { date: "asc" as const }, include: { supplier: { select: { name: true } } } },
+  declarerPayments: { where: { status: "approved", affectsBranchBalance: true }, orderBy: { date: "asc" as const }, include: { declarer: { select: { name: true } } } },
   goodsOpeningBalance: true,
 } as const;
 type BranchWithLedger = Prisma.BranchGetPayload<{ include: typeof BRANCH_INCLUDE }>;
@@ -903,6 +883,10 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     companyExpenses: eligibleSinceOpening(branchLedger.companyExpenses, branchLedger.goodsOpeningBalance),
     transfersOut: eligibleSinceOpening(branchLedger.transfersOut, branchLedger.goodsOpeningBalance),
     transfersIn: eligibleSinceOpening(branchLedger.transfersIn, branchLedger.goodsOpeningBalance),
+    attributed: eligibleSinceOpening([
+      ...branchLedger.supplierPayments.map((p) => ({ ...p, label: `Supplier Payment — ${p.supplier.name}` })),
+      ...branchLedger.declarerPayments.map((p) => ({ ...p, label: `Declarer Payment — ${p.declarer.name}` })),
+    ].sort((a, b) => a.date.getTime() - b.date.getTime()), branchLedger.goodsOpeningBalance),
   };
   // Account signs (lib/accountSigns.ts): Goods Dispatched +, Give Cash +, Expense +, Branch
   // Payment −, Goods Settlement −, Transfer out −, Transfer in + — positive = the branch owes
@@ -912,7 +896,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
   const openingRule = openingForStatement(branch.goodsOpeningBalance, from, to);
   const opening = foldBranchGoodsBalance(
     branch.goodsDispatches.filter((d) => d.date < from),
-    branch.payments.filter((p) => p.date < from),
+    [...branch.payments, ...branchAttributedRows(branch.attributed)].filter((p) => p.date < from),
     openingRule.opening,
     branch.branchGoodsSettlements.filter((s) => s.date < from),
     branch.cashGiven.filter((c) => c.date < from),
@@ -1030,6 +1014,17 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     const desc = `Branch-to-Branch Payment ← ${t.fromBranch.name}`;
     if (applied.cdf !== 0) cdfEntries.push({ date: t.date, reference: ref, description: t.amountCdf > 0 ? desc : `${desc} (CDF equivalent)`, debit: applied.cdf, credit: 0, delta: inSign * applied.cdf, kind: "goods", exchangeRate: t.exchangeRate, dualCurrency });
     if (applied.usd !== 0) usdEntries.push({ date: t.date, reference: ref, description: t.amountUsd > 0 ? desc : `${desc} (USD equivalent)`, debit: applied.usd, credit: 0, delta: inSign * applied.usd, kind: "goods", exchangeRate: t.exchangeRate, dualCurrency });
+  }
+  // A payment Faraj made to a Supplier / Declarer, attributed to this branch: shown under Credit, reduces what the branch owes, at the payment's own stored rate.
+  for (const p of branch.attributed) {
+    stamp.begin(`attributed:${p.id}`);
+    if (p.date < from || p.date >= to) continue;
+    const ref = p.referenceNumber || paymentNumber(p.seq);
+    const applied = applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, "both", p.exchangeRate);
+    const dualCurrency = applied.cdf !== 0 && applied.usd !== 0;
+    const sign = branchPaymentAccountSign("branch_to_us");
+    if (applied.cdf !== 0) cdfEntries.push({ date: p.date, reference: ref, description: p.amountCdf > 0 ? p.label : `${p.label} (CDF equivalent)`, debit: 0, credit: applied.cdf, delta: sign * applied.cdf, kind: "payment", exchangeRate: p.exchangeRate, dualCurrency });
+    if (applied.usd !== 0) usdEntries.push({ date: p.date, reference: ref, description: p.amountUsd > 0 ? p.label : `${p.label} (USD equivalent)`, debit: 0, credit: applied.usd, delta: sign * applied.usd, kind: "payment", exchangeRate: p.exchangeRate, dualCurrency });
   }
   for (const p of branch.payments) {
     stamp.begin(`payment:${p.id}`);

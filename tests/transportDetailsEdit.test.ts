@@ -33,9 +33,9 @@ describe("rules (pure)", () => {
   });
   test("source: the action writes ONLY transporterName / reference and is gated on suppliers:edit; the form sends only those fields; the immutable TR-number is never in the form", () => {
     const a = read("app/actions.ts"); const fn = a.slice(a.indexOf("export async function updateTransportDetails"), a.indexOf("export type TransportPaymentInput"));
-    assert.match(fn, /requirePermission\("suppliers", "edit"\)/); assert.match(fn, /const data: \{ transporterName\?: string; reference\?: string \} = \{\};/); assert.match(fn, /prisma\.transport\.update\(\{ where: \{ id: t\.id \}, data \}\)/); assert.match(fn, /await audit\(/);
-    assert.doesNotMatch(fn.slice(fn.indexOf("prisma.transport.update")), /amount:|currency:|date:|purchaseId:|dispatchId:|payments?:/, "the update data carries no financial or link field");
-    const ui = read("components/suppliers/TransportDetailModal.tsx"); assert.match(ui, /updateTransportDetails\(\{ id: detail\.id, \.\.\.\(detail\.nameEditable \? \{ transporterName: nameDraft \} : \{\}\), reference: refDraft \}\)/);
+    assert.match(fn, /requirePermission\("suppliers", "edit"\)/); assert.match(fn, /const data: \{ transporterName\?: string; reference\?: string \} = \{\};/); assert.match(fn, /tx\.transport\.update\(\{ where: \{ id: t\.id \}, data \}\)/); assert.match(fn, /await audit\(/);
+    assert.doesNotMatch(fn.slice(fn.indexOf("tx.transport.update")), /amount:|currency:|date:|purchaseId:|dispatchId:|payments?:/, "the update data carries no financial or link field");
+    const ui = read("components/suppliers/TransportDetailModal.tsx"); assert.match(ui, /updateTransportDetails\(\{ id: detail\.id, \.\.\.\(detail\.nameEditable \? \{ transporterName: nameDraft \} : \{\}\), reference: refDraft, \.\.\.\(driverOptions && !driverOptions\.blocked && driverDraft && driverDraft !== \(detail\.driverId \?\? ""\) \? \{ driverId: driverDraft \} : \{\}\) \}\)/);
   });
 });
 

@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 // workspace's own controls. The history links below open the branch's other existing lists.
 const LINKS = [
   { href: "/branch-manager/receive-goods", label: "Goods received", icon: "box" },
-  { href: "/branch-manager/payments", label: "Branch payments", icon: "coins" },
+  { href: "/branch-manager/payments", label: "Cash Collections", icon: "coins" },
   { href: "/branch-manager/goods-settlement", label: "Goods settlements", icon: "check" },
   { href: "/branch-manager/expense/report", label: "Branch expense report (informational)", icon: "file" },
   { href: "/branch-manager/transactions", label: "All transactions", icon: "transfer" },

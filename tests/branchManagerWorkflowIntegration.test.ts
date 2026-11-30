@@ -118,9 +118,9 @@ describe("1b. each tile opens the EXISTING form at once — autoOpen from ?new=1
   });
   test("the Branch Manager's payment form submits as \"Make Payment\"; Admin keeps \"Receive Payment\" — one shared form, one label prop, the same action underneath (2026-10-02)", () => {
     const form = read("components/branches/accounts/RecordBranchPaymentForm.tsx");
-    assert.match(form, /submitLabel = "Receive Payment"/, "the default is the Admin wording");
+    assert.match(form, /submitLabel = "Cash Collection"/, "the default is the Admin wording");
     assert.match(form, /editing \? "Save changes" : submitLabel\}<\/button>/, "the bottom submit button carries the context label");
-    assert.match(form, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Payment" : submitLabel\}/, "so does the form title (the workspace header, 2026-10-07)");
+    assert.match(form, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Cash Collection" : submitLabel\}/, "so does the form title (the workspace header, 2026-10-07)");
     assert.match(read("app/(app)/branch-manager/payments/page.tsx"), /<RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} autoOpen=\{autoOpen\} submitLabel="Make Payment" \/>/);
     assert.doesNotMatch(read("app/(app)/branches/accounts/payments/page.tsx"), /submitLabel|Make Payment/, "the Admin page passes nothing — it still reads Receive Payment");
     assert.doesNotMatch(form, /Receive Payment[^"]/, "no other hard-coded 'Receive Payment' wording remains in the form");

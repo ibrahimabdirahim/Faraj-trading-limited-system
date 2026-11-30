@@ -151,7 +151,7 @@ export const getDashboardOverview = cache(async (branchIds?: string[]): Promise<
   const named = (rows: { name: string; unconvertedCdf: number }[]) => rows.filter((r) => r.unconvertedCdf !== 0).map((r) => ({ name: r.name, cdf: r.unconvertedCdf }));
   const financialPosition = buildFinancialPositionUsd({
     financeRate,
-    cash: { usd: cashHist.generalReportUsd, unconvertedCdf: cashHist.valuation === "full" ? 0 : cashHist.balance.cdf + 0, fallbackItems: cashHist.fallback.length, unconvertedItems: cashHist.missing.length, fallbackUsd: cashHist.fallback.reduce((a, f) => a + f.usd, 0) },
+    cash: { usd: cashHist.generalReportUsd, unconvertedCdf: cashHist.valuation === "full" ? 0 : cashHist.balance.cdf + 0, fallbackItems: 0, unconvertedItems: cashHist.valuation === "full" ? 0 : 1, fallbackUsd: 0 },
     suppliers: { usd: suppliers.usd, unconvertedCdf: sumUnc(supplierBalances), accounts: named(supplierBalances) },
     branches: { usd: branches.usd, unconvertedCdf: sumUnc(branchBalances), accounts: named(branchBalances) },
     customers: { usd: customers.usd, unconvertedCdf: sumUnc(customerBalances), accounts: named(customerBalances) },

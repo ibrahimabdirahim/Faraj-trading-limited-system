@@ -12,6 +12,7 @@ import { applyCurrencySettlementDirection, type SettlementDirection } from "./cu
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel, unconvertedCdfNote } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
+import { cashAtHandUsd, cashAtHandNote } from "./cashAtHand";
 import { describeGeneralReportScope, generalReportBasisNote, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribution";
 import { centralLandedValue, centralTotal } from "./centralStockDisplay";
@@ -392,8 +393,11 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
     branchIds.add(branchId);
   }
   let paymentsCdf = 0, paymentsUsd = 0;
+  // "Paid to suppliers" counts every payment; the net CASH position only those paid from company cash (a branch-paid one moved none — lib/metrics.ts).
+  let branchPaidCdf = 0, branchPaidUsd = 0;
   for (const p of payments) {
     paymentsCdf += p.amountCdf; paymentsUsd += p.amountUsd;
+    if (p.affectsBranchBalance) { branchPaidCdf += p.amountCdf; branchPaidUsd += p.amountUsd; }
     transactionCount += 1;
   }
 
@@ -414,7 +418,7 @@ async function getReportSummaryMetrics(filters: ReportFilters): Promise<ReportSu
     totalExpensesCdf: expCdf, totalExpensesUsd: expUsd,
     totalSupplierPaymentsCdf: paymentsCdf, totalSupplierPaymentsUsd: paymentsUsd,
     totalConvertedToUsd: conversions.usd,
-    netCashPositionCdf: revenueCdf - paymentsCdf, netCashPositionUsd: revenueUsd - paymentsUsd,
+    netCashPositionCdf: revenueCdf - (paymentsCdf - branchPaidCdf), netCashPositionUsd: revenueUsd - (paymentsUsd - branchPaidUsd),
     transactionCount, branchCount: branchIds.size,
   };
 }
@@ -1758,18 +1762,8 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
   let noRateNote = "";
   if (isCanonical) {
     const h = await getCashHistorical();
-    // The two balances side by side, never combined; the General Report's Cash row is Native USD + the CDF ÷ its rate (own rate, else the labelled Finance fallback).
-    noRateNote = ` — Balances: ${money(h.balance.usd, "USD")} · ${money(h.balance.cdf, "CDF")}`;
-    if (h.fallback.length > 0) {
-      const fg = new Map<string, { n: number; cdf: number }>();
-      for (const m of h.fallback) { const g = fg.get(m.type) ?? { n: 0, cdf: 0 }; g.n++; g.cdf += m.cdf; fg.set(m.type, g); }
-      noRateNote += ` — Valued at the active Finance rate ${money(h.financeRate ?? 0, "CDF")} per $1 (FALLBACK — these CDF movements stored no rate of their own): ${[...fg].map(([type, g]) => `${type} ×${g.n} ${money(g.cdf, "CDF")}`).join(", ")}`;
-    }
-    if (h.missing.length > 0) {
-      const groups = new Map<string, { n: number; cdf: number }>();
-      for (const m of h.missing) { const g = groups.get(m.type) ?? { n: 0, cdf: 0 }; g.n++; g.cdf += m.cdf; groups.set(m.type, g); }
-      noRateNote += ` — CDF without a historical exchange rate, kept as CDF (net ${money(h.unconvertedCdf, "CDF")}); no Finance rate is set either, so the General Report shows the native USD balance only: ${[...groups].map(([type, g]) => `${type} ×${g.n} ${money(g.cdf, "CDF")}`).join(", ")}`;
-    }
+    // The two native balances, then the same Cash at Hand breakdown the Faraj General Report shows (lib/cashAtHand.ts).
+    noRateNote = ` — ${cashAtHandNote(cashAtHandUsd(h.balance, h.financeRate))}`;
   }
   const subtitle = isCanonical
     ? `${CASH_REPORT_CURRENT_LABEL} — Cash Window ${rangeLabel(labelFrom, to)}${noRateNote}`
@@ -1983,7 +1977,7 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
 async function buildDailyBranchStatement(branchId: string, from: Date, to: Date): Promise<BranchStatement | undefined> {
   if (addDays(from, 1).getTime() !== to.getTime()) return undefined;
 
-  const [branch, report, opening, dayPayments, receipts, conversionRows, conversionImpact, balances] = await Promise.all([
+  const [branch, report, opening, dayPayments, receipts, conversionRows, conversionImpact, balances, declarerPaid] = await Promise.all([
     prisma.branch.findUnique({ where: { id: branchId } }),
     // createdBy/approvedBy only ever need .name below.
     prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: { select: { name: true } }, approvedBy: { select: { name: true } } } }),
@@ -1994,6 +1988,7 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
     prisma.currencyConversion.findMany({ where: { date: { gte: from, lt: to }, status: "approved", deletedAt: null }, include: { createdBy: { select: { name: true } } }, orderBy: { date: "asc" } }),
     getCurrencyConversionCashImpact(from, to),
     getSuppliersWithBalances(),
+    prisma.declarerPayment.findMany({ where: { branchId, date: from, status: "approved", affectsBranchBalance: true }, include: { declarer: { select: { name: true } } }, orderBy: { seq: "asc" } }),
   ]);
   if (!branch) return undefined;
 
@@ -2003,12 +1998,14 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
   const payCdf = dayPayments.reduce((a, p) => a + p.amountCdf, 0);
   const payUsd = dayPayments.reduce((a, p) => a + p.amountUsd, 0);
   const cashCdf = report?.cashCdf ?? 0, cashUsd = report?.cashUsd ?? 0;
-  // Supplier Payments never come out of this branch's own cash (see branchRunningBalanceBefore's
-  // comment) — excluded from the branch's own net/closing balance, same treatment as Currency
-  // Conversions below. Branch Expenses (expCdf/expUsd) are EXCLUDED here too (2026-09-22 "Branch
+  // Only BRANCH-PAID payments (paid with this branch's money — see branchRunningBalanceBefore) come out of this branch's cash; a Supplier Payment made from company cash
+  // is shown for context and excluded, same treatment as Currency Conversions below. Branch Expenses (expCdf/expUsd) are EXCLUDED here too (2026-09-22 "Branch
   // Expenses must be reporting-only") — they're the branch's own reported spending, not a real
   // cash outflow, so they must never reduce this branch-day's net/closing cash.
-  const netCdf = cashCdf, netUsd = cashUsd;
+  const sumOf = (list: { amountCdf: number; amountUsd: number }[]) => list.reduce((a, p) => ({ cdf: a.cdf + p.amountCdf, usd: a.usd + p.amountUsd }), { cdf: 0, usd: 0 });
+  const supplierByBranch = sumOf(dayPayments.filter((p) => p.affectsBranchBalance)), supplierByCompany = sumOf(dayPayments.filter((p) => !p.affectsBranchBalance));
+  const declarerByBranch = sumOf(declarerPaid);
+  const netCdf = cashCdf - supplierByBranch.cdf - declarerByBranch.cdf, netUsd = cashUsd - supplierByBranch.usd - declarerByBranch.usd;
   const closingCdf = opening.cdf + netCdf, closingUsd = opening.usd + netUsd;
 
   const expenses: StatementSection = {
@@ -2059,14 +2056,16 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
       ["Opening Balance", opening.cdf, opening.usd],
       ["Cash Collected", cashCdf, cashUsd],
       // All three shown for context only, none included in the Closing Balance total below:
-      // Supplier Payments are always disbursed from Head Office's central cash (never this
+      // Company-paid Supplier Payments come from Head Office's central cash (never this
       // branch's own collected cash) and Currency Conversions are company-wide — neither is
       // attributable to this one branch (see BranchStatement's conversionsCdf/conversionsUsd doc
       // comment, and branchRunningBalanceBefore's comment, for why). Branch Expenses are the
       // branch's own reported spending, not a real cash outflow (2026-09-22 "Branch Expenses must
       // be reporting-only").
       ["Branch Expenses Reported (not in total — reporting only)", -expCdf, -expUsd],
-      ["Supplier Payments (not in total)", -payCdf, -payUsd],
+      ...(dayPayments.some((p) => p.affectsBranchBalance) ? [["Supplier Payments paid by this branch", -supplierByBranch.cdf, -supplierByBranch.usd]] : []),
+      ...declarerPaid.map((p) => [`Declarer Payment paid by this branch — ${p.declarer.name}`, -p.amountCdf, -p.amountUsd]),
+      ["Supplier Payments (not in total)", -supplierByCompany.cdf, -supplierByCompany.usd],
       ["Currency Conversions (not in total)", conversionImpact.cdf, conversionImpact.usd],
     ],
     totals: ["Closing Balance", closingCdf, closingUsd],
@@ -2077,7 +2076,7 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
   // submitted), each expense line, each supplier payment, each goods-received line — matching
   // the same "count every record" convention getReportSummaryMetrics uses for its own
   // transactionCount.
-  const transactionCount = (report ? 1 : 0) + expenseLines.length + dayPayments.length + receipts.length;
+  const transactionCount = (report ? 1 : 0) + expenseLines.length + dayPayments.length + declarerPaid.length + receipts.length;
 
   return {
     branchName: branch.name,

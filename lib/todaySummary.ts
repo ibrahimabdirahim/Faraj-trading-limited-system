@@ -319,9 +319,9 @@ export function formatTodaySummary(data: TodaySummaryData): string {
   }
 
   if (data.branchPayments) {
-    out.push(`## 💵 Branch Payments`);
+    out.push(`## 💵 Cash Collections`);
     if (data.branchPayments.count === 0) {
-      out.push("No branch payments recorded today.");
+      out.push("No cash collections recorded today.");
     } else {
       out.push(line("Payments", String(data.branchPayments.count)));
       if (data.branchPayments.totalCdf) out.push(line("CDF", fmt(data.branchPayments.totalCdf)));

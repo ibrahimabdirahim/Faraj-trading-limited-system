@@ -31,7 +31,8 @@ before(async () => {
   const prod = await prisma.product.create({ data: { name: `${tag} prod`, currency: "CDF", baseCost: 1, unit: "u", status: "Active" } }); ids.prod = prod.id;
   const sup = await prisma.supplier.create({ data: { name: `${tag} sup` } }); ids.sup = sup.id;
   const dd = await prisma.declarerDispatch.create({ data: { declarerId: decl.id, driverId: drv.id, driverName: drv.name, driverNo: drv.driverNo, date: new Date("2026-11-10"), status: "approved", locked: true, exchangeRate: 2350, lines: { create: [{ productId: prod.id, quantity: 10, unitCost: 1, currency: "CDF", transportCost: 913_000 }] } } as never }); ids.dd = dd.id;
-  const usd = await prisma.transport.create({ data: { dispatchId: dd.id, transporterName: "", amount: 913_000, currency: "USD", date: new Date("2026-11-10"), lineAllocated: true } }); ids.usd = usd.id; seqs.usd = usd.seq;
+  // A creation instant of its own (2026-11-29): the report finds the "original" entry as any Transport audit event within 5 s of the row, so a just-run test's entries must not fall in that window.
+  const usd = await prisma.transport.create({ data: { dispatchId: dd.id, transporterName: "", amount: 913_000, currency: "USD", date: new Date("2026-11-10"), lineAllocated: true, createdAt: new Date("2020-01-01T00:00:00.000Z") } }); ids.usd = usd.id; seqs.usd = usd.seq;
   await prisma.auditLog.create({ data: { action: "create", entity: "Transport", detail: `Transport cost recorded (from product lines) — no transporter · $913,000.00 ${tag}`, createdAt: new Date(usd.createdAt.getTime() + 40) } });
   await prisma.transportPayment.create({ data: { transportId: usd.id, amount: 913_000, currency: "USD", date: new Date("2026-11-11"), status: "approved", approvedAt: new Date() } });
   await prisma.auditLog.create({ data: { action: "approve", entity: "TransportPayment", detail: `Transport payment approved — ${drv.name} (TR-${1000 + usd.seq}) · $913,000.00 · 11 Nov 2026 ${tag}` } });

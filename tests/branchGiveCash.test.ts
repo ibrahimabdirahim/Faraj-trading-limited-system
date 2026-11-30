@@ -162,7 +162,7 @@ describe("company cash: Give Cash is an outflow, Branch Payment an inflow", () =
     // universe by construction. In that ledger Give Cash is an OUT row and a Branch Payment an IN row.
     assert.match(metrics, /const \{ cdf, usd \} = await getCashAtHand\(\);/);
     assert.match(metrics, /type: "Give Cash", description: `Cash Given to Branch — \$\{g\.branch\.name\}`,\n\s+inCdf: 0, outCdf: g\.amountCdf, inUsd: 0, outUsd: g\.amountUsd,/);
-    assert.match(metrics, /type: "Branch Payment", description: `Cash from Branch — \$\{bp\.branch\.name\}`,\n\s+inCdf: bp\.amountCdf, outCdf: 0, inUsd: bp\.amountUsd, outUsd: 0,/, "Branch Payments are still an inflow");
+    assert.match(metrics, /type: "Branch Payment", description: `Cash Collection — \$\{bp\.branch\.name\}`,\n\s+inCdf: bp\.amountCdf, outCdf: 0, inUsd: bp\.amountUsd, outUsd: 0,/, "Branch Payments are still an inflow");
     const total = metrics.slice(metrics.indexOf("export const getBranchCashGivenTotal"));
     assert.match(total.slice(0, total.indexOf("\n});")), /prisma\.branchCashGiven\.aggregate\(\{ where: \{ status: "approved" \}, _sum: \{ amountCdf: true, amountUsd: true \} \}\)/);
   });
@@ -251,7 +251,7 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
   test("the page shows both actions, gated by the same create permission, and lists Give Cash in its own tab", () => {
     // 2026-09-22: Branch Payment | Give Cash are two switchable tabs (PaymentsTypeSwitch), each
     // owning its own action button — no longer two buttons in the head and two stacked tables.
-    assert.match(page, /key: "branch-payment", label: "Branch Payment",\n\s+action: canCreate \? <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} \/> : null,/);
+    assert.match(page, /key: "branch-payment", label: "Cash Collection",\n\s+action: canCreate \? <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} \/> : null,/);
     assert.match(page, /key: "give-cash", label: "Give Cash",\n\s+action: canCreate \? <RecordBranchPaymentForm branches=\{branches\} tz=\{tz\} mode="give-cash" \/> : null,/);
     // 2026-09-22 "Branch Payment vs Give Cash — completely separate lists": BranchCashGivenTable
     // now gets the same branches/canExport it needs for its own Branch filter and export toolbar
@@ -263,8 +263,8 @@ describe("UI: one form, two modes; Branch Payment unchanged", () => {
   test("Give Cash mode: its own title, button, labels, preview and action; payment mode is exactly what it was", () => {
     assert.match(form, /mode = "payment"/);
     // 2026-10-02: the non-Give-Cash label is the context's `submitLabel` (default "Receive Payment" — Admin unchanged; Branch Manager passes "Make Payment").
-    assert.match(form, /submitLabel = "Receive Payment"/);
-    assert.match(form, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Payment" : submitLabel\}/); // the workspace header (FormWorkspace) carries the title, 2026-10-07
+    assert.match(form, /submitLabel = "Cash Collection"/);
+    assert.match(form, /title=\{giveCash \? \(editing \? "Edit Give Cash" : "Give Cash"\) : editing \? "Edit Cash Collection" : submitLabel\}/); // the workspace header (FormWorkspace) carries the title, 2026-10-07
     assert.match(form, /\{saving \? "Saving…" : giveCash \? \(editing \? "Save changes" : "Give Cash"\) : editing \? "Save changes" : submitLabel\}/);
     assert.match(form, /giveCash \? "Balance After Give Cash \(CDF\)" : "Balance After Payment \(CDF\)"/);
     assert.match(form, /giveCash \? "Amount Given \(CDF\)" : "Amount Received \(CDF\)"/);
@@ -364,7 +364,7 @@ describe("2026-09-22: Branch Payment and Give Cash — completely separate lists
     // callback and Print from the on-screen DOM — so a table only needs ONE server call wired into
     // ONE ExportToolbar to guarantee all four formats agree with the screen and with each other.
     assert.match(paymentsTable, /fetchAllExportRows = \(\) => getBranchPaymentsExportData\(/, "Branch Payment export re-reads via the canonical action, not the loaded page(s)");
-    assert.match(paymentsTable, /<ExportToolbar filename="branch-payments" title="Branch Payments" columns=\{exportColumns\} rows=\{exportRows\} fetchRows=\{fetchAllExportRows\} \/>/);
+    assert.match(paymentsTable, /<ExportToolbar filename="cash-collections" title="Cash Collections" columns=\{exportColumns\} rows=\{exportRows\} fetchRows=\{fetchAllExportRows\} \/>/);
     assert.match(cashGivenTable, /fetchAllExportRows = \(\) => getBranchCashGivenExportData\(/, "Give Cash export re-reads via its own canonical action, not the loaded page(s)");
     assert.match(cashGivenTable, /<ExportToolbar filename="branch-cash-given" title="Cash Given to Branches" columns=\{exportColumns\} rows=\{exportRows\} fetchRows=\{fetchAllExportRows\} \/>/);
     // The two exports can never accidentally read each other's data — different action names,

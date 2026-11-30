@@ -7,6 +7,8 @@ import PageHeader from "@/components/shared/PageHeader";
 import Icon from "@/components/shared/Icon";
 import AccessDenied from "@/components/shared/AccessDenied";
 import StockAdjustmentsTable, { type StockAdjustmentRow } from "@/components/inventory/StockAdjustmentsTable";
+import { lastPurchasePrice } from "@/lib/lastPurchasePrice";
+import { parseBusinessDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -27,13 +29,27 @@ export default async function StockAdjustmentsPage() {
     take: 1000,
   });
 
-  const rows: StockAdjustmentRow[] = movements.map((m) => ({
+  // A row saved without a value shows quantity × the product's most recent purchase price on or before the adjustment (lib/lastPurchasePrice.ts) — display only, nothing is stored.
+  const unvalued = movements.filter((m) => m.value == null);
+  const priceLines = unvalued.length === 0 ? [] : await prisma.supplierPurchaseLine.findMany({
+    where: { productId: { in: [...new Set(unvalued.flatMap((m) => (m.productId ? [m.productId] : [])))] }, unitCost: { gt: 0 }, purchase: { voidedAt: null } },
+    select: { productId: true, unitCost: true, purchase: { select: { declarerId: true, date: true, createdAt: true, currency: true, exchangeRate: true } } },
+  });
+  const points = priceLines.map((l) => ({ productId: l.productId as string, unitCost: l.unitCost, ...l.purchase }));
+
+  const rows: StockAdjustmentRow[] = movements.map((m) => {
+    const date = storedDateToBusinessDate(m.date, tz);
+    const last = m.value == null && m.productId ? lastPurchasePrice(points, m.productId, parseBusinessDate(date)) : null;
+    return {
     // An adjustment's `date` is the INSTANT it was made (see storedDateToBusinessDate) — read in
     // the business timezone, never with UTC getters: one made at 00:30 CAT on the 6th is stored as
     // the 5th 22:30 UTC and must list, filter and export as the 6th.
-    id: m.id, date: storedDateToBusinessDate(m.date, tz), branchName: m.branch.name, productName: m.product?.name ?? "—",
-    quantity: m.quantity, value: m.value, currency: m.currency, exchangeRate: m.exchangeRate, note: m.note,
-  }));
+    id: m.id, date, branchName: m.branch.name, productName: m.product?.name ?? "—",
+    quantity: m.quantity, note: m.note,
+    value: last ? Math.abs(m.quantity) * last.unitCost : m.value, currency: last ? last.currency : m.currency, exchangeRate: last ? last.exchangeRate : m.exchangeRate,
+    lastPurchaseUnitPrice: last?.unitCost ?? null,
+    };
+  });
 
   return (
     <>

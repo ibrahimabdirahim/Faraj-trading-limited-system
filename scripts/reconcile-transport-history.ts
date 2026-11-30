@@ -29,7 +29,7 @@
 // Usage:  npx tsx scripts/reconcile-transport-history.ts          (summary + every finding)
 //         npx tsx scripts/reconcile-transport-history.ts --json   (machine-readable)
 import { prisma } from "../lib/db";
-import { getTransportPayableRows, foldTransportTotals, getTransportOpeningBalances, foldTransportByDriver, applyDriverOpeningBalance, dispatchDriverSnapshot, getDriverOtherPayments, foldDriverOtherPayments } from "../lib/transport";
+import { getTransportPayableRows, foldTransportTotals, getTransportOpeningBalances, foldTransportByDriver, applyDriverOpeningBalance, dispatchDriverSnapshot, getDriverOtherPayments, foldDriverOtherPayments, isApprovedTransportPayment } from "../lib/transport";
 import { lineTransportFromPerUnit, lineTransportPerUnit } from "../lib/lineTransport";
 import { getDrivers } from "../lib/drivers";
 import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "../lib/distribution";
@@ -48,7 +48,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   const note = (check: string, severity: Finding["severity"], detail: string) => findings.push({ check, severity, detail });
 
   const [transports, purchaseLines, dispatchLines, dispatches, drivers, openings, payments, otherPaymentCount] = await Promise.all([
-    prisma.transport.findMany({ select: { id: true, seq: true, purchaseId: true, dispatchId: true, lineAllocated: true, amount: true, currency: true, transporterName: true, dispatch: { select: { status: true } }, payments: { select: { amount: true } } } }),
+    prisma.transport.findMany({ select: { id: true, seq: true, purchaseId: true, dispatchId: true, lineAllocated: true, amount: true, currency: true, transporterName: true, dispatch: { select: { status: true } }, payments: { select: { amount: true, status: true } } } }),
     prisma.supplierPurchaseLine.findMany({ select: { purchaseId: true, quantity: true, transportCost: true, purchase: { select: { voidedAt: true } } } }),
     prisma.declarerDispatchLine.findMany({ select: { dispatchId: true, quantity: true, transportCost: true } }),
     prisma.declarerDispatch.findMany({ select: { id: true, driverId: true, driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } }),
@@ -93,7 +93,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   counts.t3UnlinkedStandalone = orphans.filter((t) => !t.lineAllocated).length;
   counts.t3UnlinkedLineAllocated = orphans.filter((t) => t.lineAllocated).length;
   for (const t of orphans) {
-    const paid = t.payments.reduce((a, p) => a + p.amount, 0);
+    const paid = t.payments.filter(isApprovedTransportPayment).reduce((a, p) => a + p.amount, 0); // approved only; a pending payment has paid nothing
     if (t.lineAllocated) note("T3", "error", `TR-${1000 + t.seq} (${t.id}) is line-allocated but has no source — impossible through the app; investigate`);
     else note("T3", "warn", `TR-${1000 + t.seq} (${t.id}): standalone obligation ${t.amount} ${t.currency}, paid ${paid}, outstanding ${round2(t.amount - paid)} — source deleted after it was recorded (SetNull); shown as "Unlinked (source deleted)"; review, never auto-corrected`);
   }
@@ -149,7 +149,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   for (const cur of ["CDF", "USD"] as const) {
     // a pending dispatch's transport is not an obligation yet (APPROVED_SOURCE_WHERE, lib/transport.ts)
     const raw = transports.filter((t) => t.currency === cur && (!t.dispatch || t.dispatch.status === "approved"));
-    const rawCost = raw.reduce((a, t) => a + t.amount, 0), rawPaid = raw.reduce((a, t) => a + t.payments.reduce((x, p) => x + p.amount, 0), 0);
+    const rawCost = raw.reduce((a, t) => a + t.amount, 0), rawPaid = raw.reduce((a, t) => a + t.payments.filter(isApprovedTransportPayment).reduce((x, p) => x + p.amount, 0), 0);
     const t = totals.find((x) => x.currency === cur);
     if ((raw.length > 0 || t) && (!t || !near(t.transportCost, rawCost) || !near(t.paid, rawPaid))) { t8Mismatch++; note("T8", "error", `${cur}: foldTransportTotals cost/paid ${t?.transportCost}/${t?.paid} ≠ raw ${rawCost}/${rawPaid}`); }
   }

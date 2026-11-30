@@ -224,7 +224,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
   );
 
   if (rows.length === 0) {
-    return <EmptyState icon="coins" title="No branch payments yet" description="Record a payment from a branch to reduce its outstanding balance." />;
+    return <EmptyState icon="coins" title="No cash collections yet" description="Record cash collected from a branch to reduce its outstanding balance." />;
   }
 
   const active = !!(q || from || to || status !== "all" || branchId !== "all");
@@ -253,7 +253,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
             <EntityFilter value={status} onChange={(v) => setFilter("status", v)} allLabel="Any status" options={[{ value: "approved", label: "Approved" }, { value: "pending", label: "Pending" }]} />
           </div>
           {active && <button className="btn" onClick={resetFilters}><Icon name="x" size={14} className="ico" />Reset filters</button>}
-          {canExport && <ExportToolbar filename="branch-payments" title="Branch Payments" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
+          {canExport && <ExportToolbar filename="cash-collections" title="Cash Collections" columns={exportColumns} rows={exportRows} fetchRows={fetchAllExportRows} />}
         </div>
       </div>
       {sorted.length === 0 ? (
@@ -292,7 +292,7 @@ export default function BranchPaymentsTable({ rows: initialRows, branches, canEd
                   </td>
                   <td className="t-sub">{r.isReference ? "—" : (r.referenceNumber || "—")}</td>
                   <td><StatusBadge status={r.status} tone={r.status === "approved" ? "locked" : "pending"} label={r.status === "approved" ? "Approved" : "Pending"} /></td>
-                  <td className="t-sub" title={r.isReference ? "A Daily Report with no Branch Payment behind it, shown here for visibility only — never a transaction; edit/approve it from Daily Reports" : r.reportingStatus ? "This payment was recorded through its branch's Daily Report — the Daily Report references this one transaction, it is not a second one" : "Not part of any Daily Report"}>
+                  <td className="t-sub" title={r.isReference ? "A Daily Report with no Cash Collection behind it, shown here for visibility only — never a transaction; edit/approve it from Daily Reports" : r.reportingStatus ? "This payment was recorded through its branch's Daily Report — the Daily Report references this one transaction, it is not a second one" : "Not part of any Daily Report"}>
                     {r.isReference ? "Daily Report only (no payment)" : r.reportingStatus === "approved" ? "Via Daily Report · Approved" : r.reportingStatus === "pending" ? "Via Daily Report · Pending" : "—"}
                   </td>
                   <td className="t-sub">{r.createdByName}</td>

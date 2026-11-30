@@ -111,7 +111,7 @@ describe("the $944.34 reconciliation — one valuation, two moments", () => {
     await prisma.declarerOpeningStock.create({ data: { declarerId: q, productId: p6.id, quantity: 5, unitCost: 0, currency: "CDF", date: D("2026-02-01") } });   // uncosted: counted, not valued
     await buy(q, p5, "2026-03-08", 20, 100, "CDF", 2300);
     await prisma.declarerStockAdjustment.create({ data: { declarerId: q, productId: p5.id, quantity: -2, quantityBefore: 20, quantityAfter: 18, reason: "test", date: D("2026-03-09") } });   // −2 off the oldest layer
-    await prisma.declarerStockAdjustment.create({ data: { declarerId: q, productId: p5.id, quantity: 4, quantityBefore: 18, quantityAfter: 22, reason: "test", date: D("2026-03-10") } });  // +4: no cost source
+    await prisma.declarerStockAdjustment.create({ data: { declarerId: q, productId: p5.id, quantity: 4, quantityBefore: 18, quantityAfter: 22, reason: "test", date: D("2026-03-10") } });  // +4: costed at the last purchase (100 FC)
     const after = await snapshot(); assertOneValuation(after, "after");
     const gs = after.groups.find((x) => x.declarerId === s)!, gq = after.groups.find((x) => x.declarerId === q)!; const row = (g: typeof gs, id: string) => g.rows.find((x) => x.productId === id);
     near(row(gs, p1.id)!.quantity, 70); near(declarerRowValueIn(row(gs, p1.id)!, "CDF").value!, 70 * 1_200); near(declarerRowValueIn(row(gs, p1.id)!, "USD").value!, (70 * 1_200) / 2300, 1e-9);
@@ -119,10 +119,10 @@ describe("the $944.34 reconciliation — one valuation, two moments", () => {
     near(row(gq, p3.id)!.quantity, 40, 0); near(declarerRowValueIn(row(gq, p3.id)!, "USD").value!, 40); near(declarerRowValueIn(row(gq, p3.id)!, "CDF").value!, 96_000);   // pending dispatch not counted
     const open = row(gq, p4.id)!; near(open.quantity, 10, 0); assert.equal(open.unknownCostQuantity, 0); near(declarerRowValueIn(open, "CDF").value!, 7_000); near(declarerRowValueIn(open, "USD").value!, 7_000 / 2300, 1e-9);
     const unc = row(gq, p6.id)!; near(unc.quantity, 5, 0); assert.equal(unc.unknownCostQuantity, 5, "uncosted opening units are counted and named, never valued"); near(declarerRowValueIn(unc, "CDF").value!, 0); near(declarerRowValueIn(unc, "USD").value!, 0);
-    const adj = row(gq, p5.id)!; near(adj.quantity, 22, 0); assert.equal(adj.unknownCostQuantity, 4); near(declarerRowValueIn(adj, "CDF").value!, 18 * 100); near(declarerRowValueIn(adj, "USD").value!, 1_800 / 2300, 1e-9);
+    const adj = row(gq, p5.id)!; near(adj.quantity, 22, 0); assert.equal(adj.unknownCostQuantity, 0); near(declarerRowValueIn(adj, "CDF").value!, 22 * 100); near(declarerRowValueIn(adj, "USD").value!, 2_200 / 2300, 1e-9);
     // declarer totals add up to the grand total; product totals add up to the declarer totals
     for (const c of ["USD", "CDF"] as const) { const sumDecl = after.groups.filter((g) => g.valueIn[c].complete).reduce((a, g) => a + g.valueIn[c].total, 0); near(sumDecl, after.inv[c], 1e-6); for (const g of [gs, gq]) near(g.rows.reduce((a, r) => a + (declarerRowValueIn(r, c).value ?? 0), 0), g.valueIn[c].total, 1e-6); }
-    const dUsd = 70 * 1_200 / 2300 + 40 + 7_000 / 2300 + 1_800 / 2300, dCdf = 84_000 + 96_000 + 7_000 + 1_800;
+    const dUsd = 70 * 1_200 / 2300 + 40 + 7_000 / 2300 + 2_200 / 2300, dCdf = 84_000 + 96_000 + 7_000 + 2_200;
     near(after.inv.USD - before.inv.USD, dUsd, 1e-6); near(after.inv.CDF - before.inv.CDF, dCdf, 1e-4);
   });
 

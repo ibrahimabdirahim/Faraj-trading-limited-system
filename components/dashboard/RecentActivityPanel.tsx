@@ -12,7 +12,7 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 const ENTITY_LABEL: Record<string, string> = {
-  BranchPayment: "Branch Payment", SupplierPayment: "Supplier Payment", CustomerPayment: "Customer Payment",
+  BranchPayment: "Cash Collection", SupplierPayment: "Supplier Payment", CustomerPayment: "Customer Payment",
   DeclarerPayment: "Declarer Payment", SupplierPurchase: "Purchase", CustomerSale: "Customer Sale",
   DeclarerDispatch: "Declarer Dispatch", BranchGoodsDispatch: "Branch Goods Dispatch",
   DailyReport: "Daily Report", CompanyExpense: "Expense",

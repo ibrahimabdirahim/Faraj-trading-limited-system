@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 
 export default async function BranchPaymentsPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
-  if (!allowed) return <AccessDenied module="Branch Payments" />;
+  if (!allowed) return <AccessDenied module="Cash Collection" />;
   // canApprove was previously missing entirely from this page — BranchPaymentsTable's own
   // "Approve" action was silently gated on canEdit instead (2026-09-14 root-cause fix, see that
   // component's own comment). A role with "branches:approve" but not "branches:edit" (or vice
@@ -62,7 +62,7 @@ export default async function BranchPaymentsPage() {
   return (
     <>
       <div className="page-head">
-        <div><div className="page-title">Branch Payments</div></div>
+        <div><div className="page-title">Cash Collection</div></div>
       </div>
       <BranchAccountsTabs />
       {/* Branch Payment | Give Cash (2026-09-22) — two switchable tabs instead of two tables stacked
@@ -74,7 +74,7 @@ export default async function BranchPaymentsPage() {
         unmountInactive idPrefix="branch-payments" label="Branch transaction type"
         tabs={[
           {
-            key: "branch-payment", label: "Branch Payment",
+            key: "branch-payment", label: "Cash Collection",
             action: canCreate ? <RecordBranchPaymentForm branches={branches} tz={tz} /> : null,
             panel: <BranchPaymentsTable rows={rows} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} canExport={canExport} tz={tz} />,
           },

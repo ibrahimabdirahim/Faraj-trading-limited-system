@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { branchKindLabel } from "@/lib/branchKindLabel";
 import Icon from "@/components/shared/Icon";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { fmt, fmtDate } from "@/lib/format";
@@ -25,7 +26,7 @@ export default function BranchRecentTransactions({ transactions }: { transaction
                 return (
                   <tr key={`${r.kind}-${r.id}`}>
                     <td className="num">{fmtDate(r.date)}</td>
-                    <td><span className={`bm-tx-ico tone-${s.tone}`}><Icon name={s.icon} size={12} /></span>{r.kind}</td>
+                    <td><span className={`bm-tx-ico tone-${s.tone}`}><Icon name={s.icon} size={12} /></span>{branchKindLabel(r.kind)}</td>
                     <td className="t-sub" style={{ fontFamily: "var(--mono)" }}>{r.reference}</td>
                     <td className="num">{r.amountCdf ? `${fmt(r.amountCdf)} CDF` : ""}{r.amountCdf && r.amountUsd ? " + " : ""}{r.amountUsd ? `$${fmt(r.amountUsd, 2)}` : ""}{!r.amountCdf && !r.amountUsd ? "—" : ""}</td>
                     <td><StatusBadge status={r.statusTone} tone={r.statusTone} label={r.status} /></td>

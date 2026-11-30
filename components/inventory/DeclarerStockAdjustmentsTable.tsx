@@ -6,11 +6,13 @@ import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
-import { fmtDate, fmtQty, declarerStockAdjustmentNumber } from "@/lib/format";
+import { fmtDate, fmtQty, declarerStockAdjustmentNumber, money, unitMoney } from "@/lib/format";
 
 export type DeclarerStockAdjustmentRow = {
   id: string; seq: number; date: string; declarerName: string; productName: string; unit: string;
   quantity: number; quantityBefore: number; quantityAfter: number; reason: string; notes: string; createdByName: string;
+  // The product's last purchase price on or before the adjustment (2026-11-28) — null = no purchase price recorded.
+  unitPrice?: number | null; priceCurrency?: string | null;
 };
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
@@ -33,8 +35,8 @@ export default function DeclarerStockAdjustmentsTable({ rows, canExport }: { row
   const { sorted, sortKey, sortDir, toggleSort } = useSortableRows(filtered, SORTERS, { key: "date", dir: "desc" });
   const h = makeSortableHeader(sortKey, sortDir, (k) => toggleSort(k as never));
 
-  const exportColumns = ["Adjustment #", "Date", "Declarer", "Product", "Type", "Quantity", "Before", "After", "Reason", "Notes", "By"];
-  const exportRows = sorted.map((r) => [declarerStockAdjustmentNumber(r.seq), fmtDate(r.date), r.declarerName, r.productName, r.quantity >= 0 ? "Increase" : "Decrease", r.quantity, r.quantityBefore, r.quantityAfter, r.reason, r.notes || "—", r.createdByName]);
+  const exportColumns = ["Adjustment #", "Date", "Declarer", "Product", "Type", "Quantity", "Before", "After", "Last Purchase Price", "Value", "Currency", "Reason", "Notes", "By"];
+  const exportRows = sorted.map((r) => [declarerStockAdjustmentNumber(r.seq), fmtDate(r.date), r.declarerName, r.productName, r.quantity >= 0 ? "Increase" : "Decrease", r.quantity, r.quantityBefore, r.quantityAfter, r.unitPrice ?? "No purchase price", r.unitPrice != null ? Math.abs(r.quantity) * r.unitPrice : "—", r.priceCurrency ?? "—", r.reason, r.notes || "—", r.createdByName]);
 
   if (rows.length === 0) return <EmptyState icon="transfer" title="No Declarer Stock adjustments yet" description="Use Stock Adjustment on the Declarer Stock card to correct a declarer's counted quantity or record damaged/lost goods." />;
   return (
@@ -49,7 +51,7 @@ export default function DeclarerStockAdjustmentsTable({ rows, canExport }: { row
       {sorted.length === 0 ? <EmptyState icon="search" title="No adjustments match these filters" /> : (
         <div className="card table-wrap">
           <table>
-            <thead><tr>{h("Adjustment #", "seq")}{h("Date", "date")}{h("Declarer", "declarer")}{h("Product", "product")}{h("Type", "type")}{h("Quantity", "qty", "num")}{h("Before", "before", "num")}{h("After", "after", "num")}{h("Reason", "reason")}<th>Notes</th>{h("By", "user")}</tr></thead>
+            <thead><tr>{h("Adjustment #", "seq")}{h("Date", "date")}{h("Declarer", "declarer")}{h("Product", "product")}{h("Type", "type")}{h("Quantity", "qty", "num")}{h("Before", "before", "num")}{h("After", "after", "num")}<th className="num">Last Purchase Price</th><th className="num">Value</th>{h("Reason", "reason")}<th>Notes</th>{h("By", "user")}</tr></thead>
             <tbody>
               {sorted.map((r) => (
                 <tr key={r.id}>
@@ -61,6 +63,8 @@ export default function DeclarerStockAdjustmentsTable({ rows, canExport }: { row
                   <td className="num">{r.quantity > 0 ? "+" : ""}{fmtQty(r.quantity)} {r.unit}</td>
                   <td className="num">{fmtQty(r.quantityBefore)}</td>
                   <td className="num">{fmtQty(r.quantityAfter)}</td>
+                  <td className="num">{r.unitPrice != null && r.priceCurrency ? unitMoney(r.unitPrice, r.priceCurrency as "CDF" | "USD") : <span className="t-sub">No purchase price</span>}</td>
+                  <td className="num">{r.unitPrice != null && r.priceCurrency ? money(Math.abs(r.quantity) * r.unitPrice, r.priceCurrency as "CDF" | "USD") : "—"}</td>
                   <td>{r.reason}</td>
                   <td className="t-sub" style={{ whiteSpace: "pre-wrap", maxWidth: 280 }}>{r.notes || "—"}</td>
                   <td className="t-sub">{r.createdByName}</td>

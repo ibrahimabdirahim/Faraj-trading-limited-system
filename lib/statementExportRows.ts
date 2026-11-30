@@ -146,7 +146,7 @@ function buildReferenceRow(entityName: string, primaryCurrency: "CDF" | "USD", o
   const convertedAmount = r.exchangeRate ? convertOneWay(originalAmount, otherStatement.currency, r.exchangeRate) : null;
   return {
     kind: "data", entityName, date: fmtDate(r.date), reference: r.reference,
-    description: convertedAmount !== null ? `${r.description} (converted)` : `${r.description} (${otherStatement.currency} — no recorded rate)`,
+    description: !originalAmount ? r.description : convertedAmount !== null ? `${r.description} (converted)` : `${r.description} (${otherStatement.currency} — no recorded rate)`,
     currency: primaryCurrency,
     qty: r.quantity != null ? fmtQty(r.quantity) : "—", qtyValue: r.quantity ?? null,
     // The unit value stays in the transaction's OWN currency (money() names it) — never converted, never blanked.

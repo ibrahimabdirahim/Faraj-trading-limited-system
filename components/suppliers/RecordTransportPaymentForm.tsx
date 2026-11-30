@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createTransportPayment, updateTransportPayment } from "@/app/actions";
+import { createTransportPayment, updateTransportPayment, getTransportDriverOptionsAction } from "@/app/actions";
 import { todayInZone, money } from "@/lib/format";
 import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -45,6 +45,20 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
   const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
+  // Edit mode only: the registered drivers and whether this record's driver may be changed (decided by the server, which re-checks on save).
+  const [drivers, setDrivers] = useState<Awaited<ReturnType<typeof getTransportDriverOptionsAction>> | null>(null);
+  const [driverId, setDriverId] = useState("");
+  function openEditor() {
+    setOpen(true);
+    if (!payment) return;
+    setDrivers(null); setDriverId("");
+    getTransportDriverOptionsAction(transportId)
+      .then((d) => { setDrivers(d); setDriverId(d.currentDriverId ?? ""); })
+      .catch(() => setDrivers({ blocked: "Drivers could not be loaded. Close and open the form again to change the driver.", drivers: [], currentDriverId: null, dispatchNumber: null, transportNumbers: [] }));
+  }
+  const canPickDriver = !!drivers && !drivers.blocked;
+  const driverChanged = canPickDriver && !!driverId && driverId !== (drivers.currentDriverId ?? "");
+  const pickedName = driverChanged ? drivers.drivers.find((d) => d.id === driverId)?.name : undefined;
 
   function reset() {
     if (payment) return;
@@ -64,7 +78,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     setSaving(true);
     try {
       const res = payment
-        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum })
+        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, ...(driverChanged ? { driverId } : {}) })
         : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum });
       if (!res.ok) { setError(res.error ?? "Could not save payment."); return; }
       setOpen(false);
@@ -83,7 +97,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   return (
     <>
       {editing
-        ? <button type="button" className="icon-btn" title="Edit" aria-label="Edit" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+        ? <button type="button" className="icon-btn" title="Edit" aria-label="Edit" onClick={openEditor}><Icon name="edit" size={15} /></button>
         : <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>{buttonLabel}</button>}
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -93,8 +107,18 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
             <div className="modal-body">
               <div className="review-block" style={{ marginBottom: 16 }}>
                 <div className="review-line"><span className="rl">Transport obligation</span><span className="rv" style={{ fontFamily: "var(--mono)" }}>{transportNumber(transportSeq)}</span></div>
-                {driverName && <div className="review-line"><span className="rl">Driver</span><span className="rv">{driverName}{driverNo ? <span className="t-sub" style={{ marginLeft: 6, fontFamily: "var(--mono)" }}>{driverNo}</span> : null}</span></div>}
-                <div className="review-line"><span className="rl">Transporter</span><span className="rv">{transporterName}</span></div>
+                {!editing && driverName && <div className="review-line"><span className="rl">Driver</span><span className="rv">{driverName}{driverNo ? <span className="t-sub" style={{ marginLeft: 6, fontFamily: "var(--mono)" }}>{driverNo}</span> : null}</span></div>}
+                {editing && <div className="review-line"><span className="rl">Driver</span><span className="rv">{canPickDriver
+                  ? <select className="field" value={driverId} onChange={(e) => setDriverId(e.target.value)} aria-label="Driver" data-testid="payment-driver">
+                      {!drivers.currentDriverId && <option value="">{driverName ? `${driverName} (not linked)` : "Select driver…"}</option>}
+                      {drivers.drivers.map((d) => <option key={d.id} value={d.id}>{d.name}{d.driverNo ? ` (${d.driverNo})` : ""}</option>)}
+                    </select>
+                  : drivers ? (driverName || "—") : "Loading…"}</span></div>}
+                {editing && canPickDriver && <div className="t-sub" style={{ fontSize: 12, padding: "4px 0" }} data-testid="payment-driver-note">This changes the driver on dispatch {drivers.dispatchNumber}, so it applies to all of its transport ({drivers.transportNumbers.join(", ")}) and their payments, including approved ones. Amounts and company totals do not change. “Other” driver payments and driver opening balances stay where they are.</div>}
+                {editing && drivers?.blocked && <div className="t-sub" style={{ fontSize: 12, padding: "4px 0" }} data-testid="payment-driver-locked">{drivers.blocked}</div>}
+                {pickedName
+                  ? <div className="review-line"><span className="rl">Transporter</span><span className="rv">{pickedName}</span></div>
+                  : <div className="review-line"><span className="rl">Transporter</span><span className="rv">{transporterName}</span></div>}
                 <div className="review-line"><span className="rl">Transport cost</span><span className="rv num">{money(transportCost, currency)}</span></div>
                 <div className="review-line"><span className="rl">Already paid</span><span className="rv num">{money(paidSoFar, currency)}</span></div>
                 <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>

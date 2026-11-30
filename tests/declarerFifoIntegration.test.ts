@@ -156,18 +156,18 @@ describe("FIFO on real records — quantities, layers, costs", () => {
     assert.equal(after.priceSet?.unitCost, 999, "still recorded and shown as a reference");
   });
 
-  test("11 + 12 + 13 opening stock is the oldest layer; a positive adjustment adds units with NO cost source (counted, flagged, never valued); a negative adjustment consumes by FIFO", async (t) => {
+  test("11 + 12 + 13 opening stock is the oldest layer; a positive adjustment is costed at the last purchase price (2026-11-28); a negative adjustment consumes by FIFO", async (t) => {
     if (!ready) return t.skip(skip);
     const w = await world(); const p = await w.mk("USD");
     await prisma.declarerOpeningStock.create({ data: { declarerId: w.declarer, productId: p.id, quantity: 50, unitCost: 8, currency: "USD", goodsValue: 400, exchangeRate: 2300, date: D("2026-01-01") } });
     await buy(w.declarer, p, "2026-09-01", 50, 12, "USD", 2300);
     await prisma.declarerStockAdjustment.create({ data: { declarerId: w.declarer, productId: p.id, quantity: 5, quantityBefore: 100, quantityAfter: 105, reason: "Physical count correction", notes: "", date: D("2026-10-01") } });
     let r = (await row(w.declarer, p.id))!;
-    assert.deepEqual([r.quantity, r.unknownCostQuantity, r.stockValue], [105, 5, 50 * 8 + 50 * 12], "the 5 added units are counted, not valued");
+    assert.deepEqual([r.quantity, r.unknownCostQuantity, r.stockValue], [105, 0, 50 * 8 + 50 * 12 + 5 * 12], "the 5 added units are valued at the last purchase ($12)");
     await prisma.declarerStockAdjustment.create({ data: { declarerId: w.declarer, productId: p.id, quantity: -60, quantityBefore: 105, quantityAfter: 45, reason: "Damaged goods", notes: "", date: D("2026-10-02") } });
     r = (await row(w.declarer, p.id))!;
     assert.deepEqual(r.layers.map((l) => [l.kind, l.remaining]), [["purchase", 40], ["adjustment", 5]], "−60 took the opening layer (50 @ $8) then 10 of the purchase — oldest first");
-    assert.deepEqual([r.quantity, r.stockValue, r.unitCost], [45, 40 * 12, 12]);
+    assert.deepEqual([r.quantity, r.stockValue, r.unitCost], [45, 45 * 12, 12]);
   });
 
   test("13b an Opening Goods row saved with NO cost (0) is counted and flagged, never valued and never given a cost", async (t) => {

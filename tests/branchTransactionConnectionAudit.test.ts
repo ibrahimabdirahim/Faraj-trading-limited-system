@@ -174,6 +174,11 @@ describe("§11/§12 READ-ONLY RECONCILIATION over the real production branches",
         inn: eligibleSinceOpening(await prisma.branchToBranchPayment.findMany({ where: { toBranchId: b.id, status: "approved" } }), opening),
         // Expense Settlement (2026-09-27): approved expenses saved under the branch-balance rule.
         expenses: eligibleSinceOpening(await prisma.companyExpense.findMany({ where: { branchId: b.id, status: "approved", affectsBranchBalance: true } }), opening),
+        // Branch-paid Supplier / Declarer payments (2026-11-29): paid with this branch's money, so each reduces what it owes.
+        branchPaid: eligibleSinceOpening([
+          ...await prisma.supplierPayment.findMany({ where: { branchId: b.id, status: "approved", affectsBranchBalance: true, kind: "payment" } }),
+          ...await prisma.declarerPayment.findMany({ where: { branchId: b.id, status: "approved", affectsBranchBalance: true } }),
+        ], opening),
       };
       const conv = (cdf: number, usd: number, rate: number | null) => applyCurrencySettlementDirection(cdf, usd, "both", rate).cdf;
       const openingCdf = opening ? (opening.convention === "legacy" ? storedOpeningBalanceSign() : 1) * opening.amountCdf : 0;
@@ -184,7 +189,8 @@ describe("§11/§12 READ-ONLY RECONCILIATION over the real production branches",
         + rows.paid.reduce((a, p) => a + branchPaymentAccountSign(p.flowDirection) * applyCurrencySettlementDirection(p.amountCdf, p.amountUsd, p.settlementDirection as "both", p.exchangeRate).cdf, 0)
         + branchGoodsSettlementAccountSign() * rows.settled.reduce((a, s) => a + conv(s.amountCdf || (s.currency === "CDF" ? s.totalValue : 0), s.amountUsd || (s.currency === "USD" ? s.totalValue : 0), s.exchangeRate), 0)
         - rows.out.reduce((a, x) => a + conv(x.amountCdf, x.amountUsd, x.exchangeRate), 0)
-        + rows.inn.reduce((a, x) => a + conv(x.amountCdf, x.amountUsd, x.exchangeRate), 0);
+        + rows.inn.reduce((a, x) => a + conv(x.amountCdf, x.amountUsd, x.exchangeRate), 0)
+        + branchPaymentAccountSign("branch_to_us") * rows.branchPaid.reduce((a, p) => a + conv(p.amountCdf, p.amountUsd, p.exchangeRate), 0);
       const fold = await getBranchGoodsBalanceOnly(b.id);
       const stmt = (await getBranchStatement({ branchId: b.id, from: D("2000-01-01"), to: D("2100-01-01"), currency: "CDF" }))!.statements[0];
       const detail = await getBranchGoodsDetail(b.id);

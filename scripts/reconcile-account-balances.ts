@@ -118,7 +118,7 @@ function reportPair(table: { columns: string[]; rows: (string | number)[][] }, r
 
 export async function reconcileBranches(): Promise<AccountCheck[]> {
   const [branches, list, report] = await Promise.all([
-    prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: { where: { status: "approved" } }, companyExpenses: { where: { status: "approved", affectsBranchBalance: true } } } }),
+    prisma.branch.findMany({ where: { type: "branch" }, include: { goodsOpeningBalance: true, goodsDispatches: { where: { status: "approved" } }, payments: { where: { status: "approved" } }, branchGoodsSettlements: { where: { status: "approved" } }, cashGiven: { where: { status: "approved" } }, companyExpenses: { where: { status: "approved", affectsBranchBalance: true } }, supplierPayments: { where: { status: "approved", affectsBranchBalance: true, kind: "payment" } }, declarerPayments: { where: { status: "approved", affectsBranchBalance: true } } } }),
     getBranchesWithGoodsBalances(undefined, undefined, true), branchSettlementTable({ includeInactive: true }),
   ]);
   const out: AccountCheck[] = [];
@@ -137,6 +137,7 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
     // this reconciliation compares like with like and the repair report shows the before/after.
     for (const p of counted(b.payments)) add(convert(p.amountCdf, p.amountUsd, (p.settlementDirection ?? "none") as "none", p.exchangeRate), branchPaymentAccountSign(p.flowDirection));
     for (const g of counted(b.branchGoodsSettlements)) add(settlementAmounts(g), branchGoodsSettlementAccountSign()); // Goods Settlement = −
+    for (const p of counted([...b.supplierPayments, ...b.declarerPayments])) add(convert(p.amountCdf, p.amountUsd, "both", p.exchangeRate), branchPaymentAccountSign("branch_to_us")); // payment attributed to the branch = −
     const l = list.find((x) => x.id === b.id);
     const single = await getBranchGoodsBalanceOnly(b.id);
     const stmt = await getBranchStatement({ branchId: b.id, from: FAR_PAST, to: FAR_FUTURE });
@@ -144,7 +145,7 @@ export async function reconcileBranches(): Promise<AccountCheck[]> {
     const last = (rows: { balanceAfter: number }[]) => (rows.length ? rows[rows.length - 1].balanceAfter : 0);
     const rowIndex = report.rowIds?.indexOf(b.id) ?? -1;
     const check: AccountCheck = {
-      kind: "branch", id: b.id, name: b.name, transactions: b.goodsDispatches.length + b.payments.length + b.branchGoodsSettlements.length + b.cashGiven.length + b.companyExpenses.length, expected: bal, mismatches: [],
+      kind: "branch", id: b.id, name: b.name, transactions: b.goodsDispatches.length + b.payments.length + b.branchGoodsSettlements.length + b.cashGiven.length + b.companyExpenses.length + b.supplierPayments.length + b.declarerPayments.length, expected: bal, mismatches: [],
       sources: {
         "account list": l ? { cdf: l.balanceCdf, usd: l.balanceUsd } : null,
         "single-account reader": { cdf: single.balanceCdf, usd: single.balanceUsd },

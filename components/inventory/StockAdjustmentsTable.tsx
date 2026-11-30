@@ -6,12 +6,14 @@ import SortableHeader, { makeSortableHeader } from "@/components/shared/Sortable
 import ExportToolbar from "@/components/shared/ExportToolbar";
 import { useUrlFilters } from "@/lib/useUrlFilters";
 import { useSortableRows } from "@/lib/useSortableRows";
-import { fmtDate, fmt, fmtQty } from "@/lib/format";
+import { fmtDate, fmt, fmtQty, unitMoney } from "@/lib/format";
 import { convertOneWay } from "@/lib/currencySettlementMath";
 
 export type StockAdjustmentRow = {
   id: string; date: string; branchName: string; productName: string; quantity: number;
   value: number | null; currency: string | null; exchangeRate: number | null; note: string;
+  // Set when the row stored no value: its value is quantity × this last purchase price (2026-11-28).
+  lastPurchaseUnitPrice?: number | null;
 };
 
 const FILTER_DEFAULTS = { q: "", from: "", to: "" };
@@ -49,13 +51,13 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
   // Exchange Rate/Equivalent are purely informational — the transaction's own snapshotted rate,
   // "—" when none was recorded (most rows, since Value/Currency are optional on Stock
   // Adjustment). Quantity itself is entirely unaffected — this table never recalculates it.
-  const exportColumns = ["Date", "Branch", "Product", "Type", "Quantity", "Value", "Currency", "Exchange Rate", "Equivalent", "Note"];
+  const exportColumns = ["Date", "Branch", "Product", "Type", "Quantity", "Value", "Currency", "Value Basis", "Exchange Rate", "Equivalent", "Note"];
   const exportRows = sorted.map((r) => {
     const equivalent = r.value != null && r.currency && r.exchangeRate ? convertOneWay(r.value, r.currency as "CDF" | "USD", r.exchangeRate) : null;
     const otherCurrency = r.currency === "USD" ? "CDF" : "USD";
     return [
       fmtDate(r.date), r.branchName, r.productName, r.quantity >= 0 ? "Increase" : "Decrease", r.quantity,
-      r.value ?? "—", r.currency ?? "—", r.exchangeRate ?? "—",
+      r.value ?? "—", r.currency ?? "—", r.lastPurchaseUnitPrice != null ? `Last purchase price ${r.lastPurchaseUnitPrice}` : r.value != null ? "Entered" : "No purchase price", r.exchangeRate ?? "—",
       equivalent !== null ? `${otherCurrency} ${equivalent.toLocaleString()}` : "—", r.note || "—",
     ];
   });
@@ -95,7 +97,7 @@ export default function StockAdjustmentsTable({ rows, canExport }: { rows: Stock
                     <td className="t-name">{r.productName}</td>
                     <td>{r.quantity >= 0 ? "Increase" : "Decrease"}</td>
                     <td className="num">{fmtQty(Math.abs(r.quantity))}</td>
-                    <td className="num">{r.value != null && r.currency ? `${fmt(r.value)} ${r.currency}` : "—"}</td>
+                    <td className="num">{r.value != null && r.currency ? `${fmt(r.value)} ${r.currency}` : <span className="t-sub">No purchase price</span>}{r.lastPurchaseUnitPrice != null && r.currency && <span className="valuation-note">at last purchase price {unitMoney(r.lastPurchaseUnitPrice, r.currency as "CDF" | "USD")}</span>}</td>
                     <td className="num">{r.exchangeRate ? fmt(r.exchangeRate) : "—"}</td>
                     <td className="num">{equivalent !== null ? `${otherCurrency} ${fmt(equivalent)}` : "—"}</td>
                     <td>{r.note || "—"}</td>

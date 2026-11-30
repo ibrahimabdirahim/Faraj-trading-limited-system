@@ -61,7 +61,7 @@ function detail(opts: {
   return {
     id: "b1", name: "Test Branch", manager: "",
     balanceCdf: 0, balanceUsd: 0,
-    cashGiven: [], expenses: [],
+    cashGiven: [], expenses: [], attributedPayments: [],
     openingCdf: opts.openingCdf ?? 0, openingUsd: opts.openingUsd ?? 0,
     openingEffectiveDate: "2026-01-01", openingNote: "",
     dispatches: opts.dispatches ?? [],

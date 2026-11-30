@@ -2182,6 +2182,10 @@ model DeclarerPayment {
   // transaction by default, not branch-scoped).
   branchId        String?
   branch          Branch?           @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  // BRANCH-PAID PAYMENT (owner decision 2026-11-29): true = paid with the selected branch's money — once approved it REDUCES that branch's outstanding balance
+  // (foldBranchGoodsBalance, via lib/metrics.ts's branchAttributedRows) and moves NO company cash (left out of getCashLedger / Available Cash).
+  // false = paid from company cash, the branch (if any) only a label — every payment saved before this rule keeps that, so no historical balance moves.
+  affectsBranchBalance Boolean @default(false)
   createdAt       DateTime          @default(now())
 
   @@index([declarerId])
@@ -2369,6 +2373,10 @@ model SupplierPayment {
   // so this is optional.
   branchId        String?
   branch          Branch?   @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  // BRANCH-PAID PAYMENT (owner decision 2026-11-29): true = paid with the selected branch's money — once approved it REDUCES that branch's outstanding balance
+  // (foldBranchGoodsBalance, via lib/metrics.ts's branchAttributedRows) and moves NO company cash (left out of getCashLedger / Available Cash).
+  // false = paid from company cash, the branch (if any) only a label — every payment saved before this rule keeps that, so no historical balance moves.
+  affectsBranchBalance Boolean @default(false)
   createdAt       DateTime  @default(now())
 
   // getSupplierPaymentsTotal filters on exactly this pair (status always, date for "today").

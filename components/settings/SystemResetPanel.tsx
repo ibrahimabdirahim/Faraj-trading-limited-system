@@ -61,7 +61,7 @@ export default function SystemResetPanel({ preview }: { preview: SystemResetPrev
       <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "4px 0 14px" }}>
         Permanently deletes every Daily Report, Stock Receipt, Stock Movement, Inventory Valuation, Distribution,
         Goods Received, Supplier Purchase, Supplier Payment, Supplier Goods Settlement, Company Expense,
-        Monthly Branch Profit record, Currency Conversion, Currency Settlement, Branch Goods Dispatch, Branch Payment,
+        Monthly Branch Profit record, Currency Conversion, Currency Settlement, Branch Goods Dispatch, Cash Collection,
         Task, Goal, Generated Report, Saved Statement, Notification and AI feedback entry, and zeroes every Opening
         Cash Balance, Branch Opening Balance, Branch Goods Opening Balance and Supplier Opening Balance (the records
         themselves are kept, only the amounts clear). Branches, Products, Categories, Suppliers, Expense Categories,
@@ -85,7 +85,7 @@ export default function SystemResetPanel({ preview }: { preview: SystemResetPrev
         <div>Currency Conversions: <b>{preview.currencyConversions}</b></div>
         <div>Currency Settlements: <b>{preview.currencySettlements}</b></div>
         <div>Branch Goods Dispatches: <b>{preview.branchGoodsDispatches}</b></div>
-        <div>Branch Payments: <b>{preview.branchPayments}</b></div>
+        <div>Cash Collections: <b>{preview.branchPayments}</b></div>
         <div>Tasks: <b>{preview.tasks}</b></div>
         <div>Goals: <b>{preview.goals}</b></div>
         <div>AI Feedback entries: <b>{preview.aiFeedback}</b></div>

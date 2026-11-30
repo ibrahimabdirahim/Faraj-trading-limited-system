@@ -18,12 +18,14 @@ before(async () => {
 });
 after(async () => { await prisma.$disconnect(); });
 
-test("Declarer Stock quantity per declarer/product = Opening Goods + live purchase lines − approved dispatches (raw SQL)", async (t) => {
+test("Declarer Stock quantity per declarer/product = Opening Goods + live purchase lines − approved dispatches ± adjustments (raw SQL)", async (t) => {
   if (!ok) return t.skip(why);
   const exp = new Map<string, number>(); const add = (k: string, v: number) => exp.set(k, (exp.get(k) ?? 0) + v);
   for (const r of await q<{ d: string; p: string; s: unknown }>(`select "declarerId" d, "productId" p, sum(quantity) s from "DeclarerOpeningStock" group by 1,2`)) add(`${r.d}|${r.p}`, n(r.s));
   for (const r of await q<{ d: string; p: string; s: unknown }>(`select sp."declarerId" d, l."productId" p, sum(l.quantity) s from "SupplierPurchaseLine" l join "SupplierPurchase" sp on sp.id=l."purchaseId" where sp."declarerId" is not null and sp."voidedAt" is null and l."productId" is not null group by 1,2`)) add(`${r.d}|${r.p}`, n(r.s));
   for (const r of await q<{ d: string; p: string; s: unknown }>(`select dd."declarerId" d, l."productId" p, sum(l.quantity) s from "DeclarerDispatchLine" l join "DeclarerDispatch" dd on dd.id=l."dispatchId" where dd.status='approved' group by 1,2`)) add(`${r.d}|${r.p}`, -n(r.s));
+  // Declarer Stock Adjustments (2026-11-02) are part of the quantity: stored signed (+ adds, − removes), effective immediately.
+  for (const r of await q<{ d: string; p: string; s: unknown }>(`select "declarerId" d, "productId" p, sum(quantity) s from "DeclarerStockAdjustment" group by 1,2`)) add(`${r.d}|${r.p}`, n(r.s));
   const ids = (await q<{ id: string }>(`select id from "Declarer"`)).map((d) => d.id);
   const app = await getDeclarerStockMap(ids);
   for (const id of ids) {

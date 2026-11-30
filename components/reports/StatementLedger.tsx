@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import UnitValueEquivalent from "@/components/shared/UnitValueEquivalent";
 import Icon from "@/components/shared/Icon";
 import StatementHeader from "./StatementHeader";
@@ -58,9 +59,11 @@ function StatementSummaryCards({ kind, statement, previousConvention }: { kind: 
           ]
         : kind === "declarer"
           ? [
-              { label: "Declaration Charges", value: statement.totalGoods },
-              { label: "Payments", value: statement.totalPayments },
+              // Same card order and set as the Supplier Statement (2026-11-29).
               { label: "Outstanding", value: statement.closingBalance, caption: previousConvention ? "As issued (previous convention)" : outstandingCaption(kind, statement.closingBalance) },
+              { label: "Declaration Charges", value: statement.totalGoods },
+              { label: "Total Payments", value: statement.totalPayments },
+              { label: "Opening Balance", value: statement.openingBalance },
             ]
           : [
               { label: "Outstanding", value: statement.closingBalance, caption: previousConvention ? "As issued (previous convention)" : outstandingCaption(kind, statement.closingBalance) },
@@ -85,6 +88,22 @@ function StatementSummaryCards({ kind, statement, previousConvention }: { kind: 
   );
 }
 
+// Declarer ledger widths (px). `base` fits each column title on one line; a column grows only when a value in it is longer. Description takes what is left.
+const DECLARER_BASE_WIDTHS: (number | null)[] = [100, 104, null, 60, 196, 120, 110, 144, 70, 112, 124];
+const DECLARER_DESCRIPTION_FLOOR = 160; // fits "DESCRIPTION / GOODS" on one line
+function declarerColumnWidths(rows: LedgerRow[]): { widths: (number | null)[]; minWidth: number } {
+  const longest = DECLARER_BASE_WIDTHS.map(() => 0);
+  const see = (i: number, text: string) => { longest[i] = Math.max(longest[i], text.length); };
+  for (const r of rows) {
+    if (r.kind === "data") [r.date, r.reference, "", r.qty, r.unitValue, r.debit, r.credit, r.original, r.rate, r.equivalent, r.balance].forEach((t, i) => see(i, t));
+    else if (r.kind === "totals") { see(3, r.totalQty); r.byCurrency.forEach((c) => { see(5, c.totalDebit); see(6, c.totalCredit); }); }
+    else if (r.kind === "closing") r.byCurrency.forEach((c) => see(10, c.closing));
+  }
+  // ~7.2px per character at the table's 13px bold figures, plus the cell padding. Date, Qty and Rate always fit their base width.
+  const widths = DECLARER_BASE_WIDTHS.map((base, i) => (base === null ? null : i === 0 || i === 3 || i === 8 ? base : Math.max(base, Math.ceil(longest[i] * 7.2) + 30)));
+  return { widths, minWidth: widths.reduce<number>((a, v) => a + (v ?? 0), 0) + DECLARER_DESCRIPTION_FLOOR };
+}
+
 // One continuous professional accounting ledger table, rows built by lib/statementExportRows.ts
 // so this component, the PDF, and the Excel export can never disagree about what a row looks
 // like. A statement is always entirely ONE currency (no more mixed "Both Currencies" table) —
@@ -95,8 +114,12 @@ function StatementSummaryCards({ kind, statement, previousConvention }: { kind: 
 // through this exact same component (just one entry in `entities`), so all four modes (All
 // Suppliers/One Supplier/All Branches/One Branch) look and behave identically.
 function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: string }) {
+  // Declarer Statement only (2026-11-29): its own column widths, grown to the longest value shown so a very large amount or a long reference never
+  // spills into the next column. Every other statement keeps the fixed widths below, untouched.
+  const declarer = entityLabel === "Declarer" ? declarerColumnWidths(rows) : null;
+  const w = (i: number, standard: number) => ({ width: declarer ? declarer.widths[i] ?? undefined : standard });
   return (
-    <div className="statement-ledger-section">
+    <div className={declarer ? "statement-ledger-section statement-ledger-declarer" : "statement-ledger-section"} style={declarer ? ({ "--declarer-ledger-min": `${declarer.minWidth}px` } as CSSProperties) : undefined}>
       <div className="table-wrap">
         <table className="statement-ledger-table">
           {/* Fixed per-column minimum widths (paired with table-layout:fixed in globals.css) so a
@@ -108,20 +131,20 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
               every column at its floor and the section's own overflow-x:auto (.table-wrap) takes
               over instead of squeezing anything below readable. */}
           <colgroup>
-            <col style={{ width: 100 }} />
-            <col style={{ width: 110 }} />
+            <col style={w(0, 100)} />
+            <col style={w(1, 110)} />
             <col />
-            <col style={{ width: 60 }} />
-            <col style={{ width: 110 }} />
-            <col style={{ width: 130 }} />
-            <col style={{ width: 130 }} />
-            <col style={{ width: 140 }} />
-            <col style={{ width: 80 }} />
-            <col style={{ width: 150 }} />
-            <col style={{ width: 140 }} />
+            <col style={w(3, 60)} />
+            <col style={w(4, 110)} />
+            <col style={w(5, 130)} />
+            <col style={w(6, 130)} />
+            <col style={w(7, 140)} />
+            <col style={w(8, 80)} />
+            <col style={w(9, 150)} />
+            <col style={w(10, 140)} />
           </colgroup>
           <thead>
-            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>Unit Value</th><th>Debit</th><th>Credit</th><th>Original Amount</th><th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
+            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>{entityLabel === "Declarer" ? "Declaration Value / Unit" : "Unit Value"}</th><th>Debit</th><th>Credit</th><th>Original Amount</th><th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
           </thead>
           <tbody>
             {rows.map((r, i) => {

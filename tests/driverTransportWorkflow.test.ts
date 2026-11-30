@@ -310,8 +310,8 @@ describe("historical attribution audit (2026-09-25): the dispatch's driver SNAPS
       assert.equal(await prisma.transport.count({ where: { dispatchId: d.id } }), 3, "no duplicate");
       assert.equal((await prisma.transportPayment.findUniqueOrThrow({ where: { id: payment.id } })).transportId, d.transportId);
       const cashAfter = (await getCashLedger({})).filter((e) => e.type === "Transport Payment" && e.description.includes(transportNumber(paidRow.seq)));
-      assert.deepEqual(cashAfter.map((e) => [e.outCdf, e.description]), cashBefore.map((e) => [e.outCdf, e.description]), "Cash Flow amount and description unchanged by the hand-over");
-      assert.match(cashAfter[0].description, /Cash to Transporter — Not assigned \(TR-/, "Cash Flow deliberately prints the RECORDED transporter snapshot (empty for a dispatch's line transport) — pre-existing, pinned elsewhere, not the resolved driver");
+      assert.deepEqual(cashAfter.map((e) => e.outCdf), cashBefore.map((e) => e.outCdf), "Cash Flow amount unchanged by the hand-over");
+      assert.doesNotMatch(cashAfter[0].description, /Not assigned/); assert.ok(cashAfter[0].description !== cashBefore[0].description && /Cash to Transporter — .+ \(TR-/.test(cashAfter[0].description), "2026-11-28: Cash Flow names the linked dispatch's driver");
       void third;
     });
   });

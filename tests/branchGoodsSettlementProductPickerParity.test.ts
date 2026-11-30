@@ -63,8 +63,8 @@ describe("Branch Goods Settlement's product picker now uses the same ProductQuic
   test("the same columns as Supplier Goods Settlement's own 'Goods Taken' table (PRODUCT/DESCRIPTION, QTY, UNIT VALUE, TOTAL) — since 2026-10-07 on the lined transaction-form grid every Branch form uses", () => {
     assert.match(branchFormSrc, /<table className="txf-table txf-table-sm">/);
     assert.match(branchFormSrc, /<th>Product \/ Description<\/th>\s*<th className="num" style=\{\{ width: 110 \}\}>Return Qty<\/th>\s*<th className="num" style=\{\{ width: 170 \}\}>Unit Value \(\{currencyLabel\}\)<\/th>\s*<th className="num" style=\{\{ width: 140 \}\}>Total \(\{currencyLabel\}\)<\/th>/);
-    assert.match(supplierFormSrc, /className="gs-line-row gs-line-head"/);
-    assert.match(supplierFormSrc, /<div>PRODUCT<\/div><div>QTY<\/div><div>UNIT VALUE \(\{lineCurrency\}\)<\/div><div>TOTAL<\/div><div \/>/, "the supplier table keeps its own columns — the two still read the same");
+    assert.match(supplierFormSrc, /<table className="txf-table txf-table-sm">/, "2026-11-28: the Purchase form's own product table");
+    assert.match(supplierFormSrc, /<th>Product<\/th><th className="num" style=\{\{ width: 90 \}\}>Qty<\/th><th className="num" style=\{\{ width: 160 \}\}>Unit Value \(\{lineCurrency\}\)<\/th><th className="num" style=\{\{ width: 110 \}\}>Total<\/th>/, "Product, Qty, Unit Value and Total at the Purchase form's column widths");
   });
 
   test("same product-search placeholder as Supplier Goods Settlement/Branch Goods Dispatch", () => {

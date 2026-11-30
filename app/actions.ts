@@ -10,7 +10,7 @@ import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpenin
 import { canExportReports } from "@/lib/permissionTypes";
 import { getReportTable, reportRequiredModule, parseReportFilters, canAccessReportExport, resolveReportBranchFilters, ReportBranchAccessError, type ReportFilters } from "@/lib/reports";
 import { saveGeneratedReport, softDeleteGeneratedReport } from "@/lib/reportHistory";
-import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, BRANCH_EXPENSE_FOLD_WHERE, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
+import { getBranchDetail as fetchBranchDetail, getSupplierDetail as getSupplierDetailData, getSupplierIdsWithBalance, getSupplierBalanceOnly, getAvailableCash, getOverallCashCollected, getBranchGoodsBalanceOnly, getBranchGoodsDetail, getSuppliersWithBalances, getLowStockProducts, startOfToday, addDays, foldBranchGoodsBalance, BRANCH_EXPENSE_FOLD_WHERE, loadBranchAttributedPayments, foldOpeningBalance, getCashLedger, validateConversionAmounts, conversionDirectionLabel, DEFAULT_CONVERSION_TYPE, type ConversionType } from "@/lib/metrics";
 import { applyCurrencySettlementDirection, deriveBranchPaymentFlowDirection, computeBranchGoodsSettlementEffect, computeCustomerSaleEffect, computeCustomerPaymentEffect, computeBranchExpenseEffect, convertOneWay, validateBothCurrencyPaymentAmounts, type SettlementDirection } from "@/lib/currencySettlementMath";
 import { supplierPaymentAccountSign, branchPaymentAccountSign, OPENING_CONVENTION_BUSINESS } from "@/lib/accountSigns";
 import {
@@ -31,7 +31,7 @@ import { isCurrencyCode } from "@/lib/currencyOptions";
 import { declarerValuationIn } from "@/lib/declarerStockCost";
 import { declarerDispatchReversalHint, CENTRAL_STOCK_REVERSAL_HINT, qtyText } from "@/lib/stockGuardMessages";
 import { getCentralStockPrices, getDispatchProductOptions, getProductStockStats, getProductTransactionHistoryPage, getCentralBranch, checkPurchaseStockReduction, checkCentralStockAvailability, getCentralStockAvailability, getCentralCarryingUnitCosts, getBranchStockOptions, getStockReceiptDispatchesForBranchDate, confirmDispatchesReceived, getWarehouseStockMaps, getWarehouseStockRowsForWarehouses, centralStockQuantity, type PrismaOrTx, type StockReceiptDispatchRow } from "@/lib/distribution";
-import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, purchaseDeclarationFeeTotal, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer, loadDeclarerFifoInputs } from "@/lib/declarers";
+import { getDeclarersWithBalances, getDeclarerStockOptions, checkDeclarerDispatchStock, foldDeclarerBalance, getDeclarerCharges, relevantCharges, getDeclarerPurchaseOptions, getDeclarationLinesForPurchase, getDeclarerDetail, relevantSince, getDeclarerOpeningStockRows, getDeclarerProductStockDetail, getDeclarerStockMap, getDeclarerStockByDeclarer, loadDeclarerFifoInputs } from "@/lib/declarers";
 import { declarerAdjustmentError, signedAdjustmentQuantity } from "@/lib/declarerStockAdjustment";
 import { getDrivers, getActiveDrivers } from "@/lib/drivers";
 import { foldCustomerBalance, relevantSinceCustomer, getCustomerSaleOptions, getSaleLinesForSale, getCustomerDetail } from "@/lib/customers";
@@ -216,7 +216,7 @@ export async function createDailyReport(input: ReportInput) {
   // involved — see resolveBranchPaymentLink) is a different, pre-existing case: that one is
   // SUPPOSED to be supersedable, see supersedesPaymentReport below.
   if (existing && !existing.locked && !existing.deletedAt && existing.source !== BRANCH_PAYMENT_SOURCE && existing.branchPayments.length > 0) {
-    return { ok: false, error: "This report already has a Branch Payment linked to it. Resubmitting would orphan that payment. Edit or delete the linked payment under Branch Payments first, or ask an admin to unlock/adjust this report instead." };
+    return { ok: false, error: "This report already has a Cash Collection linked to it. Resubmitting would orphan it. Edit or delete the linked record under Cash Collections first, or ask an admin to unlock/adjust this report instead." };
   }
 
   // Resubmitting the same branch/date (existing is still pending, no linked payment per the guard
@@ -290,7 +290,7 @@ export async function createDailyReport(input: ReportInput) {
   revalidatePath("/finance");
   return {
     ok: true, id: report.id,
-    note: supersedesPaymentReport ? "This replaces daily reporting that was previously derived from a Branch Payment for this branch and date — the payment itself is untouched and still recorded under Branch Payment." : undefined,
+    note: supersedesPaymentReport ? "This replaces daily reporting that was previously derived from a Cash Collection for this branch and date — the collection itself is untouched and still recorded under Cash Collection." : undefined,
   };
 }
 
@@ -851,7 +851,7 @@ export async function updateBranch(input: BranchUpdateInput) {
 const BRANCH_DEPENDENCY_LABELS: { key: keyof BranchDependencyCounts; label: string }[] = [
   { key: "userBranches", label: "Users assigned to this branch" },
   { key: "reports", label: "Daily Reports" },
-  { key: "payments", label: "Branch Payments" },
+  { key: "payments", label: "Cash Collections" },
   { key: "goodsDispatches", label: "Branch Goods Dispatches" },
   { key: "customerSales", label: "Customer Sales" },
   { key: "receipts", label: "Stock Receipts" },
@@ -2005,11 +2005,57 @@ export async function createTransport(input: TransportInput) {
 
 // Edit a Transport's NAME and REFERENCE only (2026-11-23). The data written is exactly { transporterName?, reference? } — never the amount, currency, date, payments, driver, source link or any balance.
 // Rules live in lib/transportEdit.ts: the transporter name is editable only for a Transport that shows it (no driver) and that no source save re-writes (not lineAllocated); the reference is always editable.
-export type TransportDetailsUpdateInput = { id: string; transporterName?: string; reference?: string };
+// DRIVER (2026-11-28, owner decision): only a dispatch-linked Transport has a driver, and it is the DISPATCH's driver — choosing one here changes that dispatch's recorded driver,
+// so every screen keeps reading it from its one source (all of that dispatch's transport follows; payments stay on their obligation). A purchase / unlinked Transport has no driver.
+// Same authority as editing the dispatch itself: inventory:edit, plus inventory:approve when it is approved.
+async function transportDriverEditBlock(userId: string, dispatch: { status: string; locked: boolean } | null): Promise<string | null> {
+  if (!dispatch) return "Only transport from a Declarer Dispatch has a driver — this one has no linked dispatch.";
+  if (!(await hasPermission(userId, "inventory", "edit"))) return "Changing the driver edits the Declarer Dispatch — you need Inventory edit permission.";
+  if ((dispatch.locked || dispatch.status === "approved") && !(await hasPermission(userId, "inventory", "approve"))) return "This dispatch is approved — changing its driver needs Inventory approve permission.";
+  return null;
+}
+export async function getTransportDriverOptionsAction(transportId: string): Promise<{ blocked: string | null; drivers: { id: string; name: string; driverNo: string }[]; currentDriverId: string | null; dispatchNumber: string | null; transportNumbers: string[] }> {
+  const user = await requirePermission("suppliers", "edit");
+  const t = await prisma.transport.findUnique({ where: { id: transportId }, select: { dispatch: { select: { seq: true, status: true, locked: true, driverId: true, transports: { select: { seq: true }, orderBy: { seq: "asc" } } } } } });
+  const info = { currentDriverId: t?.dispatch?.driverId ?? null, dispatchNumber: t?.dispatch ? declarerDispatchNumber(t.dispatch.seq) : null, transportNumbers: t?.dispatch?.transports.map((x) => transportNumber(x.seq)) ?? [] };
+  const blocked = await transportDriverEditBlock(user.id, t?.dispatch ?? null);
+  if (blocked) return { blocked, drivers: [], ...info };
+  const drivers = await prisma.driver.findMany({ where: { OR: [{ status: "Active" }, ...(t?.dispatch?.driverId ? [{ id: t.dispatch.driverId }] : [])] }, orderBy: { name: "asc" }, select: { id: true, name: true, driverNo: true } });
+  return { blocked: null, drivers, ...info };
+}
+
+// THE one way a Transport screen changes a driver: authorise and validate (plan), write the DISPATCH's driver inside the caller's transaction (apply), then audit old → new.
+const DRIVER_SOURCE_SELECT = { id: true, seq: true, status: true, locked: true, driverId: true, driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } as const;
+type DriverSource = Prisma.DeclarerDispatchGetPayload<{ select: typeof DRIVER_SOURCE_SELECT }>;
+type DriverChange = { dispatch: DriverSource; from: string; data: { driverId: string; driverName: string; driverNo: string } };
+async function planDriverChange(userId: string, dispatch: DriverSource | null, driverId: string | undefined): Promise<{ ok: false; error: string } | { ok: true; change: DriverChange | null }> {
+  if (driverId === undefined || driverId === (dispatch?.driverId ?? "")) return { ok: true, change: null };
+  const blocked = await transportDriverEditBlock(userId, dispatch);
+  if (blocked || !dispatch) return { ok: false, error: blocked ?? "This transport has no linked dispatch." };
+  const driver = await prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, name: true, driverNo: true, status: true } });
+  if (!driver) return { ok: false, error: "Selected driver not found." };
+  if (driver.status !== "Active") return { ok: false, error: "That driver is inactive — choose an active driver." };
+  return { ok: true, change: { dispatch, from: dispatchDriverSnapshot(dispatch).driverName || "—", data: { driverId: driver.id, driverName: driver.name, driverNo: driver.driverNo } } };
+}
+async function applyDriverChange(tx: Prisma.TransactionClient, change: DriverChange) {
+  // Compare-and-set on the driver and approval state that were just authorised: a concurrent dispatch edit / approval is never overwritten.
+  const moved = await tx.declarerDispatch.updateMany({ where: { id: change.dispatch.id, driverId: change.dispatch.driverId, status: change.dispatch.status }, data: change.data });
+  if (moved.count !== 1) throw new RejectedError("This dispatch changed while you were editing it. Reload and try again.");
+}
+async function auditDriverChange(userId: string, change: DriverChange, screen: string) {
+  const d = change.dispatch;
+  // Every transport obligation of the dispatch moved with the driver — each is named, with its own reference.
+  const transports = (await prisma.transport.findMany({ where: { dispatchId: d.id }, select: { seq: true, reference: true }, orderBy: { seq: "asc" } })).map((t) => ({ number: transportNumber(t.seq), reference: t.reference }));
+  const moved = transports.map((t) => (t.reference ? `${t.number} (ref "${t.reference}")` : t.number)).join(", ") || "none";
+  await auditChange(userId, "update", "DeclarerDispatch", `${declarerDispatchNumber(d.seq)} driver changed from the ${screen}: ${change.from === "—" ? "none" : change.from} → ${change.data.driverName} · transport: ${moved}`,
+    { driverId: d.driverId, driverName: d.driverName, driverNo: d.driverNo, transports }, { ...change.data, transports });
+  revalidateDeclarers(); revalidatePath("/inventory/drivers");
+}
+export type TransportDetailsUpdateInput = { id: string; transporterName?: string; reference?: string; driverId?: string };
 export async function updateTransportDetails(input: TransportDetailsUpdateInput) {
   const user = await requirePermission("suppliers", "edit");
   if (!input?.id) return { ok: false, error: "Transport not found." };
-  const t = await prisma.transport.findUnique({ where: { id: input.id }, include: { dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } });
+  const t = await prisma.transport.findUnique({ where: { id: input.id }, include: { dispatch: { select: DRIVER_SOURCE_SELECT } } });
   if (!t) return { ok: false, error: "Transport not found." };
   const data: { transporterName?: string; reference?: string } = {}; const changes: string[] = [];
   if (input.transporterName !== undefined) {
@@ -2023,8 +2069,21 @@ export async function updateTransportDetails(input: TransportDetailsUpdateInput)
     const r = normalizeTransportText(input.reference, "Reference"); if (!r.ok) return { ok: false, error: r.error };
     if (r.value !== t.reference) { data.reference = r.value; changes.push(`Reference "${t.reference || "—"}" → "${r.value || "—"}"`); }
   }
+  const planned = await planDriverChange(user.id, t.dispatch, input.driverId);
+  if (!planned.ok) return planned;
+  const driverChange = planned.change;
+  if (driverChange) changes.push(`Driver "${driverChange.from}" → "${driverChange.data.driverName}" (on ${declarerDispatchNumber(driverChange.dispatch.seq)})`);
   if (changes.length === 0) return { ok: true, id: t.id, changed: false };
-  await prisma.transport.update({ where: { id: t.id }, data });
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (driverChange) await applyDriverChange(tx, driverChange);
+      if (Object.keys(data).length > 0) await tx.transport.update({ where: { id: t.id }, data });
+    });
+  } catch (err) {
+    if (err instanceof RejectedError) return { ok: false, error: err.message };
+    throw err;
+  }
+  if (driverChange) await auditDriverChange(user.id, driverChange, "Transport screen");
   await audit(user.id, "update", "Transport", `Transport ${transportNumber(t.seq)} details edited — ${changes.join("; ")}`);
   revalidateSuppliers();
   revalidatePath("/suppliers/transport");
@@ -2045,8 +2104,11 @@ export type TransportPaymentInput = {
 //   Unapprove      → back to PENDING + unlocked (the effect is reversed; it must be approved again)
 // Every transition is a compare-and-set on status/locked inside the per-obligation advisory lock, so
 // a double click or two concurrent users can never apply a payment twice or skip a state.
-async function transportPaymentAuditText(p: { amount: number; currency: string; date: Date; transport: { seq: number; transporterName: string } }) {
-  return `${p.transport.transporterName || "no transporter"} (${transportNumber(p.transport.seq)}) · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`;
+// Who the payment is for = the same name every Transport screen shows: the dispatch's current driver, else the recorded transporter (a driver change must not leave the old name in new audit entries).
+const TRANSPORT_AUDIT_SELECT = { seq: true, transporterName: true, dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } as const;
+async function transportPaymentAuditText(p: { amount: number; currency: string; date: Date; transport: Prisma.TransportGetPayload<{ select: typeof TRANSPORT_AUDIT_SELECT }> }) {
+  const who = dispatchDriverSnapshot(p.transport.dispatch).driverName || p.transport.transporterName || "no transporter";
+  return `${who} (${transportNumber(p.transport.seq)}) · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`;
 }
 
 // What is still free to pay on an obligation: amount minus every OTHER saved payment, pending ones
@@ -2118,7 +2180,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   return { ok: true, id: p.id };
 }
 
-export type TransportPaymentUpdateInput = { id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type TransportPaymentUpdateInput = { driverId?: string; id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 // Edits the EXISTING payment row (never creates another). Only an unlocked (pending) payment can be
 // edited — an approved one must be unapproved first, which is what returns it to pending and so
@@ -2128,12 +2190,15 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
   const futureDateError = await futureTransactionDateError(input.date, { model: "transportPayment", id: input.id }); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
   if (futureDateError) return { ok: false, error: futureDateError };
   if (!Number.isFinite(input.amount) || input.amount <= 0) return { ok: false, error: "Payment amount must be greater than zero." };
-  const existing = await prisma.transportPayment.findUnique({ where: { id: input.id }, include: { transport: { select: { id: true, amount: true, seq: true, transporterName: true } } } });
+  const existing = await prisma.transportPayment.findUnique({ where: { id: input.id }, include: { transport: { select: { id: true, amount: true, seq: true, transporterName: true, dispatch: { select: DRIVER_SOURCE_SELECT } } } } });
   if (!existing) return { ok: false, error: "Transport payment not found." };
   if (existing.locked || existing.status === "approved") return { ok: false, error: "This payment is approved and locked. Unapprove it first to make changes." };
   const payCur: ChargeCurrency = existing.currency === "USD" ? "USD" : "CDF";
   const chargesCheck = normalizePaymentCharges({ charges: input.charges, chargesCurrency: payCur }, [payCur], payCur);
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
+  // The driver is not a payment field: choosing one here changes the linked dispatch's driver (same rules as the Transport screen), saved together with the payment or not at all.
+  const planned = await planDriverChange(user.id, existing.transport.dispatch, input.driverId);
+  if (!planned.ok) return planned;
   const date = parseBusinessDate(input.date);
   try {
     await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
@@ -2145,13 +2210,15 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
         data: { amount: input.amount, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
+      if (planned.change) await applyDriverChange(tx, planned.change);
     });
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id }, include: { transport: { select: { seq: true, transporterName: true } } } });
+  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   await audit(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}`);
+  if (planned.change) await auditDriverChange(user.id, planned.change, `Edit Transport Payment screen (${transportNumber(existing.transport.seq)})`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -2163,7 +2230,7 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
 export async function deleteTransportPayment(id: string, password: string) {
   const user = await requirePermission("suppliers", "delete");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const p = await prisma.transportPayment.findUnique({ where: { id }, include: { transport: true } });
+  const p = await prisma.transportPayment.findUnique({ where: { id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   if (!p) return { ok: false, error: "Transport payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
   const gone = await prisma.transportPayment.deleteMany({ where: { id, locked: false } });
@@ -2221,7 +2288,7 @@ export async function approveTransportPayment(id: string) {
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: { seq: true, transporterName: true } } } });
+  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   await auditChargeSync(user.id, chargeSync, `${await transportPaymentAuditText(p)}${chargesText(p.charges, p.chargesCurrency)}`);
   await audit(user.id, "approve", "TransportPayment", `Transport payment approved — ${await transportPaymentAuditText(p)}${chargesText(p.charges, p.chargesCurrency)}`);
   revalidateSuppliers();
@@ -2247,7 +2314,7 @@ export async function unapproveTransportPayment(id: string) {
     console.error(err);
     return { ok: false, error: "Something went wrong. Please try again." };
   }
-  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: { seq: true, transporterName: true } } } });
+  const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   await auditChargeSync(user.id, chargeSync, await transportPaymentAuditText(p));
   await audit(user.id, "unapprove", "TransportPayment", `Transport payment unapproved — ${await transportPaymentAuditText(p)}`);
   revalidateSuppliers();
@@ -3077,6 +3144,13 @@ async function validateDeclarerPaymentPurchase(declarerId: string, purchaseId: s
   return null;
 }
 
+// Approval audit text for a branch-paid payment (2026-11-29): names the branch whose money paid, so a balance change can be traced.
+async function branchPaidNote(branchId: string | null, paidByBranch: boolean): Promise<string> {
+  if (!paidByBranch || !branchId) return "";
+  const branch = await prisma.branch.findUnique({ where: { id: branchId }, select: { name: true } });
+  return ` · Paid with ${branch?.name ?? "branch"} money — branch outstanding reduced, no company cash moved`;
+}
+
 export async function createDeclarerPayment(input: DeclarerPaymentInput) {
   const user = await requirePermission("suppliers", "create");
   const futureDateError = await futureTransactionDateError(input.date); // FUTURE TRANSACTION DATE POLICY — lib/futureDatePolicy.ts
@@ -3110,7 +3184,7 @@ export async function createDeclarerPayment(input: DeclarerPaymentInput) {
           declarerId: input.declarerId, date: parseBusinessDate(input.date), amountUsd, amountCdf,
           usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: exchangeRate || null,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
-          branchId: input.branchId || null, purchaseId: input.purchaseId || null, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
+          branchId: input.branchId || null, affectsBranchBalance: !!input.branchId, purchaseId: input.purchaseId || null, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
         },
       });
     });
@@ -3154,7 +3228,7 @@ export async function updateDeclarerPayment(input: DeclarerPaymentUpdateInput) {
   if (branchError) return branchError;
   const claim = await prisma.declarerPayment.updateMany({
     where: { id: input.id, version: input.version, locked: false },
-    data: { declarerId: input.declarerId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, purchaseId: input.purchaseId || null, version: { increment: 1 } },
+    data: { declarerId: input.declarerId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, exchangeRate: exchangeRate || null, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, affectsBranchBalance: !!input.branchId, purchaseId: input.purchaseId || null, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "update", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(amountUsd, amountCdf, true, exchangeRate, true)}`);
@@ -3208,7 +3282,7 @@ export async function approveDeclarerPayment(id: string) {
   }
   await auditChargeSync(user.id, chargeSync, `${existing.declarer.name} · ${money(existing.charges, existing.chargesCurrency as "CDF" | "USD")}`);
   const after = await getAvailableCash(await getOverallCashCollected());
-  await audit(user.id, "approve", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · Available Cash USD ${money(before.usd, "USD")} → ${money(after.usd, "USD")}, CDF ${money(before.cdf, "CDF")} → ${money(after.cdf, "CDF")}${negativeBalanceNote(after.cdf, after.usd)}`);
+  await audit(user.id, "approve", "DeclarerPayment", `${existing.declarer.name} · ${describePaymentAmounts(existing.amountUsd, existing.amountCdf, true, existing.exchangeRate, true)} · Available Cash USD ${money(before.usd, "USD")} → ${money(after.usd, "USD")}, CDF ${money(before.cdf, "CDF")} → ${money(after.cdf, "CDF")}${await branchPaidNote(existing.branchId, existing.affectsBranchBalance)}${negativeBalanceNote(after.cdf, after.usd)}`);
   revalidateDeclarers();
   return { ok: true };
 }
@@ -3883,7 +3957,7 @@ export async function createSupplierPayment(input: SupplierPaymentInput) {
           data: {
             supplierId: input.supplierId, kind, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate,
             method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "",
-            branchId: input.branchId || null, createdById: user.id, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
+            branchId: input.branchId || null, affectsBranchBalance: !!input.branchId && kind === "payment", createdById: user.id, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
           },
         });
       });
@@ -3941,9 +4015,10 @@ export async function updateSupplierPayment(input: SupplierPaymentUpdateInput) {
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, input.branchId || null);
   if (newBranchError) return newBranchError;
   // Overpayment is always allowed here too — same rule as createSupplierPayment above.
+  const attributesToBranch = !!input.branchId && existing?.kind !== "receive_cash"; // Receive Cash is money in — never attributed
   const claim = await prisma.supplierPayment.updateMany({
     where: { id: input.id, version: input.version, locked: false },
-    data: { supplierId: input.supplierId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, version: { increment: 1 } },
+    data: { supplierId: input.supplierId, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, date: parseBusinessDate(input.date), amountUsd, amountCdf, usdSettlesCdf, cdfSettlesUsd, exchangeRate, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", branchId: input.branchId || null, affectsBranchBalance: attributesToBranch, version: { increment: 1 } },
   });
   if (claim.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id: input.id }, include: { supplier: true } });
@@ -4021,7 +4096,7 @@ export async function approveSupplierPayment(id: string) {
     ]);
     await audit(
       user.id, "approve", supplierPaymentAuditEntity(p.kind),
-      `${p.kind === "receive_cash" ? "Receive Cash · " : ""}${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}${negativeBalanceNote(availableCashAfter.cdf, availableCashAfter.usd)}`,
+      `${p.kind === "receive_cash" ? "Receive Cash · " : ""}${p.supplier.name} · ${describePaymentAmounts(p.amountUsd, p.amountCdf, p.usdSettlesCdf, p.exchangeRate, p.cdfSettlesUsd)} · Outstanding CDF: ${money(balanceBefore.balanceCdf, "CDF")} → ${money(balanceAfter.balanceCdf, "CDF")}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}${negativeBalanceNote(availableCashAfter.cdf, availableCashAfter.usd)}`,
     );
     revalidateSuppliers();
     revalidatePath("/finance");
@@ -5518,7 +5593,7 @@ export async function resetSystemData(input: {
     + `${preview.supplierGoodsSettlements} supplier goods settlement(s), `
     + `${preview.companyExpenses} company expense(s), ${preview.monthlyBranchProfits} monthly profit record(s), `
     + `${preview.currencyConversions} currency conversion(s), ${preview.currencySettlements} currency settlement(s), `
-    + `${preview.branchGoodsDispatches} branch goods dispatch(es), ${preview.branchPayments} branch payment(s), `
+    + `${preview.branchGoodsDispatches} branch goods dispatch(es), ${preview.branchPayments} cash collection(s), `
     + `${preview.tasks} task(s), ${preview.goals} goal(s), ${preview.dismissedAttentionItems} dismissed attention item(s), ${preview.aiFeedback} AI feedback entrie(s), `
     + `${preview.generatedReports} generated report(s), ${preview.savedStatements} saved statement(s), ${preview.notifications} notification(s), `
     + `${preview.branchOpeningBalancesSet} branch opening balance(s) zeroed, ${preview.branchGoodsOpeningBalancesSet} branch goods opening balance(s) zeroed, `
@@ -7114,7 +7189,8 @@ export async function getCompanyExpenseBalanceContext(expenseId: string): Promis
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
+  const attributed = await loadBranchAttributedPayments([e.branchId], prisma, e.date);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, [...branch.payments, ...attributed], openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
   const effect = computeBranchExpenseEffect(before.balanceCdf, before.balanceUsd, e.amount, e.currency === "USD" ? "USD" : "CDF", e.exchangeRate);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd, appliedCdf: effect.appliedCdf, appliedUsd: effect.appliedUsd };
 }
@@ -7811,7 +7887,8 @@ export async function getBranchPaymentBalanceContext(paymentId: string): Promise
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
+  const attributed = await loadBranchAttributedPayments([payment.branchId], prisma, payment.date);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, [...branch.payments, ...attributed], openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, (payment.settlementDirection ?? "none") as SettlementDirection, payment.exchangeRate);
   // Same flowDirection sign as foldBranchGoodsBalance itself (lib/metrics.ts) — never a second
   // formula for which way this specific payment moves the balance.
@@ -7856,15 +7933,13 @@ export async function getDeclarerPaymentBalanceContext(paymentId: string): Promi
   const declarer = await prisma.declarer.findUnique({
     where: { id: payment.declarerId },
     include: {
-      purchases: { where: { voidedAt: null, date: { lte: payment.date } }, select: { date: true, currency: true, exchangeRate: true, lines: { select: { quantity: true, declarationFee: true } } } },
       payments: { where: { status: "approved", date: { lte: payment.date }, id: { not: paymentId } }, select: { date: true, amountCdf: true, amountUsd: true, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: true } },
       openingBalance: true,
     },
   });
   if (!declarer) return null;
-  const purchasesForFold = relevantSince(declarer.purchases, declarer.openingBalance);
   const paymentsForFold = relevantSince(declarer.payments, declarer.openingBalance);
-  const fees = purchasesForFold.map((p) => ({ amount: purchaseDeclarationFeeTotal(p.lines), currency: p.currency, exchangeRate: p.exchangeRate }));
+  const fees = relevantCharges((await getDeclarerCharges([declarer.id])).get(declarer.id) ?? [], declarer.openingBalance).filter((c) => c.date <= payment.date);
   const before = foldDeclarerBalance(fees, paymentsForFold, openingAmountsAsOf(declarer.openingBalance, await businessDayEndNow()));
   const direction: SettlementDirection = payment.usdSettlesCdf && payment.cdfSettlesUsd ? "both" : payment.usdSettlesCdf ? "usd_to_cdf" : payment.cdfSettlesUsd ? "cdf_to_usd" : "none";
   const applied = applyCurrencySettlementDirection(payment.amountCdf, payment.amountUsd, direction, payment.exchangeRate);
@@ -8856,7 +8931,8 @@ export async function getBranchGoodsSettlementBalanceContext(settlementId: strin
     },
   });
   if (!branch) return null;
-  const before = foldBranchGoodsBalance(branch.goodsDispatches, branch.payments, openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
+  const attributed = await loadBranchAttributedPayments([settlement.branchId], prisma, settlement.date);
+  const before = foldBranchGoodsBalance(branch.goodsDispatches, [...branch.payments, ...attributed], openingAmountsAsOf(branch.goodsOpeningBalance, await businessDayEndNow()), branch.branchGoodsSettlements, branch.cashGiven, branch.transfersOut, branch.transfersIn, branch.companyExpenses);
   const effect = computeBranchGoodsSettlementEffect(before.balanceCdf, before.balanceUsd, settlement.amountCdf, settlement.amountUsd, settlement.exchangeRate);
   return { beforeCdf: before.balanceCdf, beforeUsd: before.balanceUsd, afterCdf: effect.afterCdf, afterUsd: effect.afterUsd };
 }
@@ -9327,7 +9403,7 @@ export async function approveBranchPayment(id: string) {
       chargeSync = await syncPaymentChargeExpense(tx, {
         sourceType: "branchPayment", sourceId: id, charges: current.charges, currency: current.chargesCurrency as ChargeCurrency,
         date: current.date, branchId: current.branchId, method: current.method, reference: current.referenceNumber || branchPaymentNumber(current.seq),
-        label: `Branch payment ${branchPaymentNumber(current.seq)} · ${existing.branch.name}`, userId: user.id,
+        label: `Cash Collection ${branchPaymentNumber(current.seq)} · ${existing.branch.name}`, userId: user.id,
       });
     });
   } catch (err) {

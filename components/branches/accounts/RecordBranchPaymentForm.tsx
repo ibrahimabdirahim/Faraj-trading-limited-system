@@ -48,7 +48,7 @@ const METHODS = ["Cash", "Bank", "Mobile Money"];
 // context's own name for the one Branch Payment transaction: Admin receives it ("Receive Payment",
 // the default — the Admin page passes nothing), the Branch Manager makes it ("Make Payment"). It is
 // wording only: the same action, validation, permissions, audit entry and accounting either way.
-export default function RecordBranchPaymentForm({ branches, payment, tz, mode = "payment", autoOpen = false, submitLabel = "Receive Payment" }: { branches: Branch[]; payment?: Payment; tz: string; mode?: "payment" | "give-cash"; autoOpen?: boolean; submitLabel?: string }) {
+export default function RecordBranchPaymentForm({ branches, payment, tz, mode = "payment", autoOpen = false, submitLabel = "Cash Collection" }: { branches: Branch[]; payment?: Payment; tz: string; mode?: "payment" | "give-cash"; autoOpen?: boolean; submitLabel?: string }) {
   const router = useRouter();
   const giveCash = mode === "give-cash";
   const editing = !!payment; // a pending Branch Payment OR a pending Give Cash record (2026-11-02: Give Cash now has an approval step)
@@ -141,12 +141,12 @@ export default function RecordBranchPaymentForm({ branches, payment, tz, mode = 
       {editing ? (
         <button className="icon-btn" title={giveCash ? "Edit Give Cash" : "Edit payment"} aria-label={giveCash ? "Edit Give Cash" : "Edit payment"} onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
       ) : (
-        <button className={giveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={giveCash ? "upload" : "plus"} className="ico" size={16} />{giveCash ? "Give Cash" : "Branch Payment"}</button>
+        <button className={giveCash ? "btn" : "btn btn-primary"} onClick={() => setOpen(true)}><Icon name={giveCash ? "upload" : "plus"} className="ico" size={16} />{giveCash ? "Give Cash" : "Cash Collection"}</button>
       )}
       {open && (
         <FormWorkspace
           icon={giveCash ? "upload" : "download"}
-          title={giveCash ? (editing ? "Edit Give Cash" : "Give Cash") : editing ? "Edit Payment" : submitLabel}
+          title={giveCash ? (editing ? "Edit Give Cash" : "Give Cash") : editing ? "Edit Cash Collection" : submitLabel}
           meta={<><Icon name="history" size={18} /><div><b>Business Date: {fmtDate(date)}</b><span>{tz}</span></div></>}
           onClose={() => setOpen(false)}
           bodyClassName="txf"

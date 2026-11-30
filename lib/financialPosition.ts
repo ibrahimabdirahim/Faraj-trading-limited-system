@@ -50,10 +50,10 @@ const PARTY_BASIS = "USD at each transaction's saved rate; CDF with no saved rat
 export function buildFinancialPositionUsd(input: FinancialPositionInput): FinancialPositionUsd {
   const fb = validRate(input.financeRate);
   const rows: FpRow[] = [];
-  // Cash — the General Report's own historical valuation (lib/metrics.ts getCashHistorical): each CDF movement at its saved rate, else the Finance rate.
+  // Cash — the General Report's own figure (lib/cashAtHand.ts): native USD + the CDF cash balance at the active Finance rate.
   rows.push({
     key: "cash", label: "Cash", usd: input.cash.usd + 0, fallbackUsd: input.cash.fallbackUsd ?? 0, fallbackCdf: 0, unconvertedCdf: input.cash.unconvertedCdf, fallbackAccounts: [], unconvertedAccounts: [],
-    fallbackItems: input.cash.fallbackItems, unconvertedItems: input.cash.unconvertedItems, href: LINKS.cash, basis: "Cash book valued in USD: CDF movements at their saved rate, else the active Finance rate",
+    fallbackItems: input.cash.fallbackItems, unconvertedItems: input.cash.unconvertedItems, href: LINKS.cash, basis: "Cash at Hand: native USD + CDF cash at the active Finance → Exchange Rate",
   });
   const party = (key: FpRow["key"], label: string, p: PartyInput | undefined) => {
     if (!p) return;

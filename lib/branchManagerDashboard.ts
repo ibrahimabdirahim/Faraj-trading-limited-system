@@ -17,7 +17,8 @@ import { getBranchesWithGoodsBalances, getAvailableCash, getAllTimeBranchPerform
 import { getBranchStockRowsForBranches } from "./distribution";
 import { getConfiguredTimezone, formatLocalDateTime, formatLocalMonthLabel } from "./timezone";
 import { DAILY_REPORT_INCLUDE, mapDailyReportRow } from "./dailyReports";
-import { fmtDateInput, timeAgo, parseBusinessDate, reportNumber, branchPaymentNumber, branchDispatchNumber, branchCashGivenNumber, companyExpenseNumber, branchGoodsSettlementNumber, branchExpenseNumber, branchToBranchNumber } from "./format";
+import { fmtDateInput, timeAgo, parseBusinessDate, reportNumber, branchPaymentNumber, branchDispatchNumber, branchCashGivenNumber, companyExpenseNumber, branchGoodsSettlementNumber, branchExpenseNumber, branchToBranchNumber, paymentNumber } from "./format";
+import { branchKindLabel } from "./branchKindLabel";
 
 export type Section<T> = { ok: true; data: T } | { ok: false };
 
@@ -34,7 +35,7 @@ export type BranchManagerLatestReport = {
   submittedAt: string; submittedBy: string; locked: boolean;
 } | null;
 export type BranchManagerPerformance = { month: string; paidCdf: number; givenCdf: number; dispatchedCdf: number; settledCdf: number };
-export type BranchTransactionKind = "Branch Payment" | "Goods Dispatch" | "Give Cash" | "Goods Settlement" | "Expense" | "Branch Expense" | "Branch-to-Branch Payment" | "Daily Report";
+export type BranchTransactionKind = "Branch Payment" | "Goods Dispatch" | "Give Cash" | "Goods Settlement" | "Expense" | "Branch Expense" | "Branch-to-Branch Payment" | "Daily Report" | "Attributed Payment";
 export type BranchTransactionRow = {
   id: string; kind: BranchTransactionKind; reference: string; date: string;
   amountCdf: number; amountUsd: number;
@@ -62,7 +63,7 @@ async function settle<T>(p: Promise<T>): Promise<Section<T>> {
   try { return { ok: true, data: await p }; } catch (err) { console.error("[branch-manager-dashboard]", err); return { ok: false }; }
 }
 
-export const BRANCH_TRANSACTION_KINDS: BranchTransactionKind[] = ["Branch Payment", "Goods Dispatch", "Give Cash", "Goods Settlement", "Expense", "Branch Expense", "Branch-to-Branch Payment", "Daily Report"];
+export const BRANCH_TRANSACTION_KINDS: BranchTransactionKind[] = ["Branch Payment", "Goods Dispatch", "Give Cash", "Goods Settlement", "Expense", "Branch Expense", "Branch-to-Branch Payment", "Daily Report", "Attributed Payment"];
 export type BranchTransactionFilters = { from?: string; to?: string; kind?: BranchTransactionKind | ""; status?: "" | "approved" | "pending"; q?: string };
 
 // The branch-owned records of every kind, merged into ONE chronological feed — the dashboard's
@@ -80,7 +81,7 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
   const wantUnstatused = (k: BranchTransactionKind) => want(k) && !filters.status;
   const orderBy = [{ date: "desc" as const }, { createdAt: "desc" as const }];
   const none = <T,>(): Promise<T[]> => Promise.resolve([]);
-  const [payments, dispatches, cashGiven, settlements, transfers, reports, expenses, companyExpenses] = await Promise.all([
+  const [payments, dispatches, cashGiven, settlements, transfers, reports, expenses, companyExpenses, attributed] = await Promise.all([
     want("Branch Payment") ? prisma.branchPayment.findMany({ where: { branchId, ...dateWhere, ...statusWhere }, orderBy, take }) : none<never>(),
     want("Goods Dispatch") ? prisma.branchGoodsDispatch.findMany({ where: { branchId, ...dateWhere, ...statusWhere }, orderBy, take }) : none<never>(),
     // Give Cash is read THROUGH the Branch relation (the statement builder's own pattern) — the
@@ -95,8 +96,14 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
     // rule (affectsBranchBalance); its own status lifecycle, so the status filter applies (Pending =
     // draft + submitted). Only approved ones move the balance — the row says so by its status.
     want("Expense") ? prisma.companyExpense.findMany({ where: { branchId, affectsBranchBalance: true, ...dateWhere, ...(filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {}) }, orderBy, take }) : none<never>(),
+    // Supplier / Declarer payments attributed to this branch (2026-11-28) — read through the Branch relation; approved ones reduce its balance.
+    want("Attributed Payment") ? prisma.branch.findUnique({ where: { id: branchId }, select: {
+      supplierPayments: { where: { affectsBranchBalance: true, kind: "payment", ...dateWhere, ...statusWhere }, orderBy, take, include: { supplier: { select: { name: true } } } },
+      declarerPayments: { where: { affectsBranchBalance: true, ...dateWhere, ...statusWhere }, orderBy, take, include: { declarer: { select: { name: true } } } },
+    } }).then((b) => [...(b?.supplierPayments ?? []).map((p) => ({ ...p, party: p.supplier.name })), ...(b?.declarerPayments ?? []).map((p) => ({ ...p, party: p.declarer.name }))]) : Promise.resolve([]),
   ]);
   const rows: BranchTransactionRow[] = [
+    ...attributed.map((p) => ({ id: p.id, kind: "Attributed Payment" as const, reference: `${p.referenceNumber || paymentNumber(p.seq)} · ${p.party}`, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, status: labelOf(p.status), statusTone: toneOf(p.status), createdAt: p.createdAt })),
     ...payments.map((p) => ({ id: p.id, kind: "Branch Payment" as const, reference: branchPaymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, status: labelOf(p.status), statusTone: toneOf(p.status), createdAt: p.createdAt })),
     ...dispatches.map((d) => ({ id: d.id, kind: "Goods Dispatch" as const, reference: branchDispatchNumber(d.seq), date: fmtDateInput(d.date), amountCdf: d.currency === "CDF" ? d.totalValue : 0, amountUsd: d.currency === "USD" ? d.totalValue : 0, status: labelOf(d.status), statusTone: toneOf(d.status), createdAt: d.createdAt })),
     ...cashGiven.map((g) => ({ id: g.id, kind: "Give Cash" as const, reference: branchCashGivenNumber(g.seq), date: fmtDateInput(g.date), amountCdf: g.amountCdf, amountUsd: g.amountUsd, status: labelOf(g.status), statusTone: toneOf(g.status), createdAt: g.createdAt })),
@@ -109,7 +116,7 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
     ...expenses.map((e) => ({ id: e.id, kind: "Branch Expense" as const, reference: branchExpenseNumber(e.seq), date: fmtDateInput(e.report.date), amountCdf: e.currency === "CDF" ? e.amount : 0, amountUsd: e.currency === "USD" ? e.amount : 0, status: "Reported", statusTone: "pending" as const, createdAt: e.report.createdAt })),
   ].map((r) => ({ ...r, relative: timeAgo(r.createdAt) }));
   const q = (filters.q ?? "").trim().toLowerCase();
-  const filtered = q ? rows.filter((r) => r.reference.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) : rows;
+  const filtered = q ? rows.filter((r) => r.reference.toLowerCase().includes(q) || branchKindLabel(r.kind).toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) : rows;
   filtered.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt.getTime() - a.createdAt.getTime()));
   return filtered.slice(0, limit);
 }

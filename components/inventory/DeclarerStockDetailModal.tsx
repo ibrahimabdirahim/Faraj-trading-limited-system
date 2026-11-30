@@ -82,11 +82,12 @@ export function MovementHistory({ detail, currency }: { detail: DeclarerProductS
   const unitCostCell = (r: MovementRow) => {
     if (r.layer) {
       const l = r.layer;
-      if (!l.costKnown) return <span className="t-sub" title="A positive stock adjustment carries a quantity only — it is counted, never given an invented cost">— <span className="valuation-note">no cost source</span></span>;
+      if (!l.costKnown) return <span className="t-sub" title="No recorded cost: the units are counted, never given an invented cost">— <span className="valuation-note">no purchase price</span></span>;
       const parts = [`price ${unitMoney(l.purchase, cur(l.currency))}`, ...(l.declarationFee > 0 ? [`+ fee ${unitMoney(l.declarationFee, cur(l.currency))}`] : []), ...(l.transport > 0 ? [`+ transport ${unitMoney(l.transport, cur(l.currency))}`] : [])];
       const other = currency && currency !== l.currency;
       return (<>
         <div style={{ fontWeight: 600 }}>{unitMoney(l.landed, cur(l.currency))}</div>
+        {r.type === "adjustment-in" && <div className="valuation-note">at last purchase price</div>}
         <div className="t-sub" style={{ fontSize: 11 }}>{parts.join(" ")}</div>
         {other && <UnitValueEquivalent amount={l.landed} currency={cur(l.currency)} rate={l.exchangeRate} />}
         {other && !(l.exchangeRate != null && Number.isFinite(l.exchangeRate) && l.exchangeRate > 0) && <span className="valuation-note">no saved exchange rate — not converted</span>}
@@ -117,7 +118,10 @@ export function MovementHistory({ detail, currency }: { detail: DeclarerProductS
               {rows.map((r) => (
                 <tr key={r.key} className={r.type === "dispatch-pending" ? "mh-pending" : undefined} data-type={r.type}>
                   <td className="t-sub" style={{ whiteSpace: "nowrap" }}>{fmtDay(r.date)}</td>
-                  <td><span className={`mh-type mh-${r.tone}`}>{MOVEMENT_TYPE_LABEL[r.type]}</span></td>
+                  <td>{r.driverName
+                    // A dispatch with a driver is identified by the driver's name (2026-11-28); the small line keeps it recognisable as a dispatch.
+                    ? <><span className={`mh-type mh-${r.tone}`}>{r.driverName}</span><div className="t-sub" style={{ fontSize: 11 }}>{MOVEMENT_TYPE_LABEL[r.type]}</div></>
+                    : <span className={`mh-type mh-${r.tone}`}>{MOVEMENT_TYPE_LABEL[r.type]}</span>}</td>
                   <td className="mh-desc">
                     <div>{r.description || "—"}</div>
                     {r.notes && <div className="t-sub" style={{ fontSize: 11.5 }}>{r.notes}</div>}

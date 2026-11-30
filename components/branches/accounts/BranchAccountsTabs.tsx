@@ -11,7 +11,7 @@ const TABS = [
   { href: "/branches", label: "Overview" },
   { href: "/branches/accounts", label: "Branch List" },
   { href: "/branches/accounts/dispatch", label: "Goods Dispatched" },
-  { href: "/branches/accounts/payments", label: "Branch Payment" },
+  { href: "/branches/accounts/payments", label: "Cash Collection" },
   { href: "/branches/accounts/goods-settlement", label: "Goods Settlement" },
   { href: "/branches/accounts/report", label: "Settlement Report" },
 ];

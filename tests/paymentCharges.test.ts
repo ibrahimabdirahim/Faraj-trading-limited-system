@@ -124,7 +124,8 @@ describe("through the real actions (real database)", () => {
   // One scenario runner for the four workflows — the SAME assertions prove "once, separate, reversible" for each.
   type Flow = { name: string; create: (charges: number | undefined, extra?: object) => Promise<{ ok: boolean; id?: string; error?: string }>; approve: (id: string) => Promise<{ ok: boolean }>; unapprove: (id: string) => Promise<{ ok: boolean }>; update: (id: string, charges: number) => Promise<{ ok: boolean; error?: string }>; sourceType: string; principal: { cdf: number; usd: number }; chargeCur: "CDF" | "USD"; date: string; sign?: -1 | 0 | 1 };
   const flows = (): Flow[] => [
-    { name: "Supplier payment (CDF + USD)", sourceType: "supplierPayment", principal: { cdf: 10_000, usd: 4 }, chargeCur: "CDF", date: "2026-09-02",
+    // This flow has a branch, so the PRINCIPAL is paid with the branch's money and moves no company cash (2026-11-29); the charges are still a company-cash expense.
+    { name: "Supplier payment (CDF + USD)", sourceType: "supplierPayment", principal: { cdf: 0, usd: 0 }, chargeCur: "CDF", date: "2026-09-02",
       create: (c, x) => A().createSupplierPayment({ supplierId, date: "2026-09-02", amountCdf: 10_000, amountUsd: 4, exchangeRate: 2_500, method: "Bank Transfer", referenceNumber: "REF-S", notes: "", branchId, charges: c, chargesCurrency: "CDF", ...x }) as never,
       approve: (id) => A().approveSupplierPayment(id), unapprove: (id) => A().unapproveSupplierPayment(id),
       update: async (id, c) => { const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id } }); return A().updateSupplierPayment({ id, version: p.version, supplierId, date: "2026-09-02", amountCdf: 10_000, amountUsd: 4, exchangeRate: 2_500, method: "Bank Transfer", referenceNumber: "REF-S", notes: "", branchId, charges: c, chargesCurrency: "CDF" }); } },
