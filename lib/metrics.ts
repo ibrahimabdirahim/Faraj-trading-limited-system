@@ -9,7 +9,7 @@ import { getDistributionVsReceivedByBranch } from "./distribution";
 import { getConfiguredTimezone, startOfTodayInZone, businessTodayInZone, businessDayEndNow } from "./timezone";
 import { parseBusinessDate } from "./businessDate";
 import { applyCurrencySettlementDirection, convertOneWay, type SettlementDirection, sumUnconverted, paymentSettlementDirection } from "./currencySettlementMath";
-import { fmt, fmtDateInput, endOfBusinessDate, paymentNumber } from "./format";
+import { fmt, fmtDateInput, endOfBusinessDate, paymentNumber, companyExpenseNumber } from "./format";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
 import { SUPPLIER_RECEIVE_CASH, isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, openingBalanceSign } from "./accountSigns";
 import { transportNumber, driverPaymentNumber, resolveTransporterName, dispatchDriverSnapshot } from "./transport";
@@ -1747,25 +1747,52 @@ export const BRANCH_TRANSFER_FOLD_INCLUDE = {
 // (hence Available Cash) leaves it out (COMPANY_CASH_PAYMENT_WHERE). One payment = one asset reduced, never cash AND the branch. No branch cash account exists.
 // A payment with affectsBranchBalance = false (no branch, Receive Cash, or saved before this rule) is a company-cash movement as always.
 export const COMPANY_CASH_PAYMENT_WHERE = { affectsBranchBalance: false } as const;
+// 2026-12-03: the SAME rule for the rest of what the company pays — Transport payments, "Other" driver payments (both carry affectsBranchBalance + branchId) and General
+// Expenses (CompanyExpense.paidByBranchId). An expense paid with a branch's money is left out of company cash exactly as a branch-paid payment is.
+export const COMPANY_CASH_EXPENSE_WHERE = { paidByBranchId: null } as const;
 const BRANCH_ATTRIBUTED_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } as const;
+const BRANCH_ATTRIBUTED_SINGLE_SELECT = { amount: true, currency: true, date: true } as const; // Transport / Driver payments: one amount, one currency, no stored rate
+const BRANCH_PAID_EXPENSE_SELECT = { amount: true, currency: true, date: true, exchangeRate: true } as const;
 export const BRANCH_ATTRIBUTED_WHERE = { status: "approved", affectsBranchBalance: true } as const;
+export const BRANCH_PAID_EXPENSE_WHERE = { status: "approved", paidByBranchId: { not: null } } as const;
 export const BRANCH_ATTRIBUTED_FOLD_INCLUDE = {
   supplierPayments: { where: { ...BRANCH_ATTRIBUTED_WHERE, kind: "payment" }, select: BRANCH_ATTRIBUTED_SELECT },
   declarerPayments: { where: BRANCH_ATTRIBUTED_WHERE, select: BRANCH_ATTRIBUTED_SELECT },
+  transportPayments: { where: BRANCH_ATTRIBUTED_WHERE, select: BRANCH_ATTRIBUTED_SINGLE_SELECT },
+  driverPayments: { where: BRANCH_ATTRIBUTED_WHERE, select: BRANCH_ATTRIBUTED_SINGLE_SELECT },
+  paidExpenses: { where: BRANCH_PAID_EXPENSE_WHERE, select: BRANCH_PAID_EXPENSE_SELECT },
 } as const;
 type AttributedPayment = { amountCdf: number; amountUsd: number; date: Date; exchangeRate: number | null };
+type SingleCurrencyPaid = { amount: number; currency: string; date: Date; exchangeRate?: number | null };
+// One amount in one currency (Transport / Driver payment, branch-paid expense) as the two-leg shape the fold reads; a stored rate (expenses) lets it reduce both legs, no rate = its own currency only.
+export function singleCurrencyAttributed(rows: SingleCurrencyPaid[]): AttributedPayment[] {
+  return rows.map((r) => ({ amountCdf: r.currency === "CDF" ? r.amount : 0, amountUsd: r.currency === "USD" ? r.amount : 0, date: r.date, exchangeRate: r.exchangeRate ?? null }));
+}
 // The one shape foldBranchGoodsBalance reads them as — every caller adds these to the branch's own payments.
 export function branchAttributedRows(...lists: AttributedPayment[][]) {
   return lists.flat().map((p) => ({ amountCdf: p.amountCdf, amountUsd: p.amountUsd, date: p.date, exchangeRate: p.exchangeRate, settlementDirection: "both", flowDirection: "branch_to_us" }));
 }
-// Both kinds for a set of branches (optionally dated up to `cutoff`) — for the callers that query the tables directly.
+// Everything a branch paid with its own money, from a branch row loaded with BRANCH_ATTRIBUTED_FOLD_INCLUDE — the one call every include-based reader makes.
+export function branchPaidRows(b: { supplierPayments: AttributedPayment[]; declarerPayments: AttributedPayment[]; transportPayments: SingleCurrencyPaid[]; driverPayments: SingleCurrencyPaid[]; paidExpenses: SingleCurrencyPaid[] }) {
+  return branchAttributedRows(b.supplierPayments, b.declarerPayments, singleCurrencyAttributed(b.transportPayments), singleCurrencyAttributed(b.driverPayments), singleCurrencyAttributed(b.paidExpenses));
+}
+// Every kind for a set of branches (optionally dated up to `cutoff`) — for the callers that query the tables directly.
 export async function loadBranchAttributedPayments(branchIds: string[], client: PrismaOrTx = prisma, cutoff?: Date) {
-  const where = { ...BRANCH_ATTRIBUTED_WHERE, branchId: { in: branchIds }, ...(cutoff ? { date: { lte: cutoff } } : {}) };
-  const [supplier, declarer] = await Promise.all([
+  const dated = cutoff ? { date: { lte: cutoff } } : {};
+  const where = { ...BRANCH_ATTRIBUTED_WHERE, branchId: { in: branchIds }, ...dated };
+  const [supplier, declarer, transport, driver, expenses] = await Promise.all([
     client.supplierPayment.findMany({ where: { ...where, kind: "payment" }, select: { branchId: true, ...BRANCH_ATTRIBUTED_SELECT } }),
     client.declarerPayment.findMany({ where, select: { branchId: true, ...BRANCH_ATTRIBUTED_SELECT } }),
+    client.transportPayment.findMany({ where, select: { branchId: true, ...BRANCH_ATTRIBUTED_SINGLE_SELECT } }),
+    client.driverPayment.findMany({ where, select: { branchId: true, ...BRANCH_ATTRIBUTED_SINGLE_SELECT } }),
+    client.companyExpense.findMany({ where: { ...BRANCH_PAID_EXPENSE_WHERE, paidByBranchId: { in: branchIds }, ...dated }, select: { paidByBranchId: true, ...BRANCH_PAID_EXPENSE_SELECT } }),
   ]);
-  return [...supplier, ...declarer].map((p) => ({ branchId: p.branchId as string, ...branchAttributedRows([p])[0] }));
+  return [
+    ...supplier, ...declarer,
+    ...transport.map((p) => ({ branchId: p.branchId, ...singleCurrencyAttributed([p])[0] })),
+    ...driver.map((p) => ({ branchId: p.branchId, ...singleCurrencyAttributed([p])[0] })),
+    ...expenses.map((p) => ({ branchId: p.paidByBranchId, ...singleCurrencyAttributed([p])[0] })),
+  ].map((p) => ({ branchId: p.branchId as string, ...branchAttributedRows([p])[0] }));
 }
 
 // transactions foldBranchGoodsBalance itself is never touched or re-derived differently — is
@@ -1791,7 +1818,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
   const liveEnd = await businessDayEndNow();
   return branches.map((b) => {
     if (!range) {
-      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd } = foldBranchGoodsBalance(b.goodsDispatches, [...b.payments, ...branchAttributedRows(b.supplierPayments, b.declarerPayments)], openingAmountsAsOf(b.goodsOpeningBalance, liveEnd), b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn, b.companyExpenses);
+      const { balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, openingCdf, openingUsd, unconvertedCdf, unconvertedUsd } = foldBranchGoodsBalance(b.goodsDispatches, [...b.payments, ...branchPaidRows(b)], openingAmountsAsOf(b.goodsOpeningBalance, liveEnd), b.branchGoodsSettlements, b.cashGiven, b.transfersOut, b.transfersIn, b.companyExpenses);
       return {
         id: b.id, name: b.name, manager: b.manager,
         balanceCdf, balanceUsd, dispatchedCdf, dispatchedUsd, paidCdf, paidUsd, givenCdf, givenUsd, expensedCdf, expensedUsd, settledCdf, settledUsd, unconvertedCdf, unconvertedUsd,
@@ -1806,7 +1833,7 @@ export async function getBranchesWithGoodsBalances(branchIds?: string[], range?:
     // (openingAmountsAsOf) — a period closing before its effective date has no recorded opening.
     const eligible = <T extends { date: Date }>(rows: T[]) => eligibleSinceOpening(rows, b.goodsOpeningBalance);
     const rows = {
-      dispatches: eligible(b.goodsDispatches), payments: eligible([...b.payments, ...branchAttributedRows(b.supplierPayments, b.declarerPayments)]), settlements: eligible(b.branchGoodsSettlements), cashGiven: eligible(b.cashGiven),
+      dispatches: eligible(b.goodsDispatches), payments: eligible([...b.payments, ...branchPaidRows(b)]), settlements: eligible(b.branchGoodsSettlements), cashGiven: eligible(b.cashGiven),
       transfersOut: eligible(b.transfersOut), transfersIn: eligible(b.transfersIn), expenses: eligible(b.companyExpenses),
     };
     const opening = foldBranchGoodsBalance(
@@ -1961,12 +1988,17 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       companyExpenses: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { category: { select: { name: true } } } },
       supplierPayments: { where: { affectsBranchBalance: true, kind: "payment" }, orderBy: { date: "desc" }, include: { supplier: { select: { name: true } } } },
       declarerPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { declarer: { select: { name: true } } } },
+      transportPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { transport: { select: { seq: true, transporterName: true } } } },
+      driverPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { driver: { select: { name: true } } } },
+      paidExpenses: { orderBy: { date: "desc" }, include: { category: { select: { name: true } } } },
       goodsOpeningBalance: true,
     },
   });
   if (!b) return null;
+  const legs = (r: SingleCurrencyPaid) => { const x = singleCurrencyAttributed([r])[0]; return { amountCdf: x.amountCdf, amountUsd: x.amountUsd }; };
+  const approvedOnly = <T extends { status: string }>(rows: T[]) => rows.filter((r) => r.status === "approved");
   const { balanceCdf, balanceUsd, openingCdf, openingUsd } = foldBranchGoodsBalance(
-    b.goodsDispatches.filter((d) => d.status === "approved"), [...b.payments.filter((p) => p.status === "approved"), ...branchAttributedRows(b.supplierPayments.filter((p) => p.status === "approved"), b.declarerPayments.filter((p) => p.status === "approved"))], openingAmountsAsOf(b.goodsOpeningBalance, await businessDayEndNow()),
+    b.goodsDispatches.filter((d) => d.status === "approved"), [...b.payments.filter((p) => p.status === "approved"), ...branchPaidRows({ supplierPayments: approvedOnly(b.supplierPayments), declarerPayments: approvedOnly(b.declarerPayments), transportPayments: approvedOnly(b.transportPayments), driverPayments: approvedOnly(b.driverPayments), paidExpenses: approvedOnly(b.paidExpenses) })], openingAmountsAsOf(b.goodsOpeningBalance, await businessDayEndNow()),
     b.branchGoodsSettlements.filter((s) => s.status === "approved"), b.cashGiven.filter((g) => g.status === "approved"), b.transfersOut, b.transfersIn,
     b.companyExpenses.filter((e) => e.status === "approved"),
   );
@@ -1999,6 +2031,9 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     attributedPayments: [
       ...b.supplierPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, exchangeRate: p.exchangeRate, description: `Supplier Payment — ${p.supplier.name}`, status: p.status })),
       ...b.declarerPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, exchangeRate: p.exchangeRate, description: `Declarer Payment — ${p.declarer.name}`, status: p.status })),
+      ...b.transportPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: null, description: `Transport Payment — ${p.transport.transporterName || `Transport ${p.transport.seq}`}`, status: p.status })),
+      ...b.driverPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: null, description: `Driver Payment — ${p.driver.name}`, status: p.status })),
+      ...b.paidExpenses.map((e) => ({ id: e.id, reference: companyExpenseNumber(e.seq), date: fmtDateInput(e.date), ...legs(e), exchangeRate: e.exchangeRate, description: `General Expense — ${e.category.name}`, status: e.status })),
     ],
     expenses: b.companyExpenses.map((e) => ({
       id: e.id, seq: e.seq, date: fmtDateInput(e.date), amount: e.amount, currency: e.currency, exchangeRate: e.exchangeRate,
@@ -2204,10 +2239,10 @@ export const getCustomerPaymentsTotal = cache(async (): Promise<{ cdf: number; u
 // lifecycle existed are approved by migration, so historical cash is unchanged.
 export const getTransportPaymentsTotal = cache(async (): Promise<{ cdf: number; usd: number }> => {
   const [rows, driverRows] = await Promise.all([
-    prisma.transportPayment.findMany({ where: { status: "approved" }, select: { amount: true, currency: true } }),
+    prisma.transportPayment.findMany({ where: { status: "approved", ...COMPANY_CASH_PAYMENT_WHERE }, select: { amount: true, currency: true } }),
     // "Other" payments to a driver (DriverPayment, 2026-10-29): cash out for the FULL approved amount, exactly like a transport payment
     // (how it is split between the driver's outstanding and an amount owed to the driver never changes the cash that left).
-    prisma.driverPayment.findMany({ where: { status: "approved" }, select: { amount: true, currency: true } }),
+    prisma.driverPayment.findMany({ where: { status: "approved", ...COMPANY_CASH_PAYMENT_WHERE }, select: { amount: true, currency: true } }),
   ]);
   let cdf = 0, usd = 0;
   for (const r of [...rows, ...driverRows]) { if (r.currency === "USD") usd += r.amount; else cdf += r.amount; }
@@ -2741,7 +2776,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // and branch-tagged historical ones) keeps its original cash-outflow behaviour untouched. branchId
   // is nullable on CompanyExpense — a branch-scoped ledger only shows the ones actually tagged to that branch.
   const companyExpenses = filters.supplierId ? [] : await prisma.companyExpense.findMany({
-    where: { status: "approved", affectsBranchBalance: false, ...dateWhere, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
+    where: { status: "approved", affectsBranchBalance: false, ...dateWhere, ...COMPANY_CASH_EXPENSE_WHERE, ...(filters.branchId ? { branchId: filters.branchId } : {}) },
     include: { category: true },
   });
   // Currency Conversions have no branchId/supplierId in the schema (see CurrencyConversion model
@@ -2770,12 +2805,12 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // a transport is paid. Party-wide like the two above: unfiltered view only. A Transport record
   // itself (the obligation) is never a row here — it moves no cash.
   const transportPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.transportPayment.findMany({
-    where: { status: "approved", ...dateWhere },
+    where: { status: "approved", ...COMPANY_CASH_PAYMENT_WHERE, ...dateWhere },
     include: { transport: { select: { seq: true, transporterName: true, dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } } },
   });
   // "Other" driver payments (2026-10-29) — the SAME approved rows getTransportPaymentsTotal adds, so the ledger keeps telescoping to Available Cash.
   const driverPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.driverPayment.findMany({
-    where: { status: "approved", ...dateWhere },
+    where: { status: "approved", ...COMPANY_CASH_PAYMENT_WHERE, ...dateWhere },
     include: { driver: { select: { name: true } } },
   });
 

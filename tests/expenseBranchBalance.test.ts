@@ -230,13 +230,19 @@ describe("simplified form (2026-09-27): the Expense Settlement variant — no De
     assert.match(form, /\{general \? \(\s*<div className="fg" style=\{\{ marginTop: 12 \}\}><label className="field-label" htmlFor="exp-description">Description \(optional\)<\/label>/, "description only when general");
     assert.equal((form.match(/exp-description/g) ?? []).length, 2, "one input (id + htmlFor), nowhere else");
     const labels = [...form.matchAll(/<h4>([^<]+)<\/h4>/g)].map((m) => m[1]);
-    assert.deepEqual(labels, ["Expense Information", "Current Outstanding Balance", "Amount", "Payment", "Settlement Summary", "Cash Impact", "Notes"]);
+    assert.deepEqual(labels, ["Expense Information", "Current Outstanding Balance", "Amount", '{general ? "Payment Information" : "Payment"}', "Payment Source", "Settlement Summary", "Cash Impact", "Notes"]);
   });
   test("Expense Information is Date, Category and — for a settlement — the searchable Branch (the general branch of the ternary shows the description instead); the branch is required client-side for a settlement", () => {
     const info = form.slice(form.indexOf("<h4>Expense Information</h4>"), form.indexOf("<h4>Current Outstanding Balance</h4>"));
     assert.match(info, /htmlFor="exp-date"/); assert.match(info, /htmlFor="exp-category"/); assert.match(info, /<BranchCombobox/);
     // 2026-10-06: a fifth field — "Effect on category balance" (Increase / Decrease), shown for both types.
-    assert.equal((info.match(/<label className="field-label"/g) ?? []).length, 5, "Date, Category, Description (general only), Branch (settlement only), Effect on category balance");
+    // 2026-12-03: a sixth — "Paid by branch (optional)", General Expense only (the settlement form is unchanged).
+    assert.equal((info.match(/<label className="field-label"/g) ?? []).length, 5, "Date, Category, Description (general only), Branch (settlement only), Effect on category balance — the 'Paid by branch' label now lives in the shared selector");
+    assert.doesNotMatch(info, /PaidByBranchField/, "the branch selector is no longer in Expense Information");
+    assert.match(form, /\{general && \(\s*<section className="ws-section">\s*<div className="ws-section-head">[^\n]*<h4>Payment Source<\/h4>[\s\S]*?<PaidByBranchField branches=\{branches\} value=\{f\.paidByBranchId\}[^\n]*\/>\s*<\/section>\s*\)\}/, "General Expense renders the shared branch selector in its own Payment Source section, after Payment Information");
+    assert.ok(form.indexOf("<h4>Payment Source</h4>") < form.indexOf("<h4>Notes</h4>") && form.indexOf("<h4>Payment Source</h4>") > form.indexOf("Payment Information"), "order: Payment Information → Payment Source → … → Notes");
+    assert.match(form, /\{!general && \(\s*<div className="fg"[^>]*><label className="field-label" htmlFor="exp-effect">Effect on category balance<\/label>/, "the category-balance control exists on the Expense Settlement form only — a General Expense has none");
+    assert.match(form, /data-compact=\{general \? "" : undefined\}/, "the compact General Expense layout (a data attribute, so the shared modal-ws class stays literal)");
     assert.match(info, /<select id="exp-effect" className="field" value=\{f\.balanceEffect\}/);
     assert.match(form, /if \(!general && !f\.branchId\) return "Select the branch this expense belongs to\.";/);
   });
@@ -301,7 +307,7 @@ describe("source: actions, form, readers, schema — and Daily Reports stay expe
     assert.match(update, /status: \{ in: \["draft", "rejected"\] \}/, "approved expenses are still never edited");
   });
   test("approval: ONE transaction under the BRANCH lock only (no cash lock, no cash read), status compare-and-swap, stored facts re-validated, branch before/after in the audit; no second balance write", () => {
-    assert.match(approve, /withAdvisoryLocks\(locks/); assert.match(approve, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/);
+    assert.match(approve, /withAdvisoryLocks\(locks/); assert.match(approve, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : paidBy \? \[\[LOCK\.BRANCH_GOODS_BALANCE, paidBy\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/);
     assert.match(approve, /current\.status !== "submitted"/); assert.match(approve, /updateMany\(\{ where: \{ id, status: "submitted" \}/);
     assert.match(approve, /getBranchGoodsBalanceOnly\(current\.branchId, tx\)/); assert.match(approve, /no valid exchange rate/);
     assert.match(approve, /Outstanding CDF: \$\{money\(branchBefore\.balanceCdf/);

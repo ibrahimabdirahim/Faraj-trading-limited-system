@@ -308,7 +308,7 @@ describe("Declarer summary and Dispatch summary", () => {
     }
   });
 
-  test("Declarer statement: a two-line approved Declarer Dispatch with no declaration value is ONE zero-balance-impact summary row", async (t) => {
+  test("Declarer statement: a two-line approved Declarer Dispatch with no declaration value has no row at all and moves nothing", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const tag = tagOf();
     const declarer = await prisma.declarer.create({ data: { name: `${tag} decl` } });
@@ -316,12 +316,11 @@ describe("Declarer summary and Dispatch summary", () => {
     try {
       const d = await prisma.declarerDispatch.create({ data: { declarerId: declarer.id, date: new Date("2026-09-04"), status: "approved", locked: true, lines: { create: [{ productId: products[0].id, quantity: 2, unitCost: 1_000, currency: "CDF" }, { productId: products[1].id, quantity: 3, unitCost: 500, currency: "CDF" }] } } });
       const detailed = pick((await getDeclarerStatement({ declarerId: declarer.id, from: FROM, to: TO }))!.statements, "CDF");
-      assert.equal(detailed.rows.length, 2);
+      assert.equal(detailed.rows.filter((r) => r.txn === `dispatch:${d.id}`).length, 0, "a dispatch with no charge is an inventory movement: no Declarer Statement row (2026-12-03)");
       const summary = summarizeStatement(detailed);
       assertReconciles(detailed, summary);
-      assert.equal(summary.rows.length, 1);
-      assert.equal(summary.rows[0].txn, `dispatch:${d.id}`); assert.equal(summary.rows[0].debit, 0, "no declaration value → no charge (the goods' purchase cost is never shown as a debit)"); assert.equal(summary.rows[0].quantity, 5);
-      assert.equal(summary.rows[0].balance, detailed.closingBalance, "an informational dispatch never moves the balance");
+      assert.equal(summary.rows.filter((r) => r.txn === `dispatch:${d.id}`).length, 0);
+      assert.equal(summary.closingBalance, detailed.closingBalance, "an informational dispatch never moves the balance");
     } finally {
       await prisma.declarerDispatch.deleteMany({ where: { declarerId: declarer.id } });
       await prisma.product.deleteMany({ where: { id: { in: products.map((p) => p.id) } } });

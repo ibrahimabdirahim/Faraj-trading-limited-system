@@ -70,7 +70,7 @@ export async function recordStockPriceChange(input: StockPriceChangeInput, userI
   const current = async (): Promise<{ unitCost: number; currency: string; quantity: number }> => {
     if (declarerId) {
       const row = (await getDeclarerStockRows(declarerId)).find((r) => r.productId === product.id);
-      // The CURRENT figure of a declarer product is its reference price (the latest Set New Price, else the landed unit cost the row shows) — the same figure the dialog and tables display.
+      // The CURRENT figure of a declarer product: a price saved BEFORE 2026-12-03 is still its reference price (priceSet); a newer one has repriced the layers, so the row's own landed unit cost IS the price — the same figure the dialog and tables display.
       if (row) { const ref = declarerReferencePrice(row); return { unitCost: ref.unitCost, currency: ref.currency, quantity: row.quantity }; }
       return { unitCost: 0, currency: product.currency, quantity: 0 };
     }
@@ -91,6 +91,8 @@ export async function recordStockPriceChange(input: StockPriceChangeInput, userI
       data: {
         productId: product.id, declarerId, unitCost, currency: now.currency, exchangeRate,
         previousUnitCost: now.unitCost, quantity: now.quantity, date, notes: (input.notes ?? "").trim(), createdById: userId,
+        // A declarer's new price REPRICES the units on hand from this date (lib/declarerFifo.ts FifoReprice); Central Stock keeps its own pool rule.
+        appliesToStock: !!declarerId,
       },
     });
     return { id: row.id, previousUnitCost: now.unitCost, currency: now.currency, quantity: now.quantity };

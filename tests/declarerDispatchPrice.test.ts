@@ -87,7 +87,7 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
     }
   });
 
-  test("Test 2: a dispatch of goods with NO recorded declaration value is listed but never charged — closing equals the opening balance", async (t) => {
+  test("Test 2: a dispatch of goods with NO recorded declaration value is never charged and no longer listed — closing equals the opening balance", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const declarer = await makeDeclarer();
     const product = await makeProduct("gadget");
@@ -103,9 +103,7 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
       const cdf = statement!.statements.find((s) => s.currency === "CDF")!;
       assert.equal(cdf.openingBalance, -500_000);
       assert.equal(cdf.closingBalance, -500_000, "no declaration value → no charge");
-      const row = cdf.rows.find((r) => r.description.includes("gadget"));
-      assert.ok(row, "the dispatch must still be VISIBLE on the statement with its real price");
-      assert.equal(row!.quantity, 5); assert.equal(row!.debit, 0); assert.equal(row!.unitValue, undefined, "the purchase cost is not shown as a declaration value");
+      assert.equal(cdf.rows.find((r) => r.description.includes("gadget")), undefined, "a dispatch that established no charge is an inventory movement only: no Declarer Statement row (2026-12-03)");
     } finally {
       await prisma.supplierPurchase.deleteMany({ where: { supplierId: { in: bought } } });
       await prisma.declarerDispatchLine.deleteMany({ where: { dispatch: { declarerId: declarer.id } } });

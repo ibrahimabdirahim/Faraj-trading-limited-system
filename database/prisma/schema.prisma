@@ -227,10 +227,13 @@ model Branch {
   goodsReceipts          GoodsReceipt[]
   supplierPayments       SupplierPayment[]
   declarerPayments       DeclarerPayment[]
+  transportPayments      TransportPayment[]  @relation("TransportPaymentBranch")
+  driverPayments         DriverPayment[]     @relation("DriverPaymentBranch")
   customerPayments       CustomerPayment[]
   distributionsFrom      Distribution[]             @relation("DistributionFromWarehouse")
   distributionLines      DistributionLine[]         @relation("DistributionLineToBranch")
   companyExpenses        CompanyExpense[]
+  paidExpenses           CompanyExpense[]    @relation("CompanyExpensePaidByBranch")
   expenseOpeningBalances ExpenseOpeningBalance[]
   monthlyProfits         MonthlyBranchProfit[]
   profitAdjustments      BranchProfitAdjustment[]
@@ -973,6 +976,12 @@ model CompanyExpense {
   // Every new or re-saved branch-scoped expense is written true; a Head Office expense stays false.
   exchangeRate         Float?
   affectsBranchBalance Boolean  @default(false)
+  // BRANCH-PAID GENERAL EXPENSE (2026-12-03): set = a General Expense paid with THAT branch's own money — once approved it REDUCES the branch's outstanding balance
+  // (the branch-paid payment rule, via lib/metrics.ts branchAttributedRows) and moves NO company cash (left out of getCashLedger). It stays a normal expense in every
+  // expense report / category balance. A separate column from branchId on purpose: a General Expense keeps branchId null (so nothing that reads branchId — the Expense
+  // Settlement fold, branch filters — changes meaning). null = company cash, as every expense saved before this column.
+  paidByBranchId       String?
+  paidByBranch         Branch?  @relation("CompanyExpensePaidByBranch", fields: [paidByBranchId], references: [id], onDelete: SetNull)
   // 2026-10-06 "Expense statement workflow": the direction this expense moves ITS CATEGORY's
   // balance in the Expenses Report and the Expense Category Balances — "increase" (the default,
   // and what every expense recorded before this column was) or "decrease". Chosen by the user on
@@ -1008,6 +1017,7 @@ model CompanyExpense {
   @@index([status])
   @@index([categoryId])
   @@index([branchId])
+  @@index([paidByBranchId])
   @@index([date])
   // getBranchGoodsBalanceOnly & co. read approved, balance-affecting expenses per branch.
   @@index([branchId, status, affectsBranchBalance])
@@ -1676,6 +1686,10 @@ model BranchCashGiven {
 // editable.
 model SupplierPurchase {
   id             String        @id @default(cuid())
+  // DEFINITIVE DECLARER WORKFLOW (2026-12-03): true = this purchase's declaration charge (quantity × declaration value per line, in the purchase's currency at its own saved rate)
+  // is owed to the Declarer FROM THE PURCHASE and is derived from its lines (so edit/void reconcile by themselves, never twice). Dispatches never charge it.
+  // false = a purchase recorded before this rule: its charge stays whatever the dispatches approved earlier established (stored, never rewritten, never backfilled).
+  declarationOnPurchase Boolean @default(false)
   // Optimistic-concurrency token — see SupplierPayment.version's comment.
   version        Int           @default(1)
   supplierId     String
@@ -1822,11 +1836,17 @@ model TransportPayment {
   approvedAt      DateTime?
   createdById     String?
   createdBy       User?     @relation("TransportPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  // BRANCH-PAID (2026-12-03, same rule as SupplierPayment/DeclarerPayment.affectsBranchBalance): a branch selected on the form = paid with that branch's money —
+  // once approved it reduces the branch's outstanding balance and moves NO company cash. No branch = company cash as always; every row saved before this column is false.
+  branchId             String?
+  branch               Branch?   @relation("TransportPaymentBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  affectsBranchBalance Boolean   @default(false)
   createdAt       DateTime  @default(now())
 
   @@index([transportId])
   @@index([date])
   @@index([status, date])
+  @@index([branchId])
 }
 
 // A company-wide starting Transport balance (2026-09-22 "Transport Opening Balance") — amount
@@ -1989,11 +2009,17 @@ model DriverPayment {
   excessOwed           Float     @default(0)
   createdById          String?
   createdBy            User?     @relation("DriverPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  // BRANCH-PAID (2026-12-03, same rule as SupplierPayment/DeclarerPayment.affectsBranchBalance): a branch selected on the form = paid with that branch's money —
+  // once approved it reduces the branch's outstanding balance and moves NO company cash. No branch = company cash as always; every row saved before this column is false.
+  branchId             String?
+  branch               Branch?   @relation("DriverPaymentBranch", fields: [branchId], references: [id], onDelete: SetNull)
+  affectsBranchBalance Boolean   @default(false)
   createdAt            DateTime  @default(now())
 
   @@index([driverId])
   @@index([status, date])
   @@index([date])
+  @@index([branchId])
 }
 
 // A driver's balance carried forward as of a given date (2026-09-26 "move Driver Opening Balance
@@ -2121,6 +2147,9 @@ model StockPriceChange {
   product          Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
   declarerId       String?
   declarer         Declarer? @relation(fields: [declarerId], references: [id], onDelete: Cascade)
+  // 2026-12-03: true = a declarer's price change REPRICES the units then on hand in the FIFO valuation from `date` (display + later dispatch cost only — never a declaration
+  // charge, a balance or an approved dispatch). false (default) = every change saved before this column, which stays the reference-only price it was.
+  appliesToStock   Boolean   @default(false)
   unitCost         Float
   currency         String
   exchangeRate     Float?

@@ -10,7 +10,7 @@ const git = (...args: string[]) => execFileSync(GIT, args, { cwd: fileURLToPath(
 
 const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const script = read("scripts/declarerFifoReconcile.ts"), lib = read("lib/declarerFifo.ts").split("\n");
-const segA = lib.slice(15, 105).join("\n");
+const segA = lib.slice(lib.findIndex((l) => l.startsWith("export type FifoLayerKind")), lib.findIndex((l) => l.startsWith("// The remaining quantity that has NO reliable cost"))).join("\n");
 const segB = lib.slice(lib.findIndex((l) => l.startsWith("// ---- Value of a slice in the OTHER currency"))).join("\n");
 
 describe("declarerFifoReconcile.ts — self-contained, read-only", () => {

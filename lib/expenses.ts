@@ -84,6 +84,8 @@ export type CompanyExpenseListRow = {
   balanceEffect: ExpenseBalanceEffect;
   // The rate stored on the expense (never today's) and its notes — carried into the page's exports.
   exchangeRate: number | null; notes: string;
+  // 2026-12-03: the branch whose own money paid this General Expense (null = company cash). It never changes the expense's category / report figures.
+  paidByBranchId?: string | null; paidByBranchName?: string | null;
 };
 
 export async function getCompanyExpenses(filters: {
@@ -101,14 +103,15 @@ export async function getCompanyExpenses(filters: {
     where: {
       ...(filters.status ? { status: filters.status } : {}),
       ...(filters.categoryId ? { categoryId: filters.categoryId } : {}),
-      ...(filters.branchId ? { branchId: filters.branchId } : {}),
-      ...(filters.branchIds ? { branchId: { in: filters.branchIds } } : {}),
+      // A branch-paid General Expense keeps branchId null, so a branch filter / a branch-restricted caller reaches it through paidByBranchId too.
+      ...(filters.branchId ? { OR: [{ branchId: filters.branchId }, { paidByBranchId: filters.branchId }] } : {}),
+      ...(filters.branchIds ? { AND: [{ OR: [{ branchId: { in: filters.branchIds } }, { paidByBranchId: { in: filters.branchIds } }] }] } : {}),
       ...(filters.currency ? { currency: filters.currency } : {}),
       ...(filters.from && filters.to ? { date: { gte: filters.from, lt: filters.to } } : {}),
       ...(filters.vendor ? { vendorName: { contains: filters.vendor, mode: "insensitive" } } : {}),
       ...(filters.affectsBranchBalance === undefined ? {} : { affectsBranchBalance: filters.affectsBranchBalance }),
     },
-    include: { category: true, branch: true, createdBy: true },
+    include: { category: true, branch: true, paidByBranch: { select: { name: true } }, createdBy: true },
     orderBy: { date: "desc" },
   });
   return rows.map((e) => ({
@@ -116,7 +119,7 @@ export async function getCompanyExpenses(filters: {
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, status: e.status, createdByName: e.createdBy?.name ?? "—",
     affectsBranchBalance: e.affectsBranchBalance, balanceEffect: e.balanceEffect === "decrease" ? "decrease" : "increase",
-    exchangeRate: e.exchangeRate, notes: e.notes,
+    exchangeRate: e.exchangeRate, notes: e.notes, paidByBranchId: e.paidByBranchId, paidByBranchName: e.paidByBranch?.name ?? null,
   }));
 }
 
@@ -126,6 +129,7 @@ export type CompanyExpenseDetail = {
   paymentMethod: string; receiptImage: string | null; notes: string;
   // Expense Settlement (2026-09-27) — see CompanyExpense.exchangeRate/affectsBranchBalance.
   exchangeRate: number | null; affectsBranchBalance: boolean; balanceEffect: ExpenseBalanceEffect;
+  paidByBranchId: string | null; paidByBranchName: string | null; // 2026-12-03 branch-paid General Expense
   status: string;
   createdByName: string; createdAt: Date;
   submittedAt: Date | null;
@@ -137,7 +141,7 @@ export type CompanyExpenseDetail = {
 export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpenseDetail | null> {
   const e = await prisma.companyExpense.findUnique({
     where: { id },
-    include: { category: true, branch: true, createdBy: true, approvedBy: true, rejectedBy: true, cancelledBy: true },
+    include: { category: true, branch: true, paidByBranch: { select: { name: true } }, createdBy: true, approvedBy: true, rejectedBy: true, cancelledBy: true },
   });
   if (!e) return null;
   return {
@@ -145,6 +149,7 @@ export async function getCompanyExpenseDetail(id: string): Promise<CompanyExpens
     vendorName: e.vendorName, branchId: e.branchId, branchName: e.branch?.name ?? null, currency: e.currency, amount: e.amount,
     paymentMethod: e.paymentMethod, receiptImage: e.receiptImage, notes: e.notes,
     exchangeRate: e.exchangeRate, affectsBranchBalance: e.affectsBranchBalance, balanceEffect: e.balanceEffect === "decrease" ? "decrease" : "increase",
+    paidByBranchId: e.paidByBranchId, paidByBranchName: e.paidByBranch?.name ?? null,
     status: e.status,
     createdByName: e.createdBy?.name ?? "—", createdAt: e.createdAt,
     submittedAt: e.submittedAt,

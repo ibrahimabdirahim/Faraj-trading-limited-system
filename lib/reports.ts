@@ -1974,10 +1974,25 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
 // Conversion Summary, Cash Summary, and richer Executive Summary counts. Returns undefined when
 // the range isn't exactly one day — the caller falls back to the plain multi-branch table in
 // that case.
+// Transport / driver payments and General Expenses paid with this branch's own money on one business day (2026-12-03), as two-leg rows with a label.
+async function loadBranchOtherPaidForDay(branchId: string, day: Date) {
+  const [transport, driver, expenses] = await Promise.all([
+    prisma.transportPayment.findMany({ where: { branchId, date: day, status: "approved", affectsBranchBalance: true }, include: { transport: { select: { seq: true, transporterName: true } } }, orderBy: { seq: "asc" } }),
+    prisma.driverPayment.findMany({ where: { branchId, date: day, status: "approved", affectsBranchBalance: true }, include: { driver: { select: { name: true } } }, orderBy: { seq: "asc" } }),
+    prisma.companyExpense.findMany({ where: { paidByBranchId: branchId, date: day, status: "approved" }, include: { category: { select: { name: true } } }, orderBy: { seq: "asc" } }),
+  ]);
+  const legs = (r: { amount: number; currency: string }) => ({ amountCdf: r.currency === "CDF" ? r.amount : 0, amountUsd: r.currency === "USD" ? r.amount : 0 });
+  return [
+    ...transport.map((p) => ({ label: `Transport Payment — ${p.transport.transporterName || `Transport ${p.transport.seq}`}`, ...legs(p) })),
+    ...driver.map((p) => ({ label: `Driver Payment — ${p.driver.name}`, ...legs(p) })),
+    ...expenses.map((e) => ({ label: `General Expense — ${e.category.name}`, ...legs(e) })),
+  ];
+}
+
 async function buildDailyBranchStatement(branchId: string, from: Date, to: Date): Promise<BranchStatement | undefined> {
   if (addDays(from, 1).getTime() !== to.getTime()) return undefined;
 
-  const [branch, report, opening, dayPayments, receipts, conversionRows, conversionImpact, balances, declarerPaid] = await Promise.all([
+  const [branch, report, opening, dayPayments, receipts, conversionRows, conversionImpact, balances, declarerPaid, otherPaid] = await Promise.all([
     prisma.branch.findUnique({ where: { id: branchId } }),
     // createdBy/approvedBy only ever need .name below.
     prisma.dailyReport.findFirst({ where: { branchId, date: from, deletedAt: null }, include: { expenses: true, createdBy: { select: { name: true } }, approvedBy: { select: { name: true } } } }),
@@ -1989,6 +2004,8 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
     getCurrencyConversionCashImpact(from, to),
     getSuppliersWithBalances(),
     prisma.declarerPayment.findMany({ where: { branchId, date: from, status: "approved", affectsBranchBalance: true }, include: { declarer: { select: { name: true } } }, orderBy: { seq: "asc" } }),
+    // Transport / driver payments and General Expenses paid with this branch's money (2026-12-03) — the same rule as the Declarer payments above.
+    loadBranchOtherPaidForDay(branchId, from),
   ]);
   if (!branch) return undefined;
 
@@ -2004,7 +2021,7 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
   // cash outflow, so they must never reduce this branch-day's net/closing cash.
   const sumOf = (list: { amountCdf: number; amountUsd: number }[]) => list.reduce((a, p) => ({ cdf: a.cdf + p.amountCdf, usd: a.usd + p.amountUsd }), { cdf: 0, usd: 0 });
   const supplierByBranch = sumOf(dayPayments.filter((p) => p.affectsBranchBalance)), supplierByCompany = sumOf(dayPayments.filter((p) => !p.affectsBranchBalance));
-  const declarerByBranch = sumOf(declarerPaid);
+  const declarerByBranch = sumOf([...declarerPaid, ...otherPaid]); // Declarer + Transport / driver payments + General Expenses paid with this branch's money
   const netCdf = cashCdf - supplierByBranch.cdf - declarerByBranch.cdf, netUsd = cashUsd - supplierByBranch.usd - declarerByBranch.usd;
   const closingCdf = opening.cdf + netCdf, closingUsd = opening.usd + netUsd;
 
@@ -2065,6 +2082,7 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
       ["Branch Expenses Reported (not in total — reporting only)", -expCdf, -expUsd],
       ...(dayPayments.some((p) => p.affectsBranchBalance) ? [["Supplier Payments paid by this branch", -supplierByBranch.cdf, -supplierByBranch.usd]] : []),
       ...declarerPaid.map((p) => [`Declarer Payment paid by this branch — ${p.declarer.name}`, -p.amountCdf, -p.amountUsd]),
+      ...otherPaid.map((p) => [`${p.label} paid by this branch`, -p.amountCdf, -p.amountUsd]),
       ["Supplier Payments (not in total)", -supplierByCompany.cdf, -supplierByCompany.usd],
       ["Currency Conversions (not in total)", conversionImpact.cdf, conversionImpact.usd],
     ],
@@ -2076,7 +2094,7 @@ async function buildDailyBranchStatement(branchId: string, from: Date, to: Date)
   // submitted), each expense line, each supplier payment, each goods-received line — matching
   // the same "count every record" convention getReportSummaryMetrics uses for its own
   // transactionCount.
-  const transactionCount = (report ? 1 : 0) + expenseLines.length + dayPayments.length + declarerPaid.length + receipts.length;
+  const transactionCount = (report ? 1 : 0) + expenseLines.length + dayPayments.length + declarerPaid.length + otherPaid.length + receipts.length;
 
   return {
     branchName: branch.name,

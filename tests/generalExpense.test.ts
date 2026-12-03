@@ -235,7 +235,7 @@ describe("source: the type is decided and enforced on the server; the UI splits 
   test("approval/cash: unchanged — the cash ledger excludes settlements, so a general expense (false) is the only kind that reaches cash", () => {
     assert.match(read("lib/metrics.ts"), /where: \{ status: "approved", affectsBranchBalance: false, \.\.\.dateWhere/);
     const approve = strip(fnBody(actions, "approveCompanyExpense"));
-    assert.match(approve, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/);
+    assert.match(approve, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : paidBy \? \[\[LOCK\.BRANCH_GOODS_BALANCE, paidBy\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/);
   });
   test("the page: exactly two tabs (Expense Settlement | General Expense), one query split by type, a creation button per tab; no KPI cards, pagination or charts; a Manage Categories link in the header (2026-09-28, restored at the user's request); the General tab DOES carry its own company-wide-only Opening Balances button (2026-09-28)", () => {
     const page = strip(read("app/(app)/finance/expenses/page.tsx"));

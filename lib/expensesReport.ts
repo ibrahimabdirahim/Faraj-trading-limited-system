@@ -73,7 +73,7 @@ export async function getExpenseReportRows(f: ExpenseReportFilters, restrictToBr
   });
   const q = (f.q ?? "").trim().toLowerCase();
   if (!q) return rows;
-  return rows.filter((r) => `${companyExpenseNumber(r.seq)} ${r.description} ${r.vendorName} ${r.categoryName} ${r.branchName ?? ""} ${r.notes}`.toLowerCase().includes(q));
+  return rows.filter((r) => `${companyExpenseNumber(r.seq)} ${r.description} ${r.vendorName} ${r.categoryName} ${r.branchName ?? ""} ${r.paidByBranchName ?? ""} ${r.notes}`.toLowerCase().includes(q));
 }
 
 // ---- the statement ------------------------------------------------------------------------------

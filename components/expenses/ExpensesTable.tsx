@@ -23,6 +23,8 @@ export type ExpenseListRow = {
   exchangeRate?: number | null; notes?: string;
   // True for a branch expense (increases its branch's balance, no cash effect); false/absent = a historical cash expense.
   affectsBranchBalance?: boolean;
+  // The branch whose own money paid this General Expense (2026-12-03); absent/null = company cash.
+  paidByBranchName?: string | null;
 };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
@@ -96,7 +98,7 @@ export default function ExpensesTable({
     ? ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Amount", "Currency", "Exchange Rate", "Method", "Status", "Recorded By", "Notes"]
     : ["Reference", "Date", "Category", "Branch", "Amount", "Currency", "Exchange Rate", "Method", "Status", "Recorded By", "Notes"];
   const exportRows = sorted.map((r) => general
-    ? [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.branchName || "Head Office", r.amount, r.currency, r.exchangeRate ?? "—", r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName, r.notes ?? ""]
+    ? [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.paidByBranchName ? `Paid by ${r.paidByBranchName}` : r.branchName || "Head Office", r.amount, r.currency, r.exchangeRate ?? "—", r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName, r.notes ?? ""]
     : [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.branchName ?? "—", r.amount, r.currency, r.exchangeRate ?? "—", r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName, r.notes ?? ""]);
 
   if (rows.length === 0) {
@@ -167,7 +169,7 @@ export default function ExpensesTable({
                     {general ? <td className="t-sub">{r.description}</td> : <td className="t-sub">{r.branchName || "—"}</td>}
                     <td className="num" style={{ fontWeight: 600 }}>{fmt(r.amount, r.currency === "USD" ? 2 : 0)}</td>
                     <td className="t-sub">{r.currency}</td>
-                    <td className="t-sub">{r.paymentMethod}</td>
+                    <td className="t-sub">{r.paymentMethod}{general && r.paidByBranchName && <div style={{ fontSize: 11.5 }}>Paid by {r.paidByBranchName} (branch money)</div>}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                     <td className="t-sub">{r.createdByName}</td>
                     <td><ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} /></td>
@@ -190,7 +192,7 @@ export default function ExpensesTable({
                 <div className="exp-card-top">
                   <div>
                     <div className="exp-card-name">{r.categoryName}</div>
-                    <div className="exp-card-sub">{general ? r.description : (r.branchName || "—")} · {fmtDate(r.date)}</div>
+                    <div className="exp-card-sub">{general ? `${r.description}${r.paidByBranchName ? ` · Paid by ${r.paidByBranchName}` : ""}` : (r.branchName || "—")} · {fmtDate(r.date)}</div>
                   </div>
                   <ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} />
                 </div>

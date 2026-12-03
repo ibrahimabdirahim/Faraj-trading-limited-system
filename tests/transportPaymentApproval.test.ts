@@ -168,9 +168,9 @@ describe("6/8. server-side workflow, permissions, transitions and audit", () => 
 describe("6/7. accounting policy: only APPROVED payments move balances and cash; the schema defaults keep history untouched", () => {
   test("every reader of transport payments filters on approved: the cash total, the cash ledger, the reconciliation scripts", () => {
     const m = read("lib/metrics.ts");
-    assert.match(m, /prisma\.transportPayment\.findMany\(\{ where: \{ status: "approved" \}, select: \{ amount: true, currency: true \} \}\)/);
-    assert.match(m, /prisma\.transportPayment\.findMany\(\{\s*where: \{ status: "approved", \.\.\.dateWhere \}/);
-    assert.match(read("scripts/reconcile-cash-balance.ts"), /transportPayment\.findMany\(\{ where: \{ status: "approved" \}/);
+    assert.match(m, /prisma\.transportPayment\.findMany\(\{ where: \{ status: "approved", \.\.\.COMPANY_CASH_PAYMENT_WHERE \}, select: \{ amount: true, currency: true \} \}\)/); // branch-paid rows move no company cash (2026-12-03)
+    assert.match(m, /prisma\.transportPayment\.findMany\(\{\s*where: \{ status: "approved", \.\.\.COMPANY_CASH_PAYMENT_WHERE, \.\.\.dateWhere \}/);
+    assert.match(read("scripts/reconcile-cash-balance.ts"), /transportPayment\.findMany\(\{ where: \{ status: "approved", affectsBranchBalance: false \}/);
     const t = read("lib/transport.ts");
     assert.match(t, /const paid = t\.payments\.filter\(isApprovedTransportPayment\)\.reduce/);
   });

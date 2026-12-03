@@ -159,7 +159,7 @@ describe("ONE formula, ONE engine, ONE reader — nothing else derives a Central
     const declarers = read("lib/declarers.ts");
     assert.match(declarers, /NOT the Central Stock Price \(lib\/centralStockPrice\.ts\) and deliberately not routed through it/);
     assert.doesNotMatch(code("lib/declarers.ts"), /calculateCentralStockPrice|computeMovingAverageCosts/);
-    assert.match(code("lib/declarers.ts"), /replayFifo\(v\.inflows, v\.outflows\)/, "per declarer + product, the one canonical FIFO engine (2026-11-16)");
+    assert.match(code("lib/declarers.ts"), /replayFifo\(v\.inflows, v\.outflows, v\.reprices\)/, "per declarer + product, the one canonical FIFO engine (2026-11-16)");
     assert.doesNotMatch(code("lib/declarerFifo.ts"), /calculateCentralStockPrice|computeMovingAverageCosts|centralStockPrice/, "the FIFO engine never calls the Central Stock rule");
     // The company-wide Declarer Stock row (getAllDeclarerStockRows) blends several declarers'
     // OWN averages as total value ÷ total quantity — a consolidation of already-final figures,

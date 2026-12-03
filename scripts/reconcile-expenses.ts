@@ -23,7 +23,7 @@ const f = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 })
 export async function reconcileExpenses() {
   const mismatches: string[] = []; const notes: string[] = [];
   const [expenses, openings, tomorrow] = await Promise.all([
-    prisma.companyExpense.findMany({ select: { id: true, seq: true, date: true, status: true, currency: true, amount: true, affectsBranchBalance: true, balanceEffect: true, categoryId: true, sourceType: true, sourceId: true, exchangeRate: true } }),
+    prisma.companyExpense.findMany({ select: { id: true, seq: true, date: true, status: true, currency: true, amount: true, affectsBranchBalance: true, paidByBranchId: true, balanceEffect: true, categoryId: true, sourceType: true, sourceId: true, exchangeRate: true } }),
     prisma.expenseOpeningBalance.findMany({ select: { categoryId: true, branchId: true, currency: true, amount: true, effectiveDate: true } }),
     Promise.resolve(new Date(Date.now() + 86_400_000)),
   ]);
@@ -32,7 +32,7 @@ export async function reconcileExpenses() {
   const gross = Object.fromEntries(sum(approved, (e) => e.amount));
   const signed = Object.fromEntries(sum(approved, (e) => (e.affectsBranchBalance ? -e.amount : expenseBalanceEffect(e))));
   const openingTotal = Object.fromEntries((["CDF", "USD"] as const).map((c) => [c, openings.filter((o) => o.currency === c).reduce((a, o) => a + o.amount, 0)]));
-  const cash = Object.fromEntries(sum(approved.filter((e) => !e.affectsBranchBalance), (e) => e.amount)); // a cash outflow: its full amount
+  const cash = Object.fromEntries(sum(approved.filter((e) => !e.affectsBranchBalance && !e.paidByBranchId), (e) => e.amount)); // a cash outflow: its full amount (not a settlement, not paid with a branch's money)
 
   // KPI
   const kpi = await getApprovedCompanyExpensesTotal();

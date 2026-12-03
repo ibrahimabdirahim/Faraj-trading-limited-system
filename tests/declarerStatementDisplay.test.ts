@@ -68,16 +68,16 @@ test("goods received show the purchase's own saved rate and nothing owed; goods 
   if (!ready) return t.skip("not a local test database");
   const rows = await ledger("CDF");
   const received = find(rows, "CDF-IN");
-  assert.deepEqual(cells(received).slice(0, 6), ["10", "100 FC", "—", "—", "2,000", "—", "-500 FC"].slice(0, 6)); assert.equal(received.rateValue, 2_000); assert.equal(received.equivalentValue, null, "no amount, so no equivalent — never 0");
+  assert.deepEqual(cells(received).slice(0, 6), ["10", "1,000 FC", "—", "—", "2,000", "USD 0.50", "-500 FC"].slice(0, 6)); // the Equivalent column now carries the saved total at its own rate (1,000 FC ÷ 2,000); 2026-12-03: Declaration Value on a Goods Received row is the line's saved Declarer Total (10 × 100) assert.equal(received.rateValue, 2_000); assert.equal(received.equivalentValue, null, "no amount, so no equivalent — never 0");
   const noRate = find(rows, "USD-NORATE");
-  assert.deepEqual(cells(noRate).slice(0, 6), ["10", "$2", "—", "—", "—", "—"]); assert.equal(noRate.noUnitEquivalent, true, "a USD value shown in the CDF statement is never converted as if it were FC");
-  const uncharged = rows.find((r) => r.description.startsWith("Goods Dispatched (no declaration charge)"))!;
-  assert.deepEqual(cells(uncharged).slice(0, 6), ["2", "—", "—", "—", "—", "—"]);
+  assert.deepEqual(cells(noRate).slice(0, 6), ["10", "—", "—", "—", "—", "USD 20.00"]); assert.equal(noRate.noUnitEquivalent, true, "no saved rate: the CDF statement shows a dash as the main value (never an invented conversion) and keeps the original USD 20.00 visible");
+  const uncharged = rows.find((r) => r.description.startsWith("Goods Dispatched (no declaration charge)"));
+  assert.equal(uncharged, undefined, "a dispatch that established no charge is an inventory movement: it has no row in the Declarer Statement (2026-12-03)");
   // a dispatch priced in CDF with a saved rate, read in the USD statement: its quantity and declaration value are shown, and add nothing to the USD quantity total
   const other = (await ledger("USD")).find((r) => r.description.startsWith("Goods Dispatched (USD equivalent)") && r.description.includes("rice"))!;
   assert.deepEqual([other.qty, other.unitValue, other.debit, other.equivalent, other.noUnitEquivalent], ["3", "100 FC", "$0.15", "CDF 300", true], "the FC actually declared, not the USD debit repeated");
   const inUsd = find(await ledger("USD"), "CDF-IN");
-  assert.deepEqual([inUsd.rate, inUsd.equivalent, inUsd.noUnitEquivalent], ["2,000", "—", true]);
+  assert.deepEqual([inUsd.rate, inUsd.unitValue, inUsd.equivalent, inUsd.noUnitEquivalent], ["2,000", "$0.50", "CDF 1,000", true], "seen from the USD statement the saved total is the main value at the purchase's own rate, the original FC total beside it");
 });
 
 test("totals, running balance and closing balance are the account's own figures, in both views", async (t) => {

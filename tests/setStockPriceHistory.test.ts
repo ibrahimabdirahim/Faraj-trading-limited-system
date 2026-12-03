@@ -91,7 +91,7 @@ describe("Set New Price in the product transaction history (real database)", () 
     assert.equal(rows[0].branchName, `Declarer — ${tag} declarer`);
     assert.deepEqual(rows[0].priceChange, { previousUnitCost: 2_100, unitCost: 2_500, currency: "CDF", quantity: 100, pool: "declarer" });
     const dr = (await getDeclarerStockRows(declarerId)).find((x) => x.productId === p.id)!;
-    assert.deepEqual([dr.unitCost, dr.priceSet?.unitCost], [2_100, 2_500], "FIFO (2026-11-16): the event is recorded and shown as a reference; the declarer's batch cost is still the purchase cost");
+    assert.deepEqual([dr.unitCost, dr.priceSet?.unitCost], [2_500, 2_500], "2026-12-03: the event is recorded and reprices the declarer's units on hand to 2,500");
   });
   test("4/6: a USD pool's event shows USD — the stored currency, nothing converted, no rate applied to the prices", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);

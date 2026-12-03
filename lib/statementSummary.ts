@@ -30,8 +30,12 @@ function transactionLabel(r: StatementRow): string {
   return d.replace(/ — (FC|USD) component$/, "");
 }
 
+// A transaction's quantity is its CHARGED goods (2026-12-03): units dispatched with no declaration charge are listed on their own row but never added into it. A transaction with no charged goods at all
+// (a fully uncharged dispatch, or goods received) shows the quantity it does record, so the row is never blank.
 function goodsQuantity(rows: StatementRow[]): number | undefined {
-  const quantities = rows.map((r) => r.quantity ?? r.shownGoods?.quantity).filter((q): q is number => q != null);
+  const charged = rows.filter((r) => !r.unchargedGoods);
+  const counted = charged.some((r) => r.kind === "goods") ? charged.filter((r) => r.kind === "goods") : rows;
+  const quantities = counted.map((r) => r.quantity ?? r.shownGoods?.quantity).filter((q): q is number => q != null);
   return quantities.length > 0 ? quantities.reduce((a, q) => a + q, 0) : undefined;
 }
 
@@ -81,6 +85,11 @@ export function summarizeStatement(statement: CurrencyStatement): CurrencyStatem
       dualCurrency: g.rows.some((r) => r.dualCurrency) || undefined,
       txn: first.txn,
       declarerRow: first.declarerRow,
+      // A Goods Received transaction (one purchase): its Declaration Value is the sum of its lines' saved Declarer Totals — information only, no debit or credit.
+      ...(first.purchaseCharge ? (g.rows.every((r) => r.shownGoods)
+        ? { purchaseCharge: true, shownGoods: { quantity: g.rows.reduce((a, r) => a + r.shownGoods!.quantity, 0), unitValue: g.rows.reduce((a, r) => a + r.shownGoods!.unitValue, 0), total: true } } // the other currency's view of the purchase
+        : { purchaseCharge: true, unitValue: g.rows.reduce((a, r) => a + (r.shownGoods ? 0 : (r.unitValue ?? 0)), 0) }) : {}), // a purchase's Declaration Value = the sum of its lines' saved Declarer Totals
+      ...(first.receivedGoods ? { receivedGoods: true, unitValue: g.rows.reduce((a, r) => a + (r.unitValue ?? 0), 0) } : {}),
       // Declarer Statement: the equivalent is added row by row; a Rate is shown only when the group's money shares ONE saved rate.
       // The quantity includes goods priced in the other currency (carried on their equivalent rows) — each line appears once in a currency ledger.
       ...(first.declarerRow ? { equivalentTotal: declarerGroupEquivalent(g.rows, statement.currency), exchangeRate: singleRate(g.rows), quantity: goodsQuantity(g.rows) } : {}),

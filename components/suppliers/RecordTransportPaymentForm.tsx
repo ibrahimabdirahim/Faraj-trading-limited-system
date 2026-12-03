@@ -9,6 +9,7 @@ import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
 import DateFieldError from "@/components/shared/DateFieldError";
 import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import PaidByBranchField from "@/components/shared/PaidByBranchField";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -27,7 +28,7 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // through its dispatch (lib/transport.ts resolveTransporterName) — shown so the payment clearly
 // identifies WHO is being paid ("Pay Driver"); null/absent for a purchase's free-text transporter.
 // buttonLabel lets the Driver Profile's compact rows say "Pay" — same form, same action.
-export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string; charges?: number };
+export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string; charges?: number; branchId?: string | null };
 
 export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport", payment }: {
   transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD";
@@ -48,6 +49,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   const [referenceNumber, setReferenceNumber] = useState(payment?.referenceNumber ?? "");
   const [notes, setNotes] = useState(payment?.notes ?? "");
   const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
+  const [branchId, setBranchId] = useState(payment?.branchId ?? "");
   // Edit mode only: the registered drivers and whether this record's driver may be changed (decided by the server, which re-checks on save).
   const [drivers, setDrivers] = useState<Awaited<ReturnType<typeof getTransportDriverOptionsAction>> | null>(null);
   const [driverId, setDriverId] = useState("");
@@ -65,7 +67,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
 
   function reset() {
     if (payment) return;
-    setAmount(outstanding > 0 ? String(outstanding) : ""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges("");
+    setAmount(outstanding > 0 ? String(outstanding) : ""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges(""); setBranchId("");
   }
 
   const amountNum = parseNum(amount);
@@ -81,8 +83,8 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     setSaving(true);
     try {
       const res = payment
-        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, ...(driverChanged ? { driverId } : {}) })
-        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum });
+        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, branchId: branchId || null, ...(driverChanged ? { driverId } : {}) })
+        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, branchId: branchId || undefined });
       if (!res.ok) { setError(res.error ?? "Could not save payment."); return; }
       setOpen(false);
       reset();
@@ -149,6 +151,8 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
                 <div className="fg"><label className="field-label">Reference number</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
               </div>
+              {/* Same place as the Supplier Payment form's Branch field: after the method / reference row, before Notes. */}
+              <PaidByBranchField value={branchId} onChange={setBranchId} />
               <label className="field-label">Notes</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

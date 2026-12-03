@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { declarerValuationIn, type RateGapSource, type CurrencyValuation, type DisplayCurrency, type DeclarerUnitCostSource, type ValuedRow } from "./declarerStockCost";
 import { eligibleSinceOpening, openingAmountsAsOf } from "./openingEligibility";
-import { replayFifo, fifoSlices, sliceValueInOther, unknownCostQuantity, layerRemainingValue, type FifoInflow, type FifoOutflow, type FifoResult, type FifoDrawable } from "./declarerFifo";
+import { replayFifo, fifoSlices, sliceValueInOther, unknownCostQuantity, layerRemainingValue, type FifoInflow, type FifoOutflow, type FifoReprice, type FifoResult, type FifoDrawable } from "./declarerFifo";
 import { prisma } from "./db";
 import { applyCurrencySettlementDirection, convertOneWay, sumUnconverted, paymentSettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { transportInCurrency } from "./lineTransport";
@@ -91,25 +91,44 @@ export type { DeclarerCharge };
 // The facts declaration charges are established from (lib/declarerCharges.ts): every purchase line routed through the declarers (voided ones too — a dispatch approved
 // before a void keeps its charge), Opening Goods, approved dispatches with their stored allocation, and quantity decreases.
 async function loadChargeFacts(declarerIds: string[], client: PrismaOrTxClient) {
-  const [lines, opening, dispatches, decreases] = await Promise.all([
-    client.supplierPurchaseLine.findMany({ where: { productId: { not: null }, purchase: { declarerId: { in: declarerIds } } }, select: { id: true, productId: true, quantity: true, declarationFee: true, purchase: { select: { id: true, declarerId: true, date: true, createdAt: true, voidedAt: true, currency: true, exchangeRate: true } } } }),
+  const [lines, opening, dispatches, decreases, flagged] = await Promise.all([
+    // Purchases flagged declarationOnPurchase are charged by the purchase itself (purchaseCharges below): they are NOT dispatch layers, so a dispatch can never charge them.
+    client.supplierPurchaseLine.findMany({ where: { productId: { not: null }, purchase: { declarerId: { in: declarerIds }, declarationOnPurchase: false } }, select: { id: true, productId: true, quantity: true, declarationFee: true, purchase: { select: { id: true, declarerId: true, date: true, createdAt: true, voidedAt: true, currency: true, exchangeRate: true } } } }),
     client.declarerOpeningStock.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, currency: true, exchangeRate: true, date: true, createdAt: true } }),
     client.declarerDispatch.findMany({ where: { status: "approved", declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, date: true, approvedAt: true, createdAt: true, declarationAllocation: true, lines: { orderBy: { id: "asc" }, select: { id: true, productId: true, quantity: true } } } }),
     client.declarerStockAdjustment.findMany({ where: { declarerId: { in: declarerIds }, quantity: { lt: 0 } }, select: { id: true, declarerId: true, productId: true, quantity: true, createdAt: true } }),
+    client.supplierPurchaseLine.findMany({ where: { declarationFee: { gt: 0 }, quantity: { gt: 0 }, purchase: { declarerId: { in: declarerIds }, declarationOnPurchase: true, voidedAt: null } }, orderBy: { id: "asc" }, select: { id: true, productId: true, productName: true, quantity: true, declarationFee: true, purchase: { select: { id: true, declarerId: true, date: true, currency: true, exchangeRate: true } } } }),
   ]);
+  // THE PURCHASE CREATES THE CHARGE: each line's saved Declarer Total (quantity × declaration value) in the purchase's currency at its own saved rate. Derived, never stored twice.
+  const purchaseCharges: DeclarerCharge[] = flagged.map((l) => ({
+    purchaseId: l.purchase.id, productName: l.productName, declarerId: l.purchase.declarerId as string, productId: l.productId ?? "", dispatchId: "", lineId: l.id, date: l.purchase.date, layerDate: l.purchase.date,
+    quantity: l.quantity, declarationFee: l.declarationFee, amount: l.quantity * l.declarationFee, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate,
+  }));
   const layers: ChargeLayer[] = [
     ...lines.map((l) => ({ declarerId: l.purchase.declarerId as string, productId: l.productId as string, source: "purchase" as const, sourceId: l.purchase.id, id: l.id, date: l.purchase.date, createdAt: l.purchase.createdAt, voidedAt: l.purchase.voidedAt, quantity: l.quantity, declarationFee: l.declarationFee, currency: l.purchase.currency, exchangeRate: l.purchase.exchangeRate })),
     ...opening.map((o) => ({ declarerId: o.declarerId, productId: o.productId, source: "opening" as const, sourceId: o.id, id: o.id, date: o.date, createdAt: o.createdAt, voidedAt: null, quantity: o.quantity, declarationFee: 0, currency: o.currency, exchangeRate: o.exchangeRate })),
   ];
   const established: ChargeDispatch[] = dispatches.map((d) => ({ id: d.id, declarerId: d.declarerId, date: d.date, establishedAt: d.approvedAt ?? d.createdAt, createdAt: d.createdAt, lines: d.lines, stored: parseChargeAllocation(d.declarationAllocation) }));
   const reductions: ChargeReduction[] = decreases.map((x) => ({ id: x.id, declarerId: x.declarerId, productId: x.productId, quantity: -x.quantity, createdAt: x.createdAt }));
-  return { layers, dispatches: established, reductions };
+  return { layers, dispatches: established, reductions, purchaseCharges };
 }
 
 export async function getDeclarerCharges(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<Map<string, DeclarerCharge[]>> {
   if (declarerIds.length === 0) return new Map();
   const f = await loadChargeFacts(declarerIds, client);
-  return chargesFromAllocations(f.dispatches, resolveChargeAllocations(f.layers, f.dispatches, f.reductions).allocations);
+  const out = chargesFromAllocations(f.dispatches, resolveChargeAllocations(f.layers, f.dispatches, f.reductions).allocations); // charges ESTABLISHED by dispatches approved before the purchase rule: history, kept
+  for (const c of f.purchaseCharges) out.set(c.declarerId, [...(out.get(c.declarerId) ?? []), c]);
+  for (const list of out.values()) list.sort((a, b) => a.date.getTime() - b.date.getTime() || (a.dispatchId < b.dispatchId ? -1 : a.dispatchId > b.dispatchId ? 1 : 0) || (a.lineId < b.lineId ? -1 : 1));
+  return out;
+}
+
+// The purchase layers each APPROVED dispatch's established charge draws on (stored snapshot, or derived for pre-snapshot dispatches). Read-only — used by the reconciliation guard
+// (lib/declarerChargeReconcile.ts) so a purchase is never charged at purchase while a dispatch still charges the same goods.
+export async function getDispatchChargeSources(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<{ dispatchId: string; sourceId: string; quantity: number; amount: number }[]> {
+  if (declarerIds.length === 0) return [];
+  const f = await loadChargeFacts(declarerIds, client);
+  const { allocations } = resolveChargeAllocations(f.layers, f.dispatches, f.reductions);
+  return [...allocations].flatMap(([dispatchId, list]) => list.filter((a) => a.source === "purchase" && a.declarationFee > 0).map((a) => ({ dispatchId, sourceId: a.sourceId, quantity: a.quantity, amount: a.quantity * a.declarationFee })));
 }
 
 // The obligation a dispatch's approval establishes. Read-only: approveDeclarerDispatch stores the result inside its transaction and declarer-stock lock, AFTER the status flip.
@@ -131,7 +150,7 @@ export async function prepareDeclarationAmendment(client: PrismaOrTxClient, decl
     next: async () => {
       const now = await loadChargeFacts([declarerId], client);
       const dispatch = now.dispatches.find((d) => d.id === dispatchId)!;
-      return amendAllocation(previous, old.lines, dispatch, now.layers, now.dispatches, now.reductions);
+      return amendAllocation(previous, dispatch);
     },
   };
 }
@@ -439,12 +458,12 @@ export type DeclarerStockRow = {
 };
 
 // The raw, immutable facts a declarer's FIFO replay is made of — loaded once, in one batch of queries, for any number of declarers. Keyed "declarerId|productId".
-export type DeclarerFifoInputs = { inflows: FifoInflow[]; outflows: FifoOutflow[] };
+export type DeclarerFifoInputs = { inflows: FifoInflow[]; outflows: FifoOutflow[]; reprices: FifoReprice[] };
 export async function loadDeclarerFifoInputs(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<Map<string, DeclarerFifoInputs>> {
   const map = new Map<string, DeclarerFifoInputs>();
   if (declarerIds.length === 0) return map;
-  const slot = (d: string, p: string) => { const k = `${d}|${p}`; let v = map.get(k); if (!v) { v = { inflows: [], outflows: [] }; map.set(k, v); } return v; };
-  const [lines, opening, dispatchLines, adjustments] = await Promise.all([
+  const slot = (d: string, p: string) => { const k = `${d}|${p}`; let v = map.get(k); if (!v) { v = { inflows: [], outflows: [], reprices: [] }; map.set(k, v); } return v; };
+  const [lines, opening, dispatchLines, adjustments, repriceRows] = await Promise.all([
     // Every non-voided purchase line routed through these declarers (SupplierPurchase has no approval status; `voidedAt` is the only exclusion).
     client.supplierPurchaseLine.findMany({
       where: { productId: { not: null }, purchase: { voidedAt: null, declarerId: { in: declarerIds } } },
@@ -456,6 +475,8 @@ export async function loadDeclarerFifoInputs(declarerIds: string[], client: Pris
     client.declarerOpeningStock.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, unitCost: true, currency: true, exchangeRate: true, date: true, createdAt: true } }),
     client.declarerDispatchLine.findMany({ where: { dispatch: { status: "approved", declarerId: { in: declarerIds } } }, select: { id: true, productId: true, quantity: true, dispatch: { select: { id: true, declarerId: true, date: true, createdAt: true } } } }),
     client.declarerStockAdjustment.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, date: true, createdAt: true } }),
+    // Set New Price that REPRICES the stock on hand (2026-12-03). A price saved before that rule has appliesToStock = false and stays the reference-only figure it always was — never retroactively applied.
+    client.stockPriceChange.findMany({ where: { declarerId: { in: declarerIds }, appliesToStock: true }, select: { id: true, declarerId: true, productId: true, unitCost: true, currency: true, exchangeRate: true, date: true, createdAt: true } }),
   ]);
   for (const l of lines) {
     if (!l.productId || !l.purchase.declarerId) continue;
@@ -493,6 +514,7 @@ export async function loadDeclarerFifoInputs(declarerIds: string[], client: Pris
       s.inflows.push({ key: `adjustment:${a.id}`, kind: "adjustment", id: a.id, date: a.date, createdAt: a.createdAt, quantity: a.quantity, costKnown: !!last, unitCost: last?.unitCost ?? 0, declarationFee: last?.declarationFee ?? 0, transportCost: (last?.transportPerUnit ?? 0) * a.quantity, currency: last?.currency ?? "", exchangeRate: last?.exchangeRate ?? null, refs: { adjustmentId: a.id } });
     }
   }
+  for (const r of repriceRows) { const s = r.declarerId ? map.get(`${r.declarerId}|${r.productId}`) : undefined; if (s) s.reprices.push({ id: r.id, date: r.date, createdAt: r.createdAt, unitCost: r.unitCost, currency: r.currency, exchangeRate: r.exchangeRate }); }
   return map;
 }
 
@@ -557,7 +579,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     loadDeclarerFifoInputs([declarerId]),
     getCurrentExchangeRate(),
     // Set New Price (2026-10-07) — kept for DISPLAY only since 2026-11-16: the latest price record per product is shown, but it no longer restarts the cost pool or changes any layer's cost.
-    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, exchangeRate: true } }),
+    prisma.stockPriceChange.findMany({ where: { declarerId }, orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { productId: true, unitCost: true, currency: true, quantity: true, date: true, exchangeRate: true, appliesToStock: true } }),
   ]);
   const rate = currentRate?.rate ?? null;
   const productIds = [...inputs.keys()].map((k) => k.split("|")[1]);
@@ -568,7 +590,11 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
   for (const [key, v] of inputs) {
     const productId = key.split("|")[1];
     const c = latestChange.get(productId);
-    const row = declarerStockRowFromFifo(productId, productById.get(productId), replayFifo(v.inflows, v.outflows), rate, c ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity, exchangeRate: c.exchangeRate ?? null, fallbackRate: rate } : null);
+    const replay = replayFifo(v.inflows, v.outflows, v.reprices);
+    // A price saved before 2026-12-03 is a reference only. A newer one (appliesToStock) has repriced the layers, so it is still "the price set" only while EVERY unit on hand carries it — a later purchase has its
+    // own cost, and then the row's own landed cost is the one honest figure.
+    const stillSet = !!c && (!c.appliesToStock || replay.layers.filter((l) => l.remaining > 0).every((l) => l.repricedAt));
+    const row = declarerStockRowFromFifo(productId, productById.get(productId), replay, rate, c && stillSet ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity, exchangeRate: c.exchangeRate ?? null, fallbackRate: rate } : null);
     if (row) rows.push(row);
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
@@ -578,7 +604,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
 export async function getDeclarerFifoResult(declarerId: string, productId: string, client: PrismaOrTxClient = prisma): Promise<FifoResult> {
   const inputs = await loadDeclarerFifoInputs([declarerId], client);
   const v = inputs.get(`${declarerId}|${productId}`);
-  return replayFifo(v?.inflows ?? [], v?.outflows ?? []);
+  return replayFifo(v?.inflows ?? [], v?.outflows ?? [], v?.reprices ?? []);
 }
 
 // `landedCost`/`currency` = the cost of the NEXT unit to leave (the oldest layer still holding stock — FIFO); `layers` = every layer still holding stock, oldest first, so the dispatch form can price the QUANTITY

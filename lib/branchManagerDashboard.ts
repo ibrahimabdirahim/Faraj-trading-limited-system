@@ -100,10 +100,23 @@ export async function getBranchTransactionsFeed(branchId: string, limit: number,
     want("Attributed Payment") ? prisma.branch.findUnique({ where: { id: branchId }, select: {
       supplierPayments: { where: { affectsBranchBalance: true, kind: "payment", ...dateWhere, ...statusWhere }, orderBy, take, include: { supplier: { select: { name: true } } } },
       declarerPayments: { where: { affectsBranchBalance: true, ...dateWhere, ...statusWhere }, orderBy, take, include: { declarer: { select: { name: true } } } },
-    } }).then((b) => [...(b?.supplierPayments ?? []).map((p) => ({ ...p, party: p.supplier.name })), ...(b?.declarerPayments ?? []).map((p) => ({ ...p, party: p.declarer.name }))]) : Promise.resolve([]),
+      // Transport / driver payments and General Expenses paid with this branch's money (2026-12-03). A General Expense has its own status lifecycle (Pending = draft + submitted).
+      transportPayments: { where: { affectsBranchBalance: true, ...dateWhere, ...statusWhere }, orderBy, take, include: { transport: { select: { seq: true, transporterName: true } } } },
+      driverPayments: { where: { affectsBranchBalance: true, ...dateWhere, ...statusWhere }, orderBy, take, include: { driver: { select: { name: true } } } },
+      paidExpenses: { where: { ...dateWhere, ...(filters.status === "approved" ? { status: "approved" } : filters.status === "pending" ? { status: { in: ["draft", "submitted"] } } : {}) }, orderBy, take, include: { category: { select: { name: true } } } },
+    } }).then((b) => {
+      const two = (r: { amount: number; currency: string }) => ({ amountCdf: r.currency === "CDF" ? r.amount : 0, amountUsd: r.currency === "USD" ? r.amount : 0 });
+      return [
+        ...(b?.supplierPayments ?? []).map((p) => ({ ...p, ref: p.referenceNumber || paymentNumber(p.seq), party: p.supplier.name })),
+        ...(b?.declarerPayments ?? []).map((p) => ({ ...p, ref: p.referenceNumber || paymentNumber(p.seq), party: p.declarer.name })),
+        ...(b?.transportPayments ?? []).map((p) => ({ id: p.id, ref: p.referenceNumber || paymentNumber(p.seq), party: `Transport — ${p.transport.transporterName || p.transport.seq}`, date: p.date, status: p.status, createdAt: p.createdAt, ...two(p) })),
+        ...(b?.driverPayments ?? []).map((p) => ({ id: p.id, ref: p.referenceNumber || paymentNumber(p.seq), party: `Driver — ${p.driver.name}`, date: p.date, status: p.status, createdAt: p.createdAt, ...two(p) })),
+        ...(b?.paidExpenses ?? []).map((e) => ({ id: e.id, ref: companyExpenseNumber(e.seq), party: `General Expense — ${e.category.name}`, date: e.date, status: e.status, createdAt: e.createdAt, ...two(e) })),
+      ];
+    }) : Promise.resolve([]),
   ]);
   const rows: BranchTransactionRow[] = [
-    ...attributed.map((p) => ({ id: p.id, kind: "Attributed Payment" as const, reference: `${p.referenceNumber || paymentNumber(p.seq)} · ${p.party}`, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, status: labelOf(p.status), statusTone: toneOf(p.status), createdAt: p.createdAt })),
+    ...attributed.map((p) => ({ id: p.id, kind: "Attributed Payment" as const, reference: `${p.ref} · ${p.party}`, date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, status: labelOf(p.status), statusTone: toneOf(p.status), createdAt: p.createdAt })),
     ...payments.map((p) => ({ id: p.id, kind: "Branch Payment" as const, reference: branchPaymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, status: labelOf(p.status), statusTone: toneOf(p.status), createdAt: p.createdAt })),
     ...dispatches.map((d) => ({ id: d.id, kind: "Goods Dispatch" as const, reference: branchDispatchNumber(d.seq), date: fmtDateInput(d.date), amountCdf: d.currency === "CDF" ? d.totalValue : 0, amountUsd: d.currency === "USD" ? d.totalValue : 0, status: labelOf(d.status), statusTone: toneOf(d.status), createdAt: d.createdAt })),
     ...cashGiven.map((g) => ({ id: g.id, kind: "Give Cash" as const, reference: branchCashGivenNumber(g.seq), date: fmtDateInput(g.date), amountCdf: g.amountCdf, amountUsd: g.amountUsd, status: labelOf(g.status), statusTone: toneOf(g.status), createdAt: g.createdAt })),

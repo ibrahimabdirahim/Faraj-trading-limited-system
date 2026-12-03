@@ -3385,3 +3385,21 @@ table.txf-table.txf-table-sm{min-width:640px}
 .mh-type.mh-in{background:var(--good-soft);color:var(--good)}
 .mh-type.mh-out{background:var(--crit-soft,rgba(200,50,50,.1));color:var(--crit)}
 @media (max-width:640px){.mh-header{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* New / Edit General Expense (2026-12-03): a compact, centered form — same .modal-ws workspace, tighter rhythm. Scoped to .modal-ws[data-compact], so no other workspace form changes. Fields stack to one column on a phone (the .modal-ws rule above). */
+.modal-ws[data-compact] .modal-body{padding-top:14px;padding-bottom:14px}
+.modal-ws[data-compact] .modal-body > *{max-width:760px}
+.modal-ws[data-compact] .ws-section{padding:12px 16px;margin-bottom:10px;border-radius:12px}
+.modal-ws[data-compact] .ws-section-head{gap:10px;margin-bottom:10px}
+.modal-ws[data-compact] .ws-section-head h4{font-size:13.5px}
+.modal-ws[data-compact] .ws-section-head p{font-size:11.5px;margin-top:0}
+.modal-ws[data-compact] .ws-section-ico{width:28px;height:28px;border-radius:8px}
+.modal-ws[data-compact] .ws-section-ico svg{width:15px;height:15px}
+.modal-ws[data-compact] .field-row{gap:12px;margin-bottom:10px}
+.modal-ws[data-compact] .field-row:last-child{margin-bottom:0}
+.modal-ws[data-compact] .fg{margin-bottom:0}
+.modal-ws[data-compact] .field,.modal-ws[data-compact] .cur-input{min-height:38px}
+.modal-ws[data-compact] .review-block{margin:0}
+.modal-ws[data-compact] .notice{margin-top:8px !important;padding:8px 10px}
+.modal-ws[data-compact] .modal-foot{padding-top:10px;padding-bottom:10px}
+.modal-ws[data-compact] .modal-foot .btn{min-height:38px}

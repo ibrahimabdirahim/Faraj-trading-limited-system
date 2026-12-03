@@ -34,6 +34,8 @@ export type TransportPaymentRow = {
   status?: string; locked?: boolean; version?: number; seq?: number;
   // Optional bank / transaction charges paid on top of this payment (2026-10-30) — booked as their own expense at approval, never part of `amount`.
   charges?: number; chargesCurrency?: string;
+  // Branch-paid (2026-12-03): the branch whose own money paid it (reduces that branch's outstanding, no company cash); absent/null = company cash.
+  branchId?: string | null; branchName?: string | null; affectsBranchBalance?: boolean;
 };
 
 // THE rule for which saved payments count toward balances, Available Cash and statements: approved
@@ -90,8 +92,9 @@ export type TransportOpeningBalanceRow = { id: string; currency: "CDF" | "USD"; 
 // Every "Other" payment to a driver (DriverPayment) with its driver, newest first — the ONE read behind the Pay Transport form's
 // balances, the Saved Payments list, the Drivers List and the Dashboard transport balance (2026-10-29).
 export async function getDriverOtherPayments(): Promise<DriverOtherPaymentRow[]> {
-  const rows = await prisma.driverPayment.findMany({ orderBy: [{ date: "desc" }, { seq: "desc" }], include: { driver: { select: { name: true, driverNo: true } }, createdBy: { select: { name: true } } } });
+  const rows = await prisma.driverPayment.findMany({ orderBy: [{ date: "desc" }, { seq: "desc" }], include: { driver: { select: { name: true, driverNo: true } }, createdBy: { select: { name: true } }, branch: { select: { name: true } } } });
   return rows.map((p) => ({
+    branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance,
     id: p.id, seq: p.seq, driverId: p.driverId, driverName: p.driver.name, driverNo: p.driver.driverNo,
     amount: p.amount, currency: p.currency === "USD" ? "USD" : "CDF", date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
     status: p.status, locked: p.locked, version: p.version, charges: p.charges, chargesCurrency: p.chargesCurrency, appliedToOutstanding: p.appliedToOutstanding, excessOwed: p.excessOwed, createdByName: p.createdBy?.name ?? "—",
@@ -213,7 +216,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     where: range ? { AND: [APPROVED_SOURCE_WHERE, { date: { gte: range.from, lt: range.to } }] } : APPROVED_SOURCE_WHERE,
     orderBy: { date: "desc" },
     include: {
-      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
+      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } }, branch: { select: { name: true } } } },
       purchase: { select: { id: true, invoiceNumber: true, supplierId: true, goodsReceiptId: true, exchangeRate: true, supplier: { select: { name: true } } } },
       dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, declarerId: true, exchangeRate: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
       createdBy: { select: { name: true } },
@@ -249,6 +252,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
         method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
         status: p.status, locked: p.locked, version: p.version, seq: p.seq, charges: p.charges, chargesCurrency: p.chargesCurrency,
+        branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance,
       })),
     };
   });
@@ -379,6 +383,7 @@ export type DriverOtherPaymentRow = {
   amount: number; currency: "CDF" | "USD"; date: string; method: string; referenceNumber: string; notes: string;
   status: string; locked: boolean; version: number;
   charges: number; chargesCurrency: string; // optional bank / transaction charges (2026-10-30)
+  branchId: string | null; branchName: string | null; affectsBranchBalance: boolean; // branch-paid (2026-12-03)
   // The allocation snapshot — both 0 until the payment is approved.
   appliedToOutstanding: number; excessOwed: number; createdByName: string;
 };
@@ -466,7 +471,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
   const t = await prisma.transport.findUnique({
     where: { id },
     include: {
-      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } } } },
+      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } }, branch: { select: { name: true } } } },
       purchase: { select: { id: true, invoiceNumber: true, date: true, goodsReceiptId: true, supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true, unitCost: true, transportCost: true }, orderBy: { id: "asc" } } , currency: true } },
       dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true, status: true } }, lines: { select: { quantity: true, unitCost: true, currency: true, transportCost: true, product: { select: { name: true } } } } } },
       createdBy: { select: { name: true } },
@@ -497,7 +502,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     sourceApproval: t.dispatch?.status ?? null,
     declarerName: t.dispatch?.declarer.name ?? null, supplierName: t.purchase?.supplier.name ?? null,
     totalQuantity, transportPerUnit, lines,
-    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq })),
+    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance })),
     createdByName: t.createdBy?.name ?? "—",
   };
 }

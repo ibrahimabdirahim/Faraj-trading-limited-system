@@ -133,7 +133,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
     const r = await edit("admin", { unitCost: 2_100, expectedUnitCost: before.refA, declarerId: d1 });
     assert.ok(r.ok, JSON.stringify(r));
     const after = await state();
-    assert.equal(after.a, before.a, "Declarer A's batch cost is its purchase cost (1,200) — a manual price never rewrites it");
+    assert.equal(after.a, 2_100, "2026-12-03: Declarer A's units on hand are repriced to the new 2,100 (a valuation only — no purchase line is rewritten)");
     assert.deepEqual([after.central, after.b, after.centralQty, after.aQty, after.bQty], [1_800, before.b, before.centralQty, before.aQty, before.bQty], "Central stays at the 1,800 it was set to; Declarer B and every quantity unchanged");
     assert.equal((await getDeclarerStockRows(d1)).find((r) => r.productId === productId)!.priceSet?.unitCost, 2_100, "the price is shown as the declarer's recorded reference price");
     assert.deepEqual(await history(), hist0);
@@ -144,9 +144,9 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
     if (!ready) return t.skip(skip);
     let s = await state();
     assert.ok((await edit("admin", { unitCost: 2_700, expectedUnitCost: s.refB, declarerId: d2 })).ok);
-    s = await state(); assert.deepEqual([s.central, s.a, s.b], [1_800, 1_200, 1_500], "three locations, three different costs for ONE product — each declarer keeps its own purchase-batch cost");
+    s = await state(); assert.deepEqual([s.central, s.a, s.b], [1_800, 2_100, 2_700], "three locations, three different prices for ONE product — each declarer's own units carry the price set for that declarer");
     assert.ok((await edit("admin", { unitCost: 900, expectedUnitCost: s.central })).ok);
-    s = await state(); assert.deepEqual([s.central, s.a, s.b], [900, 1_200, 1_500], "a Central edit cannot overwrite a declarer batch cost");
+    s = await state(); assert.deepEqual([s.central, s.a, s.b], [900, 2_100, 2_700], "a Central edit cannot overwrite a declarer's price");
     assert.deepEqual((await events()).map((e) => [e.declarerId, e.unitCost]), [[null, 1_800], [d1, 2_100], [d2, 2_700], [null, 900]], "four edits, four events, each in ITS location");
     assert.deepEqual(await history(), hist0, "history never touched");
   });
@@ -157,7 +157,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
     assert.ok((await edit("admin", null, { name: `${productName} v2` })).ok);
     assert.equal((await events()).length, n0, "no price event for a metadata-only edit"); assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: productId } })).name, `${productName} v2`);
     assert.ok((await edit("admin", { unitCost: 2_400, expectedUnitCost: s.refA, declarerId: d1 }, { name: productName })).ok);
-    assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: productId } })).name, productName); assert.equal((await declarerRow(d1)).unitCost, 1_200, "the batch cost is untouched by the price record"); assert.equal((await events()).length, n0 + 1);
+    assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: productId } })).name, productName); assert.equal((await declarerRow(d1)).unitCost, 2_400, "the units on hand carry the price just set for this declarer"); assert.equal((await events()).length, n0 + 1);
   });
 
   describe("security — the real action refuses, and refused calls write nothing", () => {
@@ -201,7 +201,7 @@ describe("updateProduct end to end (authenticated, real action, real DB)", () =>
       assert.ok((await edit("admin", { unitCost: 3_000, expectedUnitCost: s.refB, declarerId: d2 })).ok);
       const again = await edit("admin", { unitCost: 3_000, expectedUnitCost: s.refB, declarerId: d2 }); assert.ok(!again.ok, "the second identical submit is refused (duplicate guard)");
       const again2 = await edit("admin", { unitCost: 3_000, expectedUnitCost: 3_000, declarerId: d2 }); assert.ok(!again2.ok, "a form opened on a price that is not the current reference price is refused");
-      assert.equal((await events()).length, e0 + 1, "exactly one new event"); assert.equal((await declarerRow(d2)).unitCost, s.b, "the batch cost is unchanged");
+      assert.equal((await events()).length, e0 + 1, "exactly one new event"); assert.equal((await declarerRow(d2)).unitCost, 3_000, "the units on hand carry the price just set");
     });
   });
 

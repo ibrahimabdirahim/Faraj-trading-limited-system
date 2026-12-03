@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import DateFieldError from "@/components/shared/DateFieldError";
 import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import PaidByBranchField from "@/components/shared/PaidByBranchField";
 import { toast } from "@/lib/toast";
 import { todayInZone } from "@/lib/format";
 import { updateDriverPayment } from "@/app/actions";
@@ -27,6 +28,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
   const [referenceNumber, setReferenceNumber] = useState(payment.referenceNumber);
   const [notes, setNotes] = useState(payment.notes);
   const [charges, setCharges] = useState(payment.charges ? String(payment.charges) : "");
+  const [branchId, setBranchId] = useState(payment.branchId ?? "");
 
   async function save() {
     setError(null);
@@ -35,7 +37,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
     if (!notes.trim()) { setError("Enter the payment details (what this payment is for)."); return; }
     setSaving(true);
     try {
-      const res = await updateDriverPayment({ id: payment.id, version: payment.version, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges) });
+      const res = await updateDriverPayment({ id: payment.id, version: payment.version, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges), branchId: branchId || null });
       if (!res.ok) { setError(res.error ?? "Could not save changes."); return; }
       setOpen(false);
       toast("Driver payment updated", payment.driverName);
@@ -71,6 +73,8 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
               </div>
               <div className="fg"><label className="field-label">Reference</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} /></div>
+              {/* Same place as the Supplier Payment form's Branch field: after the method / reference row, before Notes. */}
+              <PaidByBranchField value={branchId} onChange={setBranchId} />
               <label className="field-label">Payment details *</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="What this payment is for" />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

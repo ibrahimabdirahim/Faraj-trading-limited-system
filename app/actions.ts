@@ -1835,6 +1835,7 @@ export async function createSupplierPurchase(input: SupplierPurchaseInput) {
           dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           declarerId: input.declarerId || null,
+          declarationOnPurchase: !!input.declarerId, // THE PURCHASE CREATES THE DECLARATION CHARGE (2026-12-03); dispatches never do
           lines: { create: lines.map((l) => ({ productId: l.productId || null, productName: l.productName.trim(), quantity: l.quantity, unitCost: l.unitCost, declarationFee: l.declarationFee || 0, transportCost: input.transport ? l.transportCost || 0 : 0, lineTotal: calculateLineTotal(l.quantity, l.unitCost) })) },
         },
       });
@@ -1909,6 +1910,8 @@ export async function updateSupplierPurchase(input: SupplierPurchaseUpdateInput)
           dueDate: input.dueDate ? parseBusinessDate(input.dueDate) : null,
           attachment: input.attachment || null, goodsReceiptId: input.goodsReceiptId || null,
           declarerId: input.declarerId || null,
+          // A purchase first routed through a Declarer by this edit had no dispatch charges to preserve, so it is charged by the purchase; an existing purchase keeps whichever rule it was recorded under.
+          ...(!existing.declarerId && input.declarerId ? { declarationOnPurchase: true } : {}),
           version: { increment: 1 },
         },
       });
@@ -2099,6 +2102,8 @@ export async function updateTransportDetails(input: TransportDetailsUpdateInput)
 
 export type TransportPaymentInput = {
   transportId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string;
+  // Branch whose own money pays it (2026-12-03, the Supplier / Declarer branch-paid rule): selected = it reduces that branch's outstanding balance and moves NO company cash; none = company cash.
+  branchId?: string;
   // Optional bank / transaction charges paid ON TOP of the payment (2026-10-30) — always in the obligation's own currency.
   charges?: number;
 };
@@ -2146,6 +2151,8 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   const payCur: ChargeCurrency = transport.currency === "USD" ? "USD" : "CDF";
   const chargesCheck = normalizePaymentCharges({ charges: input.charges, chargesCurrency: payCur }, [payCur], payCur);
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
+  const branchError = await paidByBranchError(user, input.branchId || null);
+  if (branchError) return branchError;
   const date = parseBusinessDate(input.date);
   let p;
   try {
@@ -2165,6 +2172,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
           transportId: input.transportId, amount: input.amount, currency: input.currency, date,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
           status: "pending", locked: false, approvedAt: null, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
+          branchId: input.branchId || null, affectsBranchBalance: !!input.branchId,
         },
       });
     });
@@ -2172,20 +2180,20 @@ export async function createTransportPayment(input: TransportPaymentInput) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "TransportPayment", `Transport payment recorded (pending approval) — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}`);
+  await audit(user.id, "create", "TransportPayment", `Transport payment recorded (pending approval) — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   const admins = await resolveAdminTierUserIds();
   await notifyUsers(admins, {
     type: "transport-payment-pending",
     title: `Transport payment awaiting approval — ${paidTo}`,
-    body: `${money(p.amount, p.currency as "CDF" | "USD")} recorded, not yet deducted from Available Cash.`,
+    body: `${money(p.amount, p.currency as "CDF" | "USD")} recorded, not yet ${p.affectsBranchBalance ? "applied to the branch's balance" : "deducted from Available Cash"}.`,
     href: "/suppliers/transport",
   });
   return { ok: true, id: p.id };
 }
 
-export type TransportPaymentUpdateInput = { driverId?: string; id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type TransportPaymentUpdateInput = { driverId?: string; branchId?: string | null; id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 // Edits the EXISTING payment row (never creates another). Only an unlocked (pending) payment can be
 // edited — an approved one must be unapproved first, which is what returns it to pending and so
@@ -2204,6 +2212,13 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
   // The driver is not a payment field: choosing one here changes the linked dispatch's driver (same rules as the Transport screen), saved together with the payment or not at all.
   const planned = await planDriverChange(user.id, existing.transport.dispatch, input.driverId);
   if (!planned.ok) return planned;
+  // Branch: omitted = keep exactly what was saved; the same branch keeps its stored treatment; a different one follows the new-payment rule (lib/paymentTreatment.ts).
+  const nextBranchId = input.branchId === undefined ? existing.branchId : input.branchId || null;
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const branchError = await paidByBranchError(user, nextBranchId);
+  if (branchError) return branchError;
+  const nextAffects = editedBranchTreatment(existing, nextBranchId);
   const date = parseBusinessDate(input.date);
   try {
     await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
@@ -2212,7 +2227,7 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
       if (amountError) throw new RejectedError(amountError);
       const claim = await tx.transportPayment.updateMany({
         where: { id: input.id, version: input.version, locked: false, status: "pending" },
-        data: { amount: input.amount, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, version: { increment: 1 } },
+        data: { amount: input.amount, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       if (planned.change) await applyDriverChange(tx, planned.change);
@@ -2223,7 +2238,7 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
   }
   const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   const savedRow = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id } });
-  await auditChange(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}`, paymentSnapshot(existing), paymentSnapshot(savedRow));
+  await auditChange(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}${await treatmentNote(existing, savedRow)}`, paymentSnapshot(existing), paymentSnapshot(savedRow));
   if (planned.change) await auditDriverChange(user.id, planned.change, `Edit Transport Payment screen (${transportNumber(existing.transport.seq)})`);
   revalidateSuppliers();
   revalidatePath("/finance");
@@ -2239,7 +2254,12 @@ export async function deleteTransportPayment(id: string, password: string) {
   const p = await prisma.transportPayment.findUnique({ where: { id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   if (!p) return { ok: false, error: "Transport payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
-  const gone = await prisma.transportPayment.deleteMany({ where: { id, locked: false } });
+  // The payment's linked charge expense (always CANCELLED here: only an unapproved payment can be deleted) goes with it — it counts nowhere and would otherwise be left behind as an orphan.
+  const gone = await prisma.$transaction(async (tx) => {
+    const r = await tx.transportPayment.deleteMany({ where: { id, locked: false } });
+    if (r.count > 0) await tx.companyExpense.deleteMany({ where: { sourceType: "transportPayment", sourceId: id, status: "cancelled" } });
+    return r;
+  });
   if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "TransportPayment", `Transport payment deleted — ${await transportPaymentAuditText(p)}`);
   revalidateSuppliers();
@@ -2285,7 +2305,7 @@ export async function approveTransportPayment(id: string) {
       // Payment CHARGES (2026-10-30): ONE linked expense, in this same transaction (the cash outflow), exactly once — lib/paymentCharges.ts.
       chargeSync = await syncPaymentChargeExpense(tx, {
         sourceType: "transportPayment", sourceId: id, charges: current.charges, currency: current.chargesCurrency as ChargeCurrency,
-        date: current.date, branchId: null, method: current.method, reference: current.referenceNumber || `Transport payment ${current.seq}`,
+        date: current.date, branchId: null, paidByBranchId: current.affectsBranchBalance ? current.branchId : null, method: current.method, reference: current.referenceNumber || `Transport payment ${current.seq}`,
         label: `Transport payment ${transportPaymentNumber(current.seq)}`, userId: user.id,
       });
     });
@@ -2296,7 +2316,7 @@ export async function approveTransportPayment(id: string) {
   }
   const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   await auditChargeSync(user.id, chargeSync, `${await transportPaymentAuditText(p)}${chargesText(p.charges, p.chargesCurrency)}`);
-  await audit(user.id, "approve", "TransportPayment", `Transport payment approved — ${await transportPaymentAuditText(p)}${chargesText(p.charges, p.chargesCurrency)}`);
+  await audit(user.id, "approve", "TransportPayment", `Transport payment approved — ${await transportPaymentAuditText(p)}${chargesText(p.charges, p.chargesCurrency)}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true };
@@ -2357,7 +2377,7 @@ async function driverOutstandingIn(tx: Prisma.TransactionClient, driverId: strin
   return openingAmount + (costs._sum.amount ?? 0) - (paid._sum.amount ?? 0) - other;
 }
 
-export type DriverPaymentInput = { driverId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type DriverPaymentInput = { branchId?: string; driverId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 function driverPaymentInputError(input: { amount: number; currency: string; notes?: string }): string | null {
   if (!Number.isFinite(input.amount) || input.amount <= 0) return "Payment amount must be greater than zero.";
@@ -2379,6 +2399,8 @@ export async function createDriverPayment(input: DriverPaymentInput) {
   const payCur: ChargeCurrency = input.currency === "USD" ? "USD" : "CDF";
   const chargesCheck = normalizePaymentCharges({ charges: input.charges, chargesCurrency: payCur }, [payCur], payCur);
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
+  const branchError = await paidByBranchError(user, input.branchId || null);
+  if (branchError) return branchError;
   const date = parseBusinessDate(input.date);
   let p;
   try {
@@ -2386,23 +2408,23 @@ export async function createDriverPayment(input: DriverPaymentInput) {
       const dup = await tx.driverPayment.findFirst({ where: { driverId: input.driverId, amount: input.amount, currency: input.currency, createdAt: { gte: recentSubmitWindow() } } });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.driverPayment.create({
-        data: { driverId: input.driverId, amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), createdById: user.id, status: "pending", locked: false, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency },
+        data: { driverId: input.driverId, amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), createdById: user.id, status: "pending", locked: false, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: input.branchId || null, affectsBranchBalance: !!input.branchId },
       });
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "DriverPayment", `Driver payment recorded (pending approval) — ${driverPaymentAuditText(p, driver.name)}`);
+  await audit(user.id, "create", "DriverPayment", `Driver payment recorded (pending approval) — ${driverPaymentAuditText(p, driver.name)}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
   await notifyUsers(await resolveAdminTierUserIds(), {
     type: "transport-payment-pending", title: `Driver payment awaiting approval — ${driver.name}`,
-    body: `${money(p.amount, p.currency as "CDF" | "USD")} recorded, not yet deducted from Available Cash.`, href: "/suppliers/transport",
+    body: `${money(p.amount, p.currency as "CDF" | "USD")} recorded, not yet ${p.affectsBranchBalance ? "applied to the branch's balance" : "deducted from Available Cash"}.`, href: "/suppliers/transport",
   });
   return { ok: true, id: p.id };
 }
 
-export type DriverPaymentUpdateInput = { id: string; version: number; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type DriverPaymentUpdateInput = { branchId?: string | null; id: string; version: number; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 // Edits the EXISTING pending payment (never creates another); an approved one must be unapproved first, which re-requires approval.
 export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
@@ -2416,12 +2438,18 @@ export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
   const payCur: ChargeCurrency = input.currency === "USD" ? "USD" : "CDF";
   const chargesCheck = normalizePaymentCharges({ charges: input.charges, chargesCurrency: payCur }, [payCur], payCur);
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
+  const nextBranchId = input.branchId === undefined ? existing.branchId : input.branchId || null;
+  const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
+  if (existingBranchError) return existingBranchError;
+  const branchError = await paidByBranchError(user, nextBranchId);
+  if (branchError) return branchError;
+  const nextAffects = editedBranchTreatment(existing, nextBranchId);
   const date = parseBusinessDate(input.date);
   try {
     await withAdvisoryLock(LOCK.CREATE_DEDUP, driverLockKey(existing.driverId), async (tx) => {
       const claim = await tx.driverPayment.updateMany({
         where: { id: input.id, version: input.version, locked: false, status: "pending" },
-        data: { amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, version: { increment: 1 } },
+        data: { amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
     });
@@ -2430,7 +2458,7 @@ export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
     throw err;
   }
   const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id: input.id } });
-  await auditChange(user.id, "update", "DriverPayment", `Driver payment updated — ${driverPaymentAuditText(p, existing.driver.name)}`, paymentSnapshot(existing), paymentSnapshot(p));
+  await auditChange(user.id, "update", "DriverPayment", `Driver payment updated — ${driverPaymentAuditText(p, existing.driver.name)}${await treatmentNote(existing, p)}`, paymentSnapshot(existing), paymentSnapshot(p));
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
   return { ok: true, id: p.id };
 }
@@ -2442,7 +2470,12 @@ export async function deleteDriverPayment(id: string, password: string) {
   const p = await prisma.driverPayment.findUnique({ where: { id }, include: { driver: { select: { name: true } } } });
   if (!p) return { ok: false, error: "Driver payment not found." };
   if (p.locked) return { ok: false, error: "This payment is approved and locked. Unapprove it first to delete." };
-  const gone = await prisma.driverPayment.deleteMany({ where: { id, locked: false } });
+  // The payment's linked charge expense (always CANCELLED here: only an unapproved payment can be deleted) goes with it — it counts nowhere and would otherwise be left behind as an orphan.
+  const gone = await prisma.$transaction(async (tx) => {
+    const r = await tx.driverPayment.deleteMany({ where: { id, locked: false } });
+    if (r.count > 0) await tx.companyExpense.deleteMany({ where: { sourceType: "driverPayment", sourceId: id, status: "cancelled" } });
+    return r;
+  });
   if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
   await audit(user.id, "delete", "DriverPayment", `Driver payment deleted — ${driverPaymentAuditText(p, p.driver.name)}`);
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
@@ -2474,7 +2507,7 @@ export async function approveDriverPayment(id: string) {
       const drv = await tx.driver.findUniqueOrThrow({ where: { id: current.driverId }, select: { name: true } });
       chargeSync = await syncPaymentChargeExpense(tx, {
         sourceType: "driverPayment", sourceId: id, charges: current.charges, currency: current.chargesCurrency as ChargeCurrency,
-        date: current.date, branchId: null, method: current.method, reference: current.referenceNumber || driverPaymentNumber(current.seq),
+        date: current.date, branchId: null, paidByBranchId: current.affectsBranchBalance ? current.branchId : null, method: current.method, reference: current.referenceNumber || driverPaymentNumber(current.seq),
         label: `Driver payment ${driverPaymentNumber(current.seq)} · ${drv.name}`, userId: user.id,
       });
     });
@@ -2486,7 +2519,7 @@ export async function approveDriverPayment(id: string) {
   const p = await prisma.driverPayment.findUniqueOrThrow({ where: { id }, include: { driver: { select: { name: true } } } });
   await auditChargeSync(user.id, chargeSync, `${driverPaymentAuditText(p, p.driver.name)}${chargesText(p.charges, p.chargesCurrency)}`);
   const cur = p.currency as "CDF" | "USD";
-  await audit(user.id, "approve", "DriverPayment", `Driver payment approved — ${driverPaymentAuditText(p, p.driver.name)} · reduced owed ${money(split.applied, cur)} · beyond owed (driver credit) ${money(split.excess, cur)}`);
+  await audit(user.id, "approve", "DriverPayment", `Driver payment approved — ${driverPaymentAuditText(p, p.driver.name)} · reduced owed ${money(split.applied, cur)} · beyond owed (driver credit) ${money(split.excess, cur)}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers"); revalidatePath("/dashboard");
   return { ok: true, applied: split.applied, excess: split.excess };
 }
@@ -3169,6 +3202,23 @@ async function validateDeclarerPaymentPurchase(declarerId: string, purchaseId: s
   return null;
 }
 
+// A payment / expense saved "paid by a branch" (2026-12-03): the caller must reach that branch, and it must be a real branch (never a warehouse). null = nothing to check.
+async function paidByBranchError(user: { id: string; roleRef?: { key: string } | null }, branchId: string | null): Promise<{ ok: false; error: string } | null> {
+  if (!branchId) return null;
+  const accessError = await checkBranchAccess(user.id, user.roleRef?.key, branchId);
+  if (accessError) return accessError;
+  const branch = await prisma.branch.findUnique({ where: { id: branchId }, select: { type: true, active: true } });
+  if (!branch || branch.type !== "branch") return { ok: false, error: "Select a valid branch." };
+  return null;
+}
+
+// The branches a "Paid by branch" selector may offer this user (2026-12-03): active regular branches within their branch access — the same list the Supplier payment forms use.
+export async function getPaidByBranchOptionsAction(): Promise<{ id: string; name: string }[]> {
+  const user = await requirePermission("suppliers", "view");
+  const access = await getBranchAccess(user.id, user.roleRef?.key);
+  return prisma.branch.findMany({ where: { type: "branch", active: true, ...branchIdWhere(access) }, orderBy: { sortOrder: "asc" }, select: { id: true, name: true } });
+}
+
 // Approval audit text for a branch-paid payment (2026-11-29): names the branch whose money paid, so a balance change can be traced.
 async function branchPaidNote(branchId: string | null, paidByBranch: boolean): Promise<string> {
   if (!paidByBranch || !branchId) return "";
@@ -3785,7 +3835,7 @@ async function recostApprovedDispatchFromFifo(client: Prisma.TransactionClient, 
   const replays = new Map<string, FifoResult>();
   for (const l of lines) {
     const v = inputs.get(`${declarerId}|${l.productId}`); if (!v) continue;
-    let res = replays.get(l.productId); if (!res) { res = replayFifo(v.inflows, v.outflows); replays.set(l.productId, res); }
+    let res = replays.get(l.productId); if (!res) { res = replayFifo(v.inflows, v.outflows, v.reprices); replays.set(l.productId, res); }
     const draws: FifoDraw[] = res.consumptions.filter((c) => c.outflowKey === `dispatch:${l.id}`).map((c) => ({ currency: c.currency, quantity: c.quantity, landedUnitCost: c.landedUnitCost, exchangeRate: c.exchangeRate, costKnown: c.costKnown, layerKey: c.layerKey }));
     if (draws.length === 0) continue;
     const cost = fifoLineCost(draws, dispatchRate);
@@ -3840,8 +3890,9 @@ export async function approveDeclarerDispatch(id: string) {
         if (claim.count === 0) throw new RejectedError("This dispatch was already approved by someone else.");
         // FIFO (2026-11-16): re-cost THIS dispatch's lines from the layers they really consume — same transaction, same lock — so Central Stock receives the cost of the units that actually left.
         recosted = await recostApprovedDispatchFromFifo(tx, existing.declarerId, id, currentRate && currentRate > 0 ? currentRate : null);
-        // The declaration charge is ESTABLISHED here and stored (2026-11-30): later purchases, adjustments and edits never change it.
-        charged = await declarationAllocationFor(tx, existing.declarerId, id);
+        // DEFINITIVE DECLARER WORKFLOW (2026-12-03): a dispatch is an inventory movement only — it NEVER creates, moves or reverses a declaration charge (the purchase does).
+        // An explicit EMPTY snapshot is stored so a later reading can never derive a charge for it.
+        charged = [];
         await tx.declarerDispatch.update({ where: { id }, data: { declarationAllocation: charged } });
       });
     } catch (err) {
@@ -6728,8 +6779,9 @@ function revalidateExpenseManagement() {
   revalidatePath("/branches/accounts/report");
 }
 
-function companyExpenseSnapshot(row: { date: Date; categoryId: string; description: string; vendorName: string; branchId: string | null; currency: string; amount: number; paymentMethod: string; notes: string; exchangeRate: number | null; affectsBranchBalance: boolean; balanceEffect: string }) {
+function companyExpenseSnapshot(row: { date: Date; categoryId: string; description: string; vendorName: string; branchId: string | null; currency: string; amount: number; paymentMethod: string; notes: string; exchangeRate: number | null; affectsBranchBalance: boolean; paidByBranchId?: string | null; balanceEffect: string }) {
   return {
+    paidByBranchId: row.paidByBranchId ?? null,
     date: fmtDateInput(row.date), categoryId: row.categoryId, description: row.description, balanceEffect: row.balanceEffect,
     vendorName: row.vendorName, branchId: row.branchId, currency: row.currency, amount: row.amount,
     paymentMethod: row.paymentMethod, notes: row.notes, exchangeRate: row.exchangeRate, affectsBranchBalance: row.affectsBranchBalance,
@@ -6872,6 +6924,9 @@ export type CompanyExpenseInput = {
   date: string; categoryId: string;
   // Expense Settlement only — ignored (stored null) for a General Expense.
   branchId: string;
+  // General Expense only (2026-12-03): the branch whose own money paid it — approving reduces THAT branch's outstanding balance and moves no company cash; blank = company cash.
+  // Needs an exchange rate (the branch balance is reduced in both currencies, as an Expense Settlement increases it). Ignored for a settlement.
+  paidByBranchId?: string;
   currency: string; amount: number; paymentMethod: string; receiptImage: string; notes: string;
   // Settlement: required — the rate its single amount converts at for the branch's OTHER-currency
   // balance (see CompanyExpense.exchangeRate's schema comment). General: optional, informational only
@@ -6908,7 +6963,9 @@ async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
   // when given it must be valid. Never today's rate silently: only what was entered.
   const rawRate = input.exchangeRate == null ? null : Number(input.exchangeRate);
   const rateInput = !settlement && rawRate === 0 ? null : rawRate;
+  const paidByBranchId = !settlement && input.paidByBranchId ? input.paidByBranchId : null;
   if (settlement && (rateInput === null || rateInput === 0)) return { error: "Enter the exchange rate — a branch expense affects the branch's balance in both currencies." };
+  if (paidByBranchId && (rateInput === null || rateInput === 0)) return { error: "Enter the exchange rate — an expense paid by a branch reduces the branch's balance in both currencies." };
   const rateError = validateOptionalExchangeRate(rateInput);
   if (rateError) return { error: rateError };
   const category = await prisma.expenseCategory.findUnique({ where: { id: input.categoryId } });
@@ -6919,11 +6976,18 @@ async function validateCompanyExpenseInput(input: CompanyExpenseInput) {
     if (!branch) return { error: "Branch not found." };
     if (branch.type !== "branch") return { error: "An expense can only be recorded against a regular branch, not a warehouse." };
   }
-  const balanceEffect = input.balanceEffect ?? "increase";
+  if (paidByBranchId) {
+    const payer = await prisma.branch.findUnique({ where: { id: paidByBranchId }, select: { type: true } });
+    if (!payer) return { error: "Branch not found." };
+    if (payer.type !== "branch") return { error: "An expense can only be paid by a regular branch, not a warehouse." };
+  }
+  // A General Expense has no category-balance control (2026-12-03): whatever a client sends, a NEW one is stored with the neutral default every expense has always had ("increase"); an edit keeps
+  // what the record already stored (updateCompanyExpense). Only an Expense Settlement form still carries the field.
+  const balanceEffect = settlement ? (input.balanceEffect ?? "increase") : "increase";
   if (balanceEffect !== "increase" && balanceEffect !== "decrease") return { error: "Effect on the category balance must be Increase or Decrease." };
   return {
     date: parseBusinessDate(input.date), category, exchangeRate: rateInput,
-    affectsBranchBalance: settlement, branchId: settlement ? input.branchId : null,
+    affectsBranchBalance: settlement, branchId: settlement ? input.branchId : null, paidByBranchId,
     description: description || category.name, balanceEffect,
   };
 }
@@ -6942,6 +7006,9 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
     const requestedBranchId = input.type === "settlement" ? (input.branchId || null) : null;
     const branchError = await checkBranchAccess(user.id, user.roleRef?.key, requestedBranchId);
     if (branchError) return branchError;
+    // A General Expense paid by a branch is that branch's own money: the caller must reach that branch (an admin-tier user reaches every one).
+    const payerError = input.type === "general" && input.paidByBranchId ? await checkBranchAccess(user.id, user.roleRef?.key, input.paidByBranchId) : null;
+    if (payerError) return payerError;
     const v = await validateCompanyExpenseInput(input);
     if ("error" in v) return { ok: false, error: v.error };
     let e;
@@ -6957,7 +7024,7 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
             branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
             receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
             // The rate is captured AT CREATION: what the form sent, else (a CDF expense saved without one) the active Finance rate right now — saved on the record, never recomputed later.
-            exchangeRate: v.exchangeRate ?? (input.currency === "CDF" ? await getActiveFinanceRate(tx) : null), affectsBranchBalance: v.affectsBranchBalance, balanceEffect: v.balanceEffect,
+            exchangeRate: v.exchangeRate ?? (input.currency === "CDF" ? await getActiveFinanceRate(tx) : null), affectsBranchBalance: v.affectsBranchBalance, paidByBranchId: v.paidByBranchId, balanceEffect: v.balanceEffect,
           },
         });
       });
@@ -6991,7 +7058,13 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
   const requestedBranchId = input.type === "settlement" ? (input.branchId || null) : null;
   const newBranchError = await checkBranchAccess(user.id, user.roleRef?.key, requestedBranchId);
   if (newBranchError) return newBranchError;
-  const v = await validateCompanyExpenseInput(input);
+  // Paid-by branch (2026-12-03): omitted = keep what was saved; the stored payer is also access-checked, so nobody can edit another branch's expense.
+  const nextPaidBy = input.type === "general" ? (input.paidByBranchId === undefined ? existing.paidByBranchId : input.paidByBranchId || null) : null;
+  const existingPayerError = await checkBranchAccess(user.id, user.roleRef?.key, existing.paidByBranchId);
+  if (existingPayerError && existing.paidByBranchId) return existingPayerError;
+  const payerError = nextPaidBy ? await checkBranchAccess(user.id, user.roleRef?.key, nextPaidBy) : null;
+  if (payerError) return payerError;
+  const v = await validateCompanyExpenseInput({ ...input, paidByBranchId: nextPaidBy ?? undefined });
   if ("error" in v) return { ok: false, error: v.error };
 
   const claim = await prisma.companyExpense.updateMany({
@@ -7005,7 +7078,7 @@ export async function updateCompanyExpense(input: CompanyExpenseInput & { id: st
       branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
       receiptImage: input.receiptImage || null, notes: input.notes || "",
       // (only ever a draft/rejected row here — an approved row's effect is never changed by an edit).
-      exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance, balanceEffect: v.balanceEffect,
+      exchangeRate: v.exchangeRate, affectsBranchBalance: v.affectsBranchBalance, paidByBranchId: v.paidByBranchId, balanceEffect: input.type === "general" ? existing.balanceEffect : v.balanceEffect, // a General Expense's stored effect is never changed by an edit
       // Editing a rejected expense resets it to draft so it can be corrected and resubmitted —
       // there's no separate "resubmit" concept, this is the simplest coherent rule.
       status: "draft", rejectedById: null, rejectedAt: null, rejectionReason: "",
@@ -7057,10 +7130,14 @@ export async function approveCompanyExpense(id: string) {
 
   const cur = existing.currency as "CDF" | "USD";
   const affectsBranch = existing.affectsBranchBalance && !!existing.branchId;
+  // General Expense paid with a branch's own money (2026-12-03): approving reduces THAT branch's outstanding balance and moves no company cash — one lock (the branch's), no cash read.
+  const paidBy = existing.paidByBranchId;
+  const payerError = paidBy ? await checkBranchAccess(user.id, user.roleRef?.key, paidBy) : null;
+  if (payerError) return payerError;
   let beforeInCurrency = 0;
   let branchBefore = { balanceCdf: 0, balanceUsd: 0 };
   try {
-    const locks: [number, string][] = affectsBranch ? [[LOCK.BRANCH_GOODS_BALANCE, existing.branchId!]] : [[LOCK.AVAILABLE_CASH, "global"]];
+    const locks: [number, string][] = affectsBranch ? [[LOCK.BRANCH_GOODS_BALANCE, existing.branchId!]] : paidBy ? [[LOCK.BRANCH_GOODS_BALANCE, paidBy]] : [[LOCK.AVAILABLE_CASH, "global"]];
     await withAdvisoryLocks(locks, async (tx) => {
       const current = await tx.companyExpense.findUnique({ where: { id } });
       if (!current) throw new RejectedError("Expense not found.");
@@ -7074,8 +7151,14 @@ export async function approveCompanyExpense(id: string) {
         if (!(current.amount > 0) || (current.currency !== "CDF" && current.currency !== "USD")) throw new RejectedError("This expense's amount or currency is invalid — edit it before approving.");
         branchBefore = await getBranchGoodsBalanceOnly(current.branchId, tx);
       }
+      if (paidBy) {
+        // Re-judged on the stored row inside the lock: the branch balance is reduced in both currencies at this stored rate, never a fabricated one.
+        if (current.paidByBranchId !== paidBy) throw new RejectedError("This expense's paying branch changed — reload and try again.");
+        if (!(current.exchangeRate && current.exchangeRate > 0)) throw new RejectedError("This expense has no valid exchange rate — edit it and enter the rate before approving.");
+        branchBefore = await getBranchGoodsBalanceOnly(paidBy, tx);
+      }
 
-      if (!affectsBranch) {
+      if (!affectsBranch && !paidBy) {
         const before = await getAvailableCash(await getOverallCashCollected());
         beforeInCurrency = cur === "USD" ? before.usd : before.cdf;
       }
@@ -7092,6 +7175,10 @@ export async function approveCompanyExpense(id: string) {
   if (affectsBranch) {
     const branchAfter = await getBranchGoodsBalanceOnly(existing.branchId!);
     await audit(user.id, "approve", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} added to ${existing.branch?.name ?? "the branch"}'s outstanding balance (no cash effect) · Outstanding CDF: ${money(branchBefore.balanceCdf, "CDF")} → ${money(branchAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(branchBefore.balanceUsd, "USD")} → ${money(branchAfter.balanceUsd, "USD")}`);
+  } else if (paidBy) {
+    const branchAfter = await getBranchGoodsBalanceOnly(paidBy);
+    const payer = await prisma.branch.findUnique({ where: { id: paidBy }, select: { name: true } });
+    await audit(user.id, "approve", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} paid with ${payer?.name ?? "branch"} money — branch outstanding reduced, no company cash moved · Outstanding CDF: ${money(branchBefore.balanceCdf, "CDF")} → ${money(branchAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(branchBefore.balanceUsd, "USD")} → ${money(branchAfter.balanceUsd, "USD")}`);
   } else {
     const after = await getAvailableCash(await getOverallCashCollected());
     const afterInCurrency = cur === "USD" ? after.usd : after.cdf;
@@ -7130,16 +7217,22 @@ export async function unapproveCompanyExpense(id: string) {
 
   const cur = existing.currency as "CDF" | "USD";
   const affectsBranch = existing.affectsBranchBalance && !!existing.branchId;
+  const paidBy = existing.paidByBranchId; // paid with a branch's money (2026-12-03): reversing it restores that branch's outstanding, no cash effect
+  const payerError = paidBy ? await checkBranchAccess(user.id, user.roleRef?.key, paidBy) : null;
+  if (payerError) return payerError;
   // A branch expense has no cash effect to reverse — only a historical (cash-outflow) one reads/reports Available Cash.
-  const before = affectsBranch ? null : await getAvailableCash(await getOverallCashCollected());
+  const before = affectsBranch || paidBy ? null : await getAvailableCash(await getOverallCashCollected());
   const beforeInCurrency = before ? (cur === "USD" ? before.usd : before.cdf) : 0;
-  const branchBefore = affectsBranch ? await getBranchGoodsBalanceOnly(existing.branchId!) : null;
+  const branchBefore = affectsBranch ? await getBranchGoodsBalanceOnly(existing.branchId!) : paidBy ? await getBranchGoodsBalanceOnly(paidBy) : null;
   // Status-gated, so a repeated reversal changes nothing (and never reverses twice) — reverting to
   // "submitted" is what takes the effect back out of both Available Cash and the branch balance,
   // since both are folded live from approved rows only.
   const claim = await prisma.companyExpense.updateMany({ where: { id, status: "approved" }, data: { status: "submitted", approvedById: null, approvedAt: null } });
   if (claim.count === 0) return { ok: false, error: "This expense was already changed by someone else." };
-  if (affectsBranch && branchBefore) {
+  if (paidBy && branchBefore) {
+    const branchAfter = await getBranchGoodsBalanceOnly(paidBy);
+    await audit(user.id, "unapprove", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} paid-by-branch effect reversed (no cash effect) · Outstanding CDF: ${money(branchBefore.balanceCdf, "CDF")} → ${money(branchAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(branchBefore.balanceUsd, "USD")} → ${money(branchAfter.balanceUsd, "USD")}`);
+  } else if (affectsBranch && branchBefore) {
     const branchAfter = await getBranchGoodsBalanceOnly(existing.branchId!);
     await audit(user.id, "unapprove", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — ${money(existing.amount, cur)} removed from the branch's outstanding balance (no cash effect) · Outstanding CDF: ${money(branchBefore.balanceCdf, "CDF")} → ${money(branchAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(branchBefore.balanceUsd, "USD")} → ${money(branchAfter.balanceUsd, "USD")}`);
   } else {
@@ -7192,12 +7285,18 @@ export async function deleteCompanyExpense(id: string, password: string) {
       // effect at all; a historical one leaves Available Cash. Either way the effect is folded live from
       // the approved row, so removing the row reverses it exactly once — recorded in the audit.
       const affectsBranch = existing.affectsBranchBalance && !!existing.branchId;
-      const before = affectsBranch ? null : await getAvailableCash(await getOverallCashCollected());
+      const paidBy = existing.paidByBranchId; // paid with a branch's money: leaving the books restores that branch's outstanding, no cash effect
+      const payerError = paidBy ? await checkBranchAccess(user.id, user.roleRef?.key, paidBy) : null;
+      if (payerError) return payerError;
+      const before = affectsBranch || paidBy ? null : await getAvailableCash(await getOverallCashCollected());
       const beforeInCurrency = before ? (cur === "USD" ? before.usd : before.cdf) : 0;
-      const branchBefore = affectsBranch ? await getBranchGoodsBalanceOnly(existing.branchId!) : null;
+      const branchBefore = affectsBranch ? await getBranchGoodsBalanceOnly(existing.branchId!) : paidBy ? await getBranchGoodsBalanceOnly(paidBy) : null;
       const gone = await prisma.companyExpense.deleteMany({ where: { id, status: existing.status } });
       if (gone.count === 0) return { ok: false, error: STALE_VERSION_ERROR };
-      if (affectsBranch && branchBefore) {
+      if (paidBy && branchBefore) {
+        const branchAfter = await getBranchGoodsBalanceOnly(paidBy);
+        await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — approved expense paid by a branch deleted (no cash effect) · branch Outstanding CDF: ${money(branchBefore.balanceCdf, "CDF")} → ${money(branchAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(branchBefore.balanceUsd, "USD")} → ${money(branchAfter.balanceUsd, "USD")}`);
+      } else if (affectsBranch && branchBefore) {
         const branchAfter = await getBranchGoodsBalanceOnly(existing.branchId!);
         await audit(user.id, "delete", "CompanyExpense", `${companyExpenseNumber(existing.seq)}: ${existing.category.name} — approved expense deleted (no cash effect) · branch Outstanding CDF: ${money(branchBefore.balanceCdf, "CDF")} → ${money(branchAfter.balanceCdf, "CDF")} · Outstanding USD: ${money(branchBefore.balanceUsd, "USD")} → ${money(branchAfter.balanceUsd, "USD")}`);
       } else {

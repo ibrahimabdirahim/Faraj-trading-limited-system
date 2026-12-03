@@ -70,7 +70,7 @@ describe("1. statement (pure) — BBF, running balance, current balance; one sta
     const fold = code("lib/expenses.ts");
     assert.match(fold, /return e\.balanceEffect === "decrease" \? -e\.amount : e\.amount;/, "lib/expenses.ts: the canonical sign rule is unchanged");
     assert.doesNotMatch(fold, /expenseDirection|statementEffect/, "the report's rule did not leak into the canonical reader");
-    assert.match(code("app/actions.ts"), /const balanceEffect = input\.balanceEffect \?\? "increase";/, "the server stores what was recorded — a settlement is not rewritten to Decrease");
+    assert.match(code("app/actions.ts"), /const balanceEffect = settlement \? \(input\.balanceEffect \?\? "increase"\) : "increase";/, "a settlement stores what was recorded (never rewritten to Decrease); a General Expense is always stored with the neutral default — it has no category-balance control");
     // No module other than the report reads the report's rule.
     const users = ["lib/metrics.ts", "lib/reports.ts", "lib/expenses.ts", "app/actions.ts", "lib/balanceReportTables.ts"].filter((f) => /statementEffect|expensesReport/.test(code(f)));
     assert.deepEqual(users, [], "cash, ledger, cash flow, branch/supplier/customer balances and the Reports Center never import the report's calculation");

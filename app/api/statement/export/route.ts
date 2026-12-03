@@ -47,7 +47,7 @@ type Body = {
 // Rows are laid out with all columns and `shownColumns` removes that one position, so the header, body, totals and closing can never get out of step.
 const ORIGINAL_COLUMN = 7;
 function shownColumns<T>(entityLabel: string, cells: T[]): T[] { return entityLabel === "Declarer" ? cells.filter((_, i) => i !== ORIGINAL_COLUMN) : cells; }
-const LEDGER_HEAD = (entityLabel: string) => shownColumns(entityLabel, ["Date", "Reference", "Description / Goods", "Qty", entityLabel === "Declarer" ? "Declaration Value / Unit" : "Unit Value", "Debit", "Credit", "Original Amount", "Rate", "Equivalent", "Balance"]);
+const LEDGER_HEAD = (entityLabel: string) => shownColumns(entityLabel, ["Date", "Reference", "Description / Goods", "Qty", entityLabel === "Declarer" ? "Declaration Value" : "Unit Value", "Debit", "Credit", "Original Amount", "Rate", "Equivalent", "Balance"]);
 const ledgerCols = (entityLabel: string) => LEDGER_HEAD(entityLabel).length; // separator / closing rows span it
 
 // Real Excel number formats (not pre-formatted text) so Debit/Credit/Balance/Total/Closing/Qty

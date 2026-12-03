@@ -34,6 +34,9 @@ export type PaymentChargeSource = {
   sourceType: PaymentSourceType; sourceId: string;
   charges: number; currency: ChargeCurrency;
   date: Date; branchId: string | null; method: string; reference: string; label: string; userId: string;
+  // The branch whose OWN money paid the principal (2026-12-03): the charge is part of the same transaction, so it is paid from the same source — a branch-paid payment's charge reduces THAT branch
+  // (CompanyExpense.paidByBranchId, the General Expense rule) and leaves company cash alone; null = company cash, exactly as before.
+  paidByBranchId?: string | null;
 };
 
 // Call INSIDE the approval transaction, right after the payment's own pending→approved claim succeeded.
@@ -52,7 +55,7 @@ export async function syncPaymentChargeExpense(tx: Prisma.TransactionClient, p: 
   const now = new Date();
   const data = {
     date: p.date, categoryId, description: `Transaction charges — ${p.label}`, vendorName: "", branchId: p.branchId, currency: p.currency, amount: p.charges,
-    paymentMethod: p.method || "Cash", notes: p.reference ? `Ref ${p.reference}` : "", exchangeRate: null, affectsBranchBalance: false, balanceEffect: "increase",
+    paymentMethod: p.method || "Cash", notes: p.reference ? `Ref ${p.reference}` : "", exchangeRate: null, affectsBranchBalance: false, paidByBranchId: p.paidByBranchId ?? null, balanceEffect: "increase",
     status: "approved", submittedAt: now, approvedById: p.userId, approvedAt: now,
     rejectedById: null, rejectedAt: null, rejectionReason: "", cancelledById: null, cancelledAt: null, cancellationReason: "",
   };

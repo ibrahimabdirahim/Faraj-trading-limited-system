@@ -287,10 +287,10 @@ describe("source: one source of truth per effect — no direct adjustment, no se
     assert.match(read("lib/metrics.ts"), /export async function getApprovedCompanyExpensesTotal/);
     // Cash exclusion lives in ONE place — the canonical cash ledger every cash figure reads.
     assert.match(read("lib/metrics.ts"), /where: \{ status: "approved", affectsBranchBalance: false, \.\.\.dateWhere/);
-    assert.match(read("scripts/reconcile-cash-balance.ts"), /companyExpense\.findMany\(\{ where: \{ status: "approved", affectsBranchBalance: false \}/);
+    assert.match(read("scripts/reconcile-cash-balance.ts"), /companyExpense\.findMany\(\{ where: \{ status: "approved", affectsBranchBalance: false, paidByBranchId: null \}/);
     const approveSrc = actions.slice(actions.indexOf("export async function approveCompanyExpense"), actions.indexOf("export async function rejectCompanyExpense"));
-    assert.match(approveSrc, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/, "a branch expense takes no cash lock");
-    assert.match(approveSrc, /if \(!affectsBranch\) \{\s*const before = await getAvailableCash/, "cash is read only for a historical expense");
+    assert.match(approveSrc, /affectsBranch \? \[\[LOCK\.BRANCH_GOODS_BALANCE, existing\.branchId!\]\] : paidBy \? \[\[LOCK\.BRANCH_GOODS_BALANCE, paidBy\]\] : \[\[LOCK\.AVAILABLE_CASH, "global"\]\]/, "a branch expense takes no cash lock");
+    assert.match(approveSrc, /if \(!affectsBranch && !paidBy\) \{\s*const before = await getAvailableCash/, "cash is read only for a company-cash expense (never a branch expense or one paid with a branch's money)");
     assert.match(approveSrc, /\(no cash effect\)/);
     const reports = read("lib/reports.ts");
     const table = reports.slice(reports.indexOf("async function companyExpenseTable"), reports.indexOf("async function buildExpenseBalanceSection"));

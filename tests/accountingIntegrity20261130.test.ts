@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import Module from "node:module";
 import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
-import { getDeclarerBalanceOnly, getDeclarerBalancesAsOf, getDeclarersWithBalances, getDeclarerCharges, getDeclarerStockMap } from "../lib/declarers";
+import { declarationAllocationFor, getDeclarerBalanceOnly, getDeclarerBalancesAsOf, getDeclarersWithBalances, getDeclarerCharges, getDeclarerStockMap } from "../lib/declarers";
 import { getDeclarerStatement } from "../lib/statementReport";
 import { getAvailableCash, getCashLedger, getBranchGoodsBalanceOnly, getSupplierBalanceOnly } from "../lib/metrics";
 import { resolveChargeAllocations, allocateForApproval, chargesFromAllocations, parseChargeAllocation, type ChargeLayer, type ChargeDispatch } from "../lib/declarerCharges";
@@ -73,9 +73,12 @@ const driverFor = async () => { const d = await prisma.driver.create({ data: { n
 const chargesTotalQuantity = (a: { quantity: number }[]) => a.reduce((x, y) => x + y.quantity, 0);
 const purchaseInput = (supplierId: string, declarerId: string, p: { id: string; name: string }, date: string, quantity: number, declarationFee: number) =>
   ({ supplierId, declarerId, date, currency: "CDF", exchangeRate: 2_000, totalAmount: quantity * 1_000, invoiceNumber: "", notes: "", lines: [{ productId: p.id, productName: p.name, quantity, unitCost: 1_000, declarationFee }] });
-const buy = async (supplierId: string, declarerId: string, p: { id: string; name: string }, date: string, quantity: number, fee: number) => (await ok(A().createSupplierPurchase(purchaseInput(supplierId, declarerId, p, date, quantity, fee)))).id!;
+// These tests guard HISTORICAL charges (established by dispatches approved BEFORE the 2026-12-03 purchase rule). So the fixtures are pre-rule: the purchase is flagged declarationOnPurchase=false and an approval
+// stores the snapshot the old rule stored (declarationAllocationFor — still the reader of that history). New-rule behaviour (purchase charges, dispatches never charge) lives in declarerPurchaseCharge.test.ts.
+const buy = async (supplierId: string, declarerId: string, p: { id: string; name: string }, date: string, quantity: number, fee: number) => { const id = (await ok(A().createSupplierPurchase(purchaseInput(supplierId, declarerId, p, date, quantity, fee)))).id!; await prisma.supplierPurchase.update({ where: { id }, data: { declarationOnPurchase: false } }); return id; };
+const establishLegacy = async (declarerId: string, id: string) => { await prisma.declarerDispatch.update({ where: { id }, data: { declarationAllocation: (await declarationAllocationFor(prisma, declarerId, id)) as never } }); };
 const pending = (declarerId: string, productId: string, date: string, quantity: number) => prisma.declarerDispatch.create({ data: { declarerId, date: D(date), status: "pending", exchangeRate: 2_000, lines: { create: [{ productId, quantity, unitCost: 1_000, currency: "CDF" }] } } });
-const send = async (declarerId: string, productId: string, date: string, quantity: number) => { const d = await pending(declarerId, productId, date, quantity); await ok(A().approveDeclarerDispatch(d.id)); return d; };
+const send = async (declarerId: string, productId: string, date: string, quantity: number) => { const d = await pending(declarerId, productId, date, quantity); await ok(A().approveDeclarerDispatch(d.id)); await establishLegacy(declarerId, d.id); return d; };
 // A dispatch approved before allocations were stored.
 const legacy = async (declarerId: string, productId: string, date: string, quantity: number) => { await new Promise((r) => setTimeout(r, 15)); return prisma.declarerDispatch.create({ data: { declarerId, date: D(date), status: "approved", locked: true, approvedAt: new Date(), lines: { create: [{ productId, quantity, unitCost: 1_000, currency: "CDF" }] } } }); };
 const owed = async (id: string) => (await getDeclarerBalanceOnly(id))!.balanceCdf;
@@ -190,7 +193,7 @@ describe("2. stock adjustments never erase or create a declaration charge", () =
     assert.equal(await owed(d.id), -1_000);
     const stored = parseChargeAllocation((await prisma.declarerDispatch.findUniqueOrThrow({ where: { id: disp.id } })).declarationAllocation)!;
     assert.deepEqual(stored.map((a) => [a.source, a.quantity, a.declarationFee, a.currency, a.exchangeRate]), [["purchase", 10, 100, "CDF", 2_000]]);
-    assert.match((await audits("DeclarerDispatch", "approve")).at(-1)!.detail, /declaration charge 1,000 FC/);
+    assert.match((await audits("DeclarerDispatch", "approve")).at(-1)!.detail, /no declaration charge/, "an approval now establishes no charge (the purchase does) — the snapshot above is the pre-rule history this test protects");
     const rows = await chargeRows(d.id);
     await adjust(d.id, p.id, "increase", 7, "2026-04-06"); await adjust(d.id, p.id, "decrease", 7, "2026-04-07"); await adjust(d.id, p.id, "increase", 5, "2026-03-01");
     assert.deepEqual(await chargeRows(d.id), rows); assert.equal(await owed(d.id), -1_000);
@@ -247,7 +250,7 @@ describe("3. later purchases, edits and voids never rewrite an established charg
     await ok(A().unapproveDeclarerDispatch(disp.id)); assert.equal(await owed(d.id), 0);
     assert.equal((await prisma.declarerDispatch.findUniqueOrThrow({ where: { id: disp.id } })).declarationAllocation, null);
     assert.match((await audits("DeclarerDispatch", "unapprove")).at(-1)!.detail, /DD-\d+ · declaration charge 800 FC reversed/);
-    await ok(A().approveDeclarerDispatch(disp.id)); assert.equal(await owed(d.id), -5_600, "a deliberate, audited correction: 8 × 700");
+    await ok(A().approveDeclarerDispatch(disp.id)); assert.equal(await owed(d.id), 0, "re-approval after the purchase rule establishes no charge: a dispatch is an inventory movement only");
   });
 
   test("a dispatch approved before allocations were stored: backdating cannot reach it; changing what it was derived from is refused, newest dispatch first", async (t) => {
@@ -280,9 +283,9 @@ describe("3. later purchases, edits and voids never rewrite an established charg
     assert.equal(fmtDateInput(((await getDeclarerCharges([d.id])).get(d.id) ?? [])[0].date), "2026-09-06", "the owed date follows the edited dispatch date");
     await edit(6); assert.equal(await owed(d.id), -600); await matchesLines(); assert.deepEqual((await stored()).map((a) => [a.quantity, a.declarationFee]), [[6, 100]]);
     assert.match((await audits("DeclarerDispatch", "update-approved")).at(-1)!.detail, /declaration charge 1,000 FC → 600 FC/);
-    // +6: the units released by the cut and the since-recorded purchase are what is available now, oldest business date first (900 dated 1 Aug, before 100 dated 1 Sep)
-    await edit(12); assert.equal(await owed(d.id), -(600 + 6 * 900)); await matchesLines();
-    assert.equal(chargesTotalQuantity(await stored()), 12, "never more units charged than dispatched");
+    // Added units are never charged (2026-12-03): the established 6 stay, nothing is drawn for the extra 6.
+    await edit(12); assert.equal(await owed(d.id), -600, "added units carry no charge"); await matchesLines();
+    assert.equal(chargesTotalQuantity(await stored()), 6, "the established units only");
   });
 
   test("editing a dispatch approved before allocations were stored keeps its derived charge, and is refused when it would move another dispatch's charge", async (t) => {
@@ -304,6 +307,7 @@ describe("3. later purchases, edits and voids never rewrite an established charg
     await buy(s.id, d.id, p, "2026-08-01", 10, 100); await buy(s.id, d.id, p, "2026-08-02", 10, 300);
     const one = await pending(d.id, p.id, "2026-08-05", 10), two = await pending(d.id, p.id, "2026-08-05", 10);
     await Promise.all([ok(A().approveDeclarerDispatch(one.id)), ok(A().approveDeclarerDispatch(two.id))]);
-    assert.equal(await owed(d.id), -4_000);
+    assert.equal(await owed(d.id), 0, "approvals establish no charge, concurrently or not");
+    assert.deepEqual((await prisma.declarerDispatch.findMany({ where: { id: { in: [one.id, two.id] } } })).map((x) => x.declarationAllocation), [[], []]);
   });
 });

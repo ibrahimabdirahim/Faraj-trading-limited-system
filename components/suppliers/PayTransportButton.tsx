@@ -10,6 +10,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 import type { DriverListEntry } from "./DriversListPanel";
 import DateFieldError from "@/components/shared/DateFieldError";
 import PaymentChargesField from "@/components/shared/PaymentChargesField";
+import PaidByBranchField from "@/components/shared/PaidByBranchField";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -43,6 +44,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
   const [referenceNumber, setReferenceNumber] = useState("");
   const [notes, setNotes] = useState("");
   const [charges, setCharges] = useState("");
+  const [branchId, setBranchId] = useState("");
 
   // Payability is decided by real Transport obligations (a payment always belongs to exactly one
   // Transport row — see this file's own header comment); an opening balance alone with no
@@ -84,7 +86,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
     setAmount(ob ? String(transportRoom(ob)) : "");
   }
   function reset() {
-    setDriverId(""); setTransportId(""); setAmount(""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges(""); setError(null);
+    setDriverId(""); setTransportId(""); setAmount(""); setDate(todayInZone(tz)); setMethod("Cash"); setReferenceNumber(""); setNotes(""); setCharges(""); setBranchId(""); setError(null);
   }
 
   const amountNum = parseNum(amount);
@@ -104,8 +106,8 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
     setSaving(true);
     try {
       const res = isOther
-        ? await createDriverPayment({ driverId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges) })
-        : await createTransportPayment({ transportId: obligation!.id, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: parseNum(charges) });
+        ? await createDriverPayment({ driverId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges), branchId: branchId || undefined })
+        : await createTransportPayment({ transportId: obligation!.id, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: parseNum(charges), branchId: branchId || undefined });
       if (!res.ok) { setError(res.error ?? "Could not record payment."); return; }
       setOpen(false);
       reset();
@@ -176,6 +178,8 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
               </div>
               <div className="fg"><label className="field-label">Reference</label><input className="field" value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} placeholder="e.g. TRP-0012" /></div>
+              {/* Same place as the Supplier Payment form's Branch field: after the method / reference row, before Notes. */}
+              <PaidByBranchField value={branchId} onChange={setBranchId} />
               <label className="field-label">{isOther ? "Payment details *" : "Notes"}</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={isOther ? "What this payment is for" : "Optional notes"} />
               {error && <p style={{ color: "var(--crit)", fontSize: 12.5, marginTop: 10 }}>{error}</p>}

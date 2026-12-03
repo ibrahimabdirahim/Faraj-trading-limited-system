@@ -27,7 +27,8 @@ export type ChargeDispatch = {
 };
 export type ChargeReduction = { id: string; declarerId: string; productId: string; quantity: number; createdAt: Date };
 // One dispatch line's charge from one purchase layer. `date` = the dispatch's business date (when it becomes owed); `layerDate` = the purchase's date.
-export type DeclarerCharge = { declarerId: string; productId: string; dispatchId: string; lineId: string; date: Date; layerDate: Date; quantity: number; declarationFee: number; amount: number; currency: string; exchangeRate: number | null };
+// A charge established by a PURCHASE (definitive workflow, 2026-12-03) has dispatchId "" and carries purchaseId/productName; it is dated the purchase's business date.
+export type DeclarerCharge = { purchaseId?: string; productName?: string; declarerId: string; productId: string; dispatchId: string; lineId: string; date: Date; layerDate: Date; quantity: number; declarationFee: number; amount: number; currency: string; exchangeRate: number | null };
 
 type Open = ChargeLayer & { left: number };
 const EPS = 1e-9;
@@ -91,7 +92,7 @@ export function allocateForApproval(layers: ChargeLayer[], others: ChargeDispatc
 }
 
 // The allocation after an approved dispatch was edited. `dispatch` carries the NEW lines; `previous` and `before` describe it as it was.
-export function amendAllocation(previous: ChargeAllocation[], before: { productId: string; quantity: number }[], dispatch: ChargeDispatch, layers: ChargeLayer[], others: ChargeDispatch[], reductions: ChargeReduction[]): ChargeAllocation[] {
+export function amendAllocation(previous: ChargeAllocation[], dispatch: ChargeDispatch): ChargeAllocation[] {
   const sum = (lines: { productId: string; quantity: number }[], productId: string) => lines.filter((l) => l.productId === productId).reduce((a, l) => a + l.quantity, 0);
   const products = [...new Set(dispatch.lines.map((l) => l.productId))];
   // 1. what stays established: the earliest-drawn units, up to the new quantity
@@ -100,10 +101,9 @@ export function amendAllocation(previous: ChargeAllocation[], before: { productI
     let room = sum(dispatch.lines, productId);
     for (const a of previous.filter((x) => x.productId === productId)) { const q = Math.min(a.quantity, room); if (q > EPS) { kept.push({ ...a, quantity: q }); room -= q; } }
   }
-  // 2. only the ADDED quantity is drawn from the layers still unused
-  const added = products.map((productId) => ({ id: productId, productId, quantity: sum(dispatch.lines, productId) - sum(before, productId) })).filter((l) => l.quantity > EPS);
-  const held: ChargeDispatch = { ...dispatch, stored: kept };
-  const extra = added.length === 0 ? [] : drawLines(resolveChargeAllocations(layers, [...others.filter((d) => d.id !== dispatch.id), held], reductions).open, { ...dispatch, lines: added }, (l) => l.voidedAt === null);
+  // 2. nothing is drawn for added units
+  // Definitive workflow (2026-12-03): an edit NEVER adds a charge — units added to a dispatch carry none (the purchase is what charges). A smaller quantity still releases the newest units already established.
+  const extra: ChargeAllocation[] = [];
   // 3. attach every unit to the dispatch's current lines
   const out: ChargeAllocation[] = [];
   for (const productId of products) {

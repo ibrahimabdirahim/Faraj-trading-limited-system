@@ -57,7 +57,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
             <div className="review-line"><span className="rl">Product</span><span className="rv">{productName}</span></div>
             <div className="review-line"><span className="rl">Stock</span><span className="rv">{scope === "declarer" ? `Declarer Stock — ${declarerName}` : "Central Stock"}</span></div>
             <div className="review-line"><span className="rl">On hand</span><span className="rv num">{fmt(quantity)} {unit}</span></div>
-            <div className="review-line"><span className="rl">{scope === "declarer" ? (priceIsSet ? "Current reference price" : "Current reference (landed cost)") : "Current price"}</span><span className="rv num">{unitMoney(currentUnitCost, currency)}</span></div>
+            <div className="review-line"><span className="rl">{scope === "declarer" ? (priceIsSet ? "Current price" : "Current price (landed cost)") : "Current price"}</span><span className="rv num">{unitMoney(currentUnitCost, currency)}</span></div>
             {scope === "central" && <div className="review-line"><span className="rl">Current stock value</span><span className="rv num">{money(quantity * currentUnitCost, currency)}</span></div>}
           </div>
           <label className="field-label" htmlFor="set-stock-price-value" style={{ marginTop: 14 }}>New price per {unit || "unit"} ({currency})</label>
@@ -78,7 +78,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
           <p className="t-sub" style={{ marginTop: 10 }}>
             {scope === "central"
               ? "The units on hand are carried at the new price from today; later receipts average against it. Purchases, dispatches and balances are not changed."
-              : "This updates the current reference price shown for this product. Each purchase batch keeps its original purchase price and landed cost (FIFO), so the stock value does not change. Purchases, dispatches and balances are not changed."}
+              : "The units on hand now are valued at the new price from today, and later dispatches of them record that cost for Central Stock. Dispatches already made, declaration charges, purchases, payments, balances and previous statements are not changed."}
           </p>
           {error && <p className="txf-error" style={{ marginTop: 10 }}>{error}</p>}
         </div>

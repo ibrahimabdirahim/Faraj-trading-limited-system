@@ -27,7 +27,11 @@ export type FifoInflow = {
 };
 export type FifoOutflow = { key: string; kind: "dispatch" | "adjustment"; date: Date; createdAt: Date; id: string; quantity: number; refs: FifoRefs };
 
-export type FifoLayer = FifoInflow & { remaining: number; consumed: number; landedUnitCost: number };
+// SET NEW PRICE on a declarer's stock (2026-12-03, owner decision): the units ON HAND at the price's business date are valued at the new LANDED unit price from then on — a valuation event, never a charge, a balance or a
+// rewrite of anything already dispatched. Applied in the replay in order (date, then with the outflows, then creation time): a dispatch dated/created before it keeps the cost it consumed, a later one consumes the new
+// cost. A layer in another currency than the price is converted at the price's own saved rate, and is left untouched when that rate is missing (never today's rate, never invented).
+export type FifoReprice = { id: string; date: Date; createdAt: Date; unitCost: number; currency: string; exchangeRate: number | null };
+export type FifoLayer = FifoInflow & { remaining: number; consumed: number; landedUnitCost: number; repricedAt?: Date };
 export type FifoConsumption = { outflowKey: string; outflowKind: FifoOutflow["kind"]; layerKey: string; quantity: number; landedUnitCost: number; currency: string; exchangeRate: number | null; costKnown: boolean };
 export type FifoResult = {
   layers: FifoLayer[]; consumptions: FifoConsumption[];
@@ -39,11 +43,12 @@ export type FifoResult = {
 const eventOrder = (a: { t: number; kind: 0 | 1; c: number; id: string }, b: { t: number; kind: 0 | 1; c: number; id: string }) => a.t - b.t || a.kind - b.kind || a.c - b.c || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const landedUnit = (i: Pick<FifoInflow, "quantity" | "unitCost" | "declarationFee" | "transportCost">) => (i.quantity > 0 ? i.unitCost + i.declarationFee + i.transportCost / i.quantity : 0);
 
-export function replayFifo(inflowsIn: FifoInflow[], outflowsIn: FifoOutflow[]): FifoResult {
-  type Ev = { t: number; kind: 0 | 1; c: number; id: string; inflow?: FifoInflow; outflow?: FifoOutflow };
+export function replayFifo(inflowsIn: FifoInflow[], outflowsIn: FifoOutflow[], repricesIn: FifoReprice[] = []): FifoResult {
+  type Ev = { t: number; kind: 0 | 1; c: number; id: string; inflow?: FifoInflow; outflow?: FifoOutflow; reprice?: FifoReprice };
   const events: Ev[] = [];
   for (const i of inflowsIn) if (i.quantity > 0) events.push({ t: i.date.getTime(), kind: 0, c: i.createdAt.getTime(), id: i.id, inflow: i }); // a line with quantity ≤ 0 contributes nothing, exactly as before
   for (const o of outflowsIn) if (o.quantity > 0) events.push({ t: o.date.getTime(), kind: 1, c: o.createdAt.getTime(), id: o.id, outflow: o });
+  for (const r of repricesIn) if (r.unitCost > 0) events.push({ t: r.date.getTime(), kind: 1, c: r.createdAt.getTime(), id: r.id, reprice: r });
   events.sort(eventOrder);
 
   const layers: FifoLayer[] = []; const consumptions: FifoConsumption[] = []; const pending: { outflow: FifoOutflow; qty: number }[] = [];
@@ -54,7 +59,19 @@ export function replayFifo(inflowsIn: FifoInflow[], outflowsIn: FifoOutflow[]): 
     return q;
   };
   for (const ev of events) {
-    if (ev.inflow) {
+    if (ev.reprice) {
+      const r = ev.reprice; const from: DisplayCurrency = r.currency === "USD" ? "USD" : "CDF"; const rate = usableRate(r.exchangeRate);
+      for (const layer of layers) {
+        if (!(layer.remaining > 0)) continue;
+        const own: DisplayCurrency = layer.currency === "USD" ? "USD" : layer.currency === "CDF" ? "CDF" : from;
+        // The new price is in the price's currency; a layer held in the other currency is expressed at the price's own saved rate (CDF per USD), and skipped when there is none.
+        const price = own === from ? r.unitCost : rate == null ? null : convertOneWay(r.unitCost, from, rate);
+        if (price == null) continue;
+        // The recorded purchase facts (supplier price, declaration fee, transport) stay as they were; only the landed cost the units are now valued at changes.
+        layer.landedUnitCost = price; layer.costKnown = true; layer.repricedAt = r.date;
+        if (!layer.currency) layer.currency = r.currency;
+      }
+    } else if (ev.inflow) {
       const layer: FifoLayer = { ...ev.inflow, remaining: ev.inflow.quantity, consumed: 0, landedUnitCost: landedUnit(ev.inflow) };
       layers.push(layer);
       // Units already dispatched before this stock arrived (an earlier deficit) are covered by the first stock that arrives — they were physically sent from it.
@@ -74,7 +91,7 @@ export function replayFifo(inflowsIn: FifoInflow[], outflowsIn: FifoOutflow[]): 
 
 // ---- A layer's remaining value (own currency) -------------------------------------------------
 // (unit + fee) × remaining + the layer's transport pro-rated to the units still in it.
-export const layerRemainingValue = (l: FifoLayer): number => (l.costKnown ? l.remaining * (l.unitCost + l.declarationFee) + (l.quantity > 0 ? l.transportCost * (l.remaining / l.quantity) : 0) : 0) + 0;
+export const layerRemainingValue = (l: FifoLayer): number => l.repricedAt && l.costKnown ? l.remaining * l.landedUnitCost + 0 : (l.costKnown ? l.remaining * (l.unitCost + l.declarationFee) + (l.quantity > 0 ? l.transportCost * (l.remaining / l.quantity) : 0) : 0) + 0;
 
 // ---- One CURRENCY SLICE of the remaining stock ---------------------------------------------------
 // Remaining layers of ONE currency (cost-known only). This is the unit every valuation helper already understands (one currency, one value, a value at the recorded rates in the other currency),
@@ -86,18 +103,23 @@ export type FifoSlice = {
   lines: LandedCostLine[];
 };
 export function fifoSlices(result: FifoResult): FifoSlice[] {
-  const by = new Map<string, { qty: number; goods: number; fee: number; transport: number; layers: number; lines: LandedCostLine[] }>();
+  const by = new Map<string, { qty: number; goods: number; fee: number; transport: number; adj: number; layers: number; lines: LandedCostLine[] }>();
   for (const l of result.layers) {
     if (!(l.remaining > 0) || !l.costKnown) continue;
-    const g = by.get(l.currency) ?? { qty: 0, goods: 0, fee: 0, transport: 0, layers: 0, lines: [] };
+    const g = by.get(l.currency) ?? { qty: 0, goods: 0, fee: 0, transport: 0, adj: 0, layers: 0, lines: [] };
     const tShare = l.quantity > 0 ? l.transportCost * (l.remaining / l.quantity) : 0;
     g.qty += l.remaining; g.goods += l.remaining * l.unitCost; g.fee += l.remaining * l.declarationFee; g.transport += tShare; g.layers++;
-    g.lines.push({ quantity: l.remaining, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: tShare, currency: l.currency, exchangeRate: l.exchangeRate, source: l.kind === "opening" ? "opening" : "purchase" });
+    // A repriced layer is valued at its new landed price: the difference to its recorded cost is carried as one adjustment, so supplier price / fee / transport stay the recorded facts.
+    if (l.repricedAt) g.adj += l.remaining * l.landedUnitCost - (l.remaining * (l.unitCost + l.declarationFee) + tShare);
+    g.lines.push(l.repricedAt
+      ? { quantity: l.remaining, unitCost: l.landedUnitCost, declarationFee: 0, transportCost: 0, currency: l.currency, exchangeRate: l.exchangeRate, source: l.kind === "opening" ? "opening" : "purchase" }
+      : { quantity: l.remaining, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: tShare, currency: l.currency, exchangeRate: l.exchangeRate, source: l.kind === "opening" ? "opening" : "purchase" });
     by.set(l.currency, g);
   }
   return [...by.entries()].map(([currency, g]) => {
     const supplierPrice = g.goods / g.qty, declarationFee = g.fee / g.qty, transportCost = g.transport / g.qty;
-    return { currency, quantity: g.qty, layers: g.layers, supplierPrice, declarationFee, transportCost, landedCost: supplierPrice + declarationFee + transportCost, stockValue: g.goods + g.fee + g.transport + 0, lines: g.lines };
+    const stockValue = g.goods + g.fee + g.transport + g.adj + 0;
+    return { currency, quantity: g.qty, layers: g.layers, supplierPrice, declarationFee, transportCost, landedCost: g.adj === 0 ? supplierPrice + declarationFee + transportCost : stockValue / g.qty, stockValue, lines: g.lines };
   });
 }
 

@@ -145,7 +145,7 @@ function LedgerTable({ rows, entityLabel }: { rows: LedgerRow[]; entityLabel: st
             <col style={w(10, 140)} />
           </colgroup>
           <thead>
-            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>{entityLabel === "Declarer" ? "Declaration Value / Unit" : "Unit Value"}</th><th>Debit</th><th>Credit</th>{!declarer && <th>Original Amount</th>}<th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
+            <tr><th>Date</th><th>Reference</th><th>Description / Goods</th><th>Qty</th><th>{entityLabel === "Declarer" ? "Declaration Value" : "Unit Value"}</th><th>Debit</th><th>Credit</th>{!declarer && <th>Original Amount</th>}<th>Rate</th><th>Equivalent</th><th>Balance</th></tr>
           </thead>
           <tbody>
             {rows.map((r, i) => {

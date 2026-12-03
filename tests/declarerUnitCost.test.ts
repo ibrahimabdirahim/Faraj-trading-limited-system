@@ -311,7 +311,7 @@ describe("source inspection — one canonical source; `-> product.baseCost` can 
     assert.deepEqual(all.filter((f) => /declarerUnitCost\(/.test(code(f))).sort(), ["lib/declarerStockCost.ts", "scripts/declarerFifoDryRun.ts", "scripts/declarerFifoReconcile.ts"]);
     const declarers = code("lib/declarers.ts");
     assert.doesNotMatch(declarers, /baseCost/, "lib/declarers.ts does not read Product.baseCost anywhere");
-    assert.match(declarers, /declarerStockRowFromFifo\(productId, productById\.get\(productId\), replayFifo\(v\.inflows, v\.outflows\)/);
+    assert.match(declarers, /const replay = replayFifo\(v\.inflows, v\.outflows, v\.reprices\);/); assert.match(declarers, /declarerStockRowFromFifo\(productId, productById\.get\(productId\), replay, rate/);
     assert.doesNotMatch(declarers, /getDeclarerAverageLandedPurchaseCost\(linesByProduct/, "no pooled average is built any more");
     assert.doesNotMatch(declarers, /stockValue: quantity \* landedCost|landedValueCdf|avgLandedUnitCost/, "no second valuation");
     for (const f of all) {
