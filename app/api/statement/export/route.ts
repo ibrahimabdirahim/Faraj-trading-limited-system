@@ -68,9 +68,11 @@ const XL_CDF_EQUIVALENT_FMT = '#,##0" FC";[Red]-#,##0" FC";"—"';
 // (never pre-formatted text), just with the currency mark baked into the cell's own display
 // format instead of relying solely on the section heading/row label for context, matching this
 // screen/print's own money()-based convention (lib/format.ts) for the same figures.
-function xlCurrencyFmt(currency: "CDF" | "USD", withZeroDash: boolean): string {
+// `cents` (Declarer Statement only, 2026-12-04): USD amounts show two decimals — a Declarer's USD figures are mostly converted cents ($5.22, −$10,005.22) that whole-dollar cells would hide. The cell value is
+// unchanged either way (always a real number); every other statement keeps whole dollars, and CDF never changes.
+function xlCurrencyFmt(currency: "CDF" | "USD", withZeroDash: boolean, cents = false): string {
   const zero = withZeroDash ? ';"—"' : "";
-  return currency === "USD" ? `"$"#,##0;[Red]-"$"#,##0${zero}` : `#,##0" FC";[Red]-#,##0" FC"${zero}`;
+  return currency === "USD" ? (cents ? `"$"#,##0.00;[Red]-"$"#,##0.00${zero}` : `"$"#,##0;[Red]-"$"#,##0${zero}`) : `#,##0" FC";[Red]-#,##0" FC"${zero}`;
 }
 
 type AutoTableCell = string | { content: string; colSpan?: number; styles?: Record<string, unknown> };
@@ -238,8 +240,8 @@ async function buildLedgerExcel(opts: {
         // two different currencies' totals never get added together — so this becomes a plain
         // wrapped text cell showing each currency's own total on its own line.
         if (row.byCurrency.length === 1) {
-          debitCell.value = row.byCurrency[0].totalDebitValue; debitCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
-          creditCell.value = row.byCurrency[0].totalCreditValue; creditCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
+          debitCell.value = row.byCurrency[0].totalDebitValue; debitCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false, entityLabel === "Declarer");
+          creditCell.value = row.byCurrency[0].totalCreditValue; creditCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false, entityLabel === "Declarer");
         } else {
           debitCell.value = byCurrencyLines(row.byCurrency, row.byCurrency.map((c) => c.totalDebit));
           creditCell.value = byCurrencyLines(row.byCurrency, row.byCurrency.map((c) => c.totalCredit));
@@ -264,7 +266,7 @@ async function buildLedgerExcel(opts: {
         const valueCell = ws.getCell(r, ledgerCols(entityLabel));
         if (row.byCurrency.length === 1) {
           valueCell.value = row.byCurrency[0].closingValue;
-          valueCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false);
+          valueCell.numFmt = xlCurrencyFmt(row.byCurrency[0].currency, false, entityLabel === "Declarer");
           valueCell.font = { bold: true, color: { argb: row.byCurrency[0].closingNegative ? "FFDC2626" : "FF0A5D50" } };
         } else {
           valueCell.value = byCurrencyLines(row.byCurrency, row.byCurrency.map((c) => c.closing));
@@ -301,8 +303,8 @@ async function buildLedgerExcel(opts: {
         // misleading 0 — and stays currency-neutral here since its OWN string form (r.equivalent,
         // rendered on screen/PDF) already names the other currency explicitly.
         // Unit Value of a cross-currency reference row is in the ORIGINAL currency, and Original Amount (ci 7) is always the transaction's own currency.
-        if (ci === 4) cell.numFmt = xlCurrencyFmt(row.unitValue.includes("$") ? "USD" : row.unitValue.includes("FC") ? "CDF" : row.currency, true);
-        if (ci === 5 || ci === 6) cell.numFmt = xlCurrencyFmt(row.currency, true);
+        if (ci === 4) cell.numFmt = xlCurrencyFmt(row.unitValue.includes("$") ? "USD" : row.unitValue.includes("FC") ? "CDF" : row.currency, true, entityLabel === "Declarer");
+        if (ci === 5 || ci === 6) cell.numFmt = xlCurrencyFmt(row.currency, true, entityLabel === "Declarer");
         if (ci === 7) cell.numFmt = xlCurrencyFmt(row.originalCurrency ?? row.currency, true);
         if (ci === 8 || ci === 9) cell.numFmt = XL_LINE_NUM_FMT;
         // A Declarer Statement's equivalent names its currency in the cell, with cents for USD.
@@ -316,7 +318,7 @@ async function buildLedgerExcel(opts: {
         balanceCell.value = "—";
       } else {
         balanceCell.value = row.balanceValue;
-        balanceCell.numFmt = xlCurrencyFmt(row.currency, false);
+        balanceCell.numFmt = xlCurrencyFmt(row.currency, false, entityLabel === "Declarer");
         if (row.balanceNegative) balanceCell.font = { color: { argb: "FFDC2626" } };
       }
       r++;

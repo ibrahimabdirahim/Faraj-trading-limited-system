@@ -9,8 +9,8 @@ import { Prisma } from "@prisma/client";
 import { declarationAllocationFor, getDeclarerBalanceOnly, getDeclarerCharges } from "../lib/declarers";
 import { getDeclarerStatement } from "../lib/statementReport";
 import { buildCrossCurrencyEntityLedgerRows, type LedgerRow } from "../lib/statementExportRows";
-import { reconcileDeclarerCharges } from "../lib/declarerChargeReconcile";
 import { summarizeStatement } from "../lib/statementSummary";
+import ExcelJS from "exceljs";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -174,27 +174,27 @@ describe("purchase creates the charge; dispatch never does", () => {
     await ok(A().voidSupplierPurchase(second.id, "test", PASSWORD)); near((await owed(d.id)).balanceCdf, 0, "void reverses the charge");
   });
 
-  test("a purchase recorded BEFORE this rule keeps the charge its approved dispatch established; new dispatches add none; opening balance and history are untouched", async (t) => {
+  test("a purchase recorded BEFORE the flag existed is charged by the purchase itself; a dispatch (even one with an old stored charge) adds and removes nothing; opening balance and history are untouched", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const s = await supplier(), d = await declarer(), p = await product();
     await prisma.declarerOpeningBalance.create({ data: { declarerId: d.id, amountCdf: -1_000, amountUsd: 0, effectiveDate: D("2026-01-01") } });
     const old = await buy(s.id, d.id, [{ p, quantity: 100, unitCost: 1_500, fee: 100 }], "2026-03-02", "CDF", 2_350);
-    await prisma.supplierPurchase.update({ where: { id: old.id }, data: { declarationOnPurchase: false } }); // recorded before the rule
-    near((await owed(d.id)).balanceCdf, -1_000, "legacy: buying owes nothing");
+    await prisma.supplierPurchase.update({ where: { id: old.id }, data: { declarationOnPurchase: false } }); // recorded before the rule: the flag is ignored
+    near((await owed(d.id)).balanceCdf, -11_000, "-1,000 opening − 100 × 100 purchase charge, whatever the flag says");
     const first = await dispatch(d.id, p, 30, "2026-03-05"); await ok(A().approveDeclarerDispatch(first.id));
-    near((await owed(d.id)).balanceCdf, -1_000, "after the rule an approved dispatch charges nothing");
-    // The same dispatch as it was established BEFORE the rule (no stored snapshot) keeps its charge: history is never rewritten.
+    // A dispatch approved before the rule holds a stored charge snapshot: it stays in the database as history but is never read as a charge.
     await prisma.declarerDispatch.update({ where: { id: first.id }, data: { declarationAllocation: Prisma.DbNull } });
-    near((await owed(d.id)).balanceCdf, -4_000, "an earlier-established dispatch charge (30 × 100) is preserved");
+    near((await owed(d.id)).balanceCdf, -11_000, "a dispatch (stored or derived) never moves the balance");
     const second = await dispatch(d.id, p, 20, "2026-03-06"); await ok(A().approveDeclarerDispatch(second.id));
-    near((await owed(d.id)).balanceCdf, -4_000, "a later dispatch of the same goods adds nothing");
+    near((await owed(d.id)).balanceCdf, -11_000, "a later dispatch of the same goods adds nothing");
     const sts = (await statement(d.id)).statements;
     const rows = lines(ledgerFor(d, sts, "CDF")).filter((r) => r.description !== "Opening Balance" && r.balanceValue !== null);
-    assert.deepEqual(rows.map((r) => r.balanceValue), [-1_000, -4_000], "Goods Received (no effect) then the preserved historical charge only"); near(sts.find((q) => q.currency === "CDF")!.closingBalance, -4_000);
+    assert.deepEqual(rows.map((r) => r.balanceValue), [-11_000], "one Purchase row only"); assert.match(clean(rows[0].description), /^Purchase/);
+    near(sts.find((q) => q.currency === "CDF")!.closingBalance, -11_000);
   });
 
-  // THE SCREENSHOT (Prince): opening −9,600; Goods Received 100 sukari (10,000, pre-rule); payment 50,000; a 100-unit dispatch that established a 100,000 charge before the rule → −59,600.
-  test("screenshot scenario: reconciling a pre-rule purchase and dispatch gives −9,600 − 10,000 + 50,000 = 30,400; the 100,000 dispatch charge is gone from every figure; nothing is charged twice", async (t) => {
+  // THE SCREENSHOT (Prince) under the final rule: opening −9,600; two purchases (1,000 × 1,000 on 16 Nov and 100 × 100 on 3 Dec) charged once each; payment 50,000; a 100-unit dispatch changes nothing.
+  test("every purchase is charged once and the dispatch never: −9,600 − 1,000,000 − 10,000 + 50,000 = −969,600, identical in every figure", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const s = await supplier(), d = await declarer(), p = await product();
     await prisma.declarerOpeningBalance.create({ data: { declarerId: d.id, amountCdf: -9_600, amountUsd: 0, effectiveDate: D("2026-01-01") } });
@@ -204,29 +204,16 @@ describe("purchase creates the charge; dispatch never does", () => {
     const disp = await dispatch(d.id, p, 100, "2026-12-03"); await ok(A().approveDeclarerDispatch(disp.id));
     await prisma.declarerDispatch.update({ where: { id: disp.id }, data: { declarationAllocation: (await declarationAllocationFor(prisma, d.id, disp.id)) as never } }); // as the pre-rule approval stored it
     const p1 = await pay(d.id, 50_000, "2026-12-03"); await ok(A().approveDeclarerPayment(p1));
-    near((await owed(d.id)).balanceCdf, -59_600, "BEFORE: the screenshot's figure");
-    // Guard: charging the purchase that a still-charging dispatch draws on would charge the same goods twice.
-    const refused = await reconcileDeclarerCharges({ declarerId: d.id, excludeDispatchIds: [], chargePurchaseIds: [layer.id] }, { apply: true });
-    assert.equal(refused.ok, false); assert.match(refused.errors.join(), /twice/); near((await owed(d.id)).balanceCdf, -59_600, "a refused plan changes nothing");
-    // Dry run changes nothing; the real plan applies.
-    const dry = await reconcileDeclarerCharges({ declarerId: d.id, excludeDispatchIds: [disp.id], chargePurchaseIds: [bought.id] }, { apply: false });
-    assert.equal(dry.ok, true); assert.equal(dry.applied, false); near((await owed(d.id)).balanceCdf, -59_600, "dry run");
-    const done = await reconcileDeclarerCharges({ declarerId: d.id, excludeDispatchIds: [disp.id], chargePurchaseIds: [bought.id] }, { apply: true });
-    assert.equal(done.ok, true); near(done.after!.balanceCdf, 30_400, "AFTER");
-    near((await owed(d.id)).balanceCdf, 30_400);
+    near((await owed(d.id)).balanceCdf, -969_600, "canonical balance");
     assert.equal((await prisma.declarerDispatch.findUniqueOrThrow({ where: { id: disp.id } })).status, "approved", "the dispatch keeps its inventory effect");
     const sts = (await statement(d.id)).statements; const cdf = sts.find((q) => q.currency === "CDF")!;
-    near(cdf.totalGoods, 10_000, "Declaration Charges card = 10,000 (not 110,000)"); near(cdf.totalPayments, 50_000, "Total Payments card"); near(cdf.closingBalance, 30_400, "Outstanding / closing");
+    near(cdf.totalGoods, 1_010_000, "Declaration Charges card = both purchases, once"); near(cdf.totalPayments, 50_000, "Total Payments card"); near(cdf.closingBalance, -969_600, "closing = canonical");
     for (const view of ["detailed", "summary"] as const) {
       const all = lines(ledgerFor(d, sts, "CDF", view)).filter((r) => r.description !== "Opening Balance" && r.balanceValue !== null);
-      assert.ok(all.every((r) => !/Dispatch/i.test(r.description)), `${view}: no dispatch row`);
-      const rows = all.filter((r) => !/^Goods Received/.test(clean(r.description))); // the 16 Nov pre-rule purchase stays an information row (no debit, no credit)
-      assert.deepEqual(rows.map((r) => [r.debitValue, r.creditValue, r.balanceValue]), [[10_000, 0, -19_600], [0, 50_000, 30_400]], view); assert.match(clean(rows[0].description), /^Purchase/);
+      assert.ok(all.every((r) => !/Dispatch|Goods Received/i.test(r.description)), `${view}: no dispatch or Goods Received row`);
+      assert.deepEqual(all.map((r) => [r.debitValue, r.creditValue, r.balanceValue]), [[1_000_000, 0, -1_009_600], [10_000, 0, -1_019_600], [0, 50_000, -969_600]], view);
+      assert.ok(all.slice(0, 2).every((r) => /^Purchase/.test(clean(r.description))));
     }
-    // Rollback restores the exact earlier state (the plan prints the snapshots it replaced).
-    await prisma.declarerDispatch.update({ where: { id: disp.id }, data: { declarationAllocation: done.rollback.dispatches[0].declarationAllocation as never } });
-    await prisma.supplierPurchase.updateMany({ where: { id: { in: done.rollback.purchaseIds } }, data: { declarationOnPurchase: false } });
-    near((await owed(d.id)).balanceCdf, -59_600, "rollback");
   });
 
   test("Declaration Value shows ONE currency (the selected statement's); the other lives only in Equivalent — every view, both currencies, exports; balances unchanged", async (t) => {
@@ -260,5 +247,38 @@ describe("purchase creates the charge; dispatch never does", () => {
     }
     for (const f of ["excel", "pdf"]) assert.equal((await exp(f, "detailed", "USD")).status, 200, f);
     assert.equal(JSON.stringify(await owed(d.id)), balances, "balances identical");
+  });
+  // 2026-12-04: a Declarer's USD figures are mostly converted cents, so the Excel USD cells carry two decimals; the VALUES stay real numbers; CDF and every other statement type are unchanged.
+  test("Excel export: Declarer USD cells show two decimals (negative sign kept, still numbers); CDF unchanged; a Supplier statement keeps whole dollars; only Purchase and Payment rows", async (t) => {
+    if (!ready) return t.skip("not a local test database");
+    const s = await supplier(), d = await declarer(), p = await product();
+    await buy(s.id, d.id, [{ p, quantity: 100, unitCost: 1_500, fee: 100 }], "2026-03-02", "CDF", 2_290); // 10,000 FC = $4.3668 at its own rate
+    await ok(A().approveDeclarerPayment(await pay(d.id, 5_000, "2026-03-05"))); // 5,000 FC at 2,350 = $2.1277
+    const disp = await dispatch(d.id, p, 40, "2026-03-04"); await ok(A().approveDeclarerDispatch(disp.id));
+    const book = async (kind: string, entityId: string, currency: string) => {
+      const res = await ROUTE().POST(new Request("http://localhost/api/statement/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, format: "excel", entityId, preset: "custom", customFrom: "2026-01-01", customTo: "2026-12-31", currency, view: "detailed" }) }));
+      assert.equal(res.status, 200); const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await res.arrayBuffer()); return wb.worksheets[0];
+    };
+    const dataRows = (ws: ExcelJS.Worksheet) => { const out: ExcelJS.Row[] = []; ws.eachRow((r) => { const text = String(r.getCell(3).value ?? ""); if (/^(Purchase|Payment)/.test(text)) out.push(r); }); return out; };
+    const usd = await book("declarer", d.id, "USD"), rows = dataRows(usd);
+    assert.equal(rows.length, 2, "one Purchase and one Payment row; no dispatch row");
+    let all = ""; usd.eachRow((r) => { all += String(r.getCell(3).value ?? "") + "|"; }); assert.doesNotMatch(all, /Dispatch|Goods Received/i);
+    const expectBalance = (await owed(d.id)).balanceUsd;
+    for (const [i, row] of rows.entries()) {
+      for (const col of i === 0 ? [5, 6, 10] : [7, 10]) { // Declaration Value / Debit / Balance of the purchase; Credit / Balance of the payment
+        const c = row.getCell(col); assert.equal(typeof c.value, "number", `col ${col} stays a number`);
+        assert.match(String(c.numFmt), /"\$"#,##0\.00;\[Red\]-"\$"#,##0\.00/, `col ${col} USD two decimals, negative sign kept`);
+      }
+    }
+    assert.ok(Math.abs((rows[0].getCell(6).value as number) - 10_000 / 2_290) < 1e-9, "the exact value is untouched (4.3668…)");
+    let closing: ExcelJS.Cell | undefined; usd.eachRow((r) => { if (String(r.getCell(1).value) === "CLOSING BALANCE") closing = r.getCell(10); });
+    near(closing!.value as number, expectBalance, "closing equals the canonical USD balance"); assert.match(String(closing!.numFmt), /0\.00/);
+    const cdf = await book("declarer", d.id, "CDF");
+    for (const row of dataRows(cdf)) for (const col of [5, 6, 7, 10]) assert.doesNotMatch(String(row.getCell(col).numFmt), /\$|0\.00/, "CDF cells keep the FC whole-number format");
+    // another statement type keeps whole dollars (the cents format is opt-in for Declarer only)
+    await prisma.supplierPurchase.create({ data: { supplierId: s.id, date: D("2026-03-06"), invoiceNumber: "XL-USD", currency: "USD", exchangeRate: 2_000, totalAmount: 12.5, lines: { create: [{ productName: "x", quantity: 1, unitCost: 12.5, lineTotal: 12.5 }] } } });
+    const sup = await book("supplier", s.id, "USD"); let supFmt = "";
+    sup.eachRow((r) => { if (String(r.getCell(2).value) === "XL-USD") supFmt = String(r.getCell(6).numFmt) + String(r.getCell(7).numFmt); });
+    assert.ok(supFmt.includes('"$"#,##0;') && !supFmt.includes("0.00"), `supplier USD cells unchanged: ${supFmt}`);
   });
 });

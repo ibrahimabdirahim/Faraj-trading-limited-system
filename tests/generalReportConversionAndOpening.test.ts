@@ -228,8 +228,8 @@ describe("Supplier and Declarer — eligibility and unconverted (real database)"
       const product = await prisma.product.create({ data: { name: `${tag()} prod`, currency: "CDF", baseCost: 0 } }); productId = product.id;
       await prisma.supplierPurchaseLine.updateMany({ where: { purchase: { supplierId: supplier.id } }, data: { productId: product.id } });
       const at = async (single: string) => (await getDeclarerBalancesAsOf(endOf(single), [d.id]))[0];
-      assert.equal((await at("2026-09-30")).balanceCdf, 0, "goods received are not charged until dispatched");
-      await prisma.declarerDispatch.create({ data: { declarerId: d.id, date: D("2026-09-21"), status: "approved", lines: { create: [{ productId: product.id, quantity: 2, unitCost: 1_000, currency: "CDF" }] } } });
+      assert.equal((await at("2026-09-30")).balanceCdf, -2_000, "the purchase itself is the charge (2 × 1,000, rate-less so unconverted)");
+      await prisma.declarerDispatch.create({ data: { declarerId: d.id, date: D("2026-09-21"), status: "approved", lines: { create: [{ productId: product.id, quantity: 2, unitCost: 1_000, currency: "CDF" }] } } }); // a dispatch adds nothing
       assert.deepEqual([(await at("2026-09-14")).balanceUsd, (await at("2026-09-14")).unconvertedUsd], [0, 0]);
       const end = await at("2026-09-30");
       assert.deepEqual([end.balanceCdf, end.balanceUsd, end.unconvertedCdf, end.unconvertedUsd], [-2_000, 50, -2_000, 50]);

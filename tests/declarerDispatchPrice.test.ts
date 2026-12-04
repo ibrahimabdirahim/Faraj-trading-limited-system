@@ -53,7 +53,7 @@ async function makeProduct(name: string) {
 }
 
 describe("Declarer Statement — Approved Dispatch lines carry their real quantity/unit price/currency, with zero balance effect", () => {
-  test("Test 1: an approved dispatch with one line appears on the statement with the real stored unitCost/currency/quantity", async (t) => {
+  test("Test 1: the purchase is the statement row (real quantity and saved declaration total); the approved dispatch of it has no row and no effect", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const declarer = await makeDeclarer();
     const product = await makeProduct("widget");
@@ -70,11 +70,12 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
       assert.ok(statement, "statement must be returned");
       const usd = statement!.statements.find((s) => s.currency === "USD")!;
       assert.ok(usd, "a USD statement must exist since the dispatch line is priced in USD");
-      const row = usd.rows.find((r) => r.description.startsWith("Goods Dispatched") && r.description.includes("widget"));
-      assert.ok(row, "the dispatch line must appear as its own row on the statement");
+      assert.ok(!usd.rows.some((r) => /Goods Dispatched/.test(r.description)), "a dispatch has no row on the Declarer Statement");
+      const row = usd.rows.find((r) => r.description.startsWith("Purchase —"));
+      assert.ok(row, "the purchase appears as its own row");
       assert.equal(row!.quantity, 10, "quantity must be the real stored quantity");
-      assert.equal(row!.unitValue, 2.5, "the Declaration Value per unit — never the purchase cost");
-      assert.equal(row!.debit, 25, "quantity × declaration value is charged");
+      assert.equal(row!.unitValue, 25, "the Declaration Value is the purchase line's saved Declarer Total (10 × 2.5) — never the purchase cost");
+      assert.equal(row!.debit, 25, "quantity × declaration value is charged by the purchase");
       assert.equal(usd.closingBalance, -25);
       assert.equal(row!.credit, 0);
       void dispatch;
@@ -137,7 +138,7 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
     }
   });
 
-  test("Test 4: multiple lines in different currencies on the SAME dispatch land in their own correct currency statement", async (t) => {
+  test("Test 4: purchase lines in different currencies land in their own correct currency statement; the dispatch of both adds no row", async (t) => {
     if (!dbAvailable) return t.skip(dbSkipReason);
     const declarer = await makeDeclarer();
     const productCdf = await makeProduct("cdfitem");
@@ -157,14 +158,15 @@ describe("Declarer Statement — Approved Dispatch lines carry their real quanti
       const statement = await getDeclarerStatement({ declarerId: declarer.id, from: new Date("2026-02-01"), to: new Date("2026-03-01") });
       const cdf = statement!.statements.find((s) => s.currency === "CDF");
       const usd = statement!.statements.find((s) => s.currency === "USD");
-      const cdfRow = cdf?.rows.find((r) => r.description.startsWith("Goods Dispatched") && r.description.includes("cdfitem"));
-      const usdRow = usd?.rows.find((r) => r.description.startsWith("Goods Dispatched") && r.description.includes("usditem"));
+      const cdfRow = cdf?.rows.find((r) => r.description.startsWith("Purchase —"));
+      const usdRow = usd?.rows.find((r) => r.description.startsWith("Purchase —"));
+      assert.ok(![...(cdf?.rows ?? []), ...(usd?.rows ?? [])].some((r) => /Goods Dispatched|Goods Received/.test(r.description)), "no dispatch or goods-received row");
       assert.ok(cdfRow, "the CDF-priced line must appear in the CDF statement");
       assert.ok(usdRow, "the USD-priced line must appear in the USD statement");
-      assert.equal(cdfRow!.unitValue, 40_000);
-      assert.equal(usdRow!.unitValue, 7, "the declaration value, not the dispatch line's cost");
-      assert.ok(!cdf?.rows.some((r) => r.description.includes("usditem")), "a USD-priced line must never leak into the CDF statement");
-      assert.ok(!usd?.rows.some((r) => r.description.includes("cdfitem")), "a CDF-priced line must never leak into the USD statement");
+      assert.equal(cdfRow!.unitValue, 80_000, "2 × 40,000 saved Declarer Total");
+      assert.equal(usdRow!.unitValue, 700, "100 × $7 saved Declarer Total — the declaration value, not the dispatch line's cost");
+      assert.equal(cdf!.rows.filter((r) => r.description.startsWith("Purchase")).length, 1, "only the CDF purchase is in the CDF statement (the USD one has no saved rate, so no equivalent either)");
+      assert.equal(usd!.rows.filter((r) => r.description.startsWith("Purchase")).length, 1, "only the USD purchase is in the USD statement");
     } finally {
       await prisma.supplierPurchase.deleteMany({ where: { supplierId: { in: bought } } });
       await prisma.declarerDispatchLine.deleteMany({ where: { dispatch: { declarerId: declarer.id } } });

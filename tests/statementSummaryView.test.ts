@@ -279,7 +279,7 @@ describe("C/D. Summary statement — Supplier and Customer", () => {
 });
 
 describe("Declarer summary and Dispatch summary", () => {
-  test("Declarer: a multi-line dispatch is ONE row carrying its total declaration charge; separate dispatches stay separate; closing unchanged", async (t) => {
+  test("Declarer: a multi-line purchase is ONE row carrying its total declaration charge; separate purchases stay separate; dispatches have no row; closing unchanged", async (t) => {
     if (!dbAvailable) return t.skip(skipReason);
     const tag = tagOf();
     const supplier = await prisma.supplier.create({ data: { name: `${tag} sup` } });
@@ -294,11 +294,12 @@ describe("Declarer summary and Dispatch summary", () => {
       for (const cur of ["CDF", "USD"] as const) {
         const detailed = pick((await getDeclarerStatement({ declarerId: declarer.id, from: FROM, to: TO }))!.statements, cur), summary = summarizeStatement(detailed);
         assertReconciles(detailed, summary); assertOrderPreserved(detailed, summary);
-        assert.equal(summary.rows.length, cur === "CDF" ? 4 : 2, "two dispatch charges, plus the two receipts (information) in the purchases' own currency");
-        assert.ok(summary.rows.filter((r) => r.txn === `received:${p1.id}` || r.txn === `received:${p2.id}`).every((r) => r.debit === 0 && r.credit === 0));
-        const r1 = summary.rows.find((r) => r.txn === `dispatch:${s1.id}`)!;
-        assert.ok(near(r1.debit, cur === "CDF" ? 550 : 550 / 2_800, 1e-9), "charge = Σ quantity × declaration fee");
-        assert.equal(summary.rows.filter((r) => r.txn === `dispatch:${s2.id}`).length, 1);
+        assert.equal(summary.rows.length, 2, "2026-12-04: the Declarer ledger is purchases + payments — one summary row per purchase, none for the two dispatches");
+        assert.ok(summary.rows.every((r) => r.txn === `received:${p1.id}` || r.txn === `received:${p2.id}`), "every row is a purchase");
+        const r1 = summary.rows.find((r) => r.txn === `received:${p1.id}`)!;
+        assert.ok(near(r1.debit, cur === "CDF" ? 550 : 550 / 2_800, 1e-9), "a three-line purchase is ONE row: its charge = Σ quantity × declaration fee");
+        assert.equal(summary.rows.filter((r) => r.txn === `received:${p2.id}`).length, 1);
+        assert.equal(summary.rows.filter((r) => r.txn === `dispatch:${s1.id}` || r.txn === `dispatch:${s2.id}`).length, 0, "a dispatch has no row");
       }
     } finally {
       await prisma.declarerDispatch.deleteMany({ where: { declarerId: declarer.id } }); await prisma.supplierPurchase.deleteMany({ where: { supplierId: supplier.id } });
@@ -427,6 +428,6 @@ describe("G. View selector, headings, exports and access (source pins)", () => {
     const b = read("lib/statementBuilders.ts");
     assert.doesNotMatch(b, /Math\.abs\(\s*(?:statement|running|closing|balance)/, "no sign-hiding abs on balances");
     assert.match(b, /stamp\.end\(\);\n  return \{\n    supplier:/);
-    assert.equal((b.match(/stamp\.begin\(/g) ?? []).length, 16, "every source loop is stamped with its record id");
+    assert.equal((b.match(/stamp\.begin\(/g) ?? []).length, 15, "every source loop is stamped with its record id (15 since the Declarer dispatch loop was removed 2026-12-04)");
   });
 });

@@ -10,7 +10,6 @@ import { getDeclarerStatement } from "../lib/statementReport";
 import { getAvailableCash, getCashLedger, getBranchGoodsBalanceOnly, getSupplierBalanceOnly } from "../lib/metrics";
 import { resolveChargeAllocations, allocateForApproval, chargesFromAllocations, parseChargeAllocation, type ChargeLayer, type ChargeDispatch } from "../lib/declarerCharges";
 import { editedBranchTreatment } from "../lib/paymentTreatment";
-import { fmtDateInput } from "../lib/format";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -182,132 +181,66 @@ describe("1. editing a payment keeps its recorded treatment", () => {
   });
 });
 
-describe("2. stock adjustments never erase or create a declaration charge", () => {
-  test("a decrease and an increase before dispatch do not make it free; adjustments after approval change nothing; added units alone are never charged", async (t) => {
+// 2026-12-04: the Declarer ledger is PURCHASES + PAYMENTS only. Every non-voided purchase is charged once (declarationOnPurchase is ignored, so pre-rule purchases work unchanged); a dispatch, stored dispatch
+// snapshot or stock adjustment never creates, moves or removes a charge. These replace the old "established dispatch charge" guards, whose premise (a dispatch establishes the charge) no longer exists.
+describe("2. stock adjustments and dispatches never create, erase or move a declaration charge", () => {
+  test("the purchase charges once; adjustments and dispatches (any number, any quantity) change nothing", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const s = await supplier(), d = await declarer(), p = await product();
-    await buy(s.id, d.id, p, "2026-04-01", 10, 100); assert.equal(await owed(d.id), 0, "buying creates no obligation");
+    await buy(s.id, d.id, p, "2026-04-01", 10, 100); assert.equal(await owed(d.id), -1_000, "the purchase creates the obligation (10 × 100)");
     await adjust(d.id, p.id, "decrease", 10, "2026-04-02"); await adjust(d.id, p.id, "increase", 10, "2026-04-03");
-    assert.equal(await owed(d.id), 0, "adjustments are not charges");
+    assert.equal(await owed(d.id), -1_000, "adjustments are not charges");
     const disp = await send(d.id, p.id, "2026-04-05", 10);
-    assert.equal(await owed(d.id), -1_000);
-    const stored = parseChargeAllocation((await prisma.declarerDispatch.findUniqueOrThrow({ where: { id: disp.id } })).declarationAllocation)!;
-    assert.deepEqual(stored.map((a) => [a.source, a.quantity, a.declarationFee, a.currency, a.exchangeRate]), [["purchase", 10, 100, "CDF", 2_000]]);
-    assert.match((await audits("DeclarerDispatch", "approve")).at(-1)!.detail, /no declaration charge/, "an approval now establishes no charge (the purchase does) — the snapshot above is the pre-rule history this test protects");
-    const rows = await chargeRows(d.id);
+    assert.equal(await owed(d.id), -1_000, "a dispatch adds nothing");
+    assert.match((await audits("DeclarerDispatch", "approve")).at(-1)!.detail, /no declaration charge/);
+    const rows = await chargeRows(d.id); assert.equal(rows.length, 1); assert.equal(rows[0][0], "", "the only charge belongs to the purchase, not to a dispatch");
     await adjust(d.id, p.id, "increase", 7, "2026-04-06"); await adjust(d.id, p.id, "decrease", 7, "2026-04-07"); await adjust(d.id, p.id, "increase", 5, "2026-03-01");
-    assert.deepEqual(await chargeRows(d.id), rows); assert.equal(await owed(d.id), -1_000);
-    await send(d.id, p.id, "2026-04-08", 5); assert.equal(await owed(d.id), -1_000, "only found units left: no purchased unit, no charge");
+    await send(d.id, p.id, "2026-04-08", 5); assert.deepEqual(await chargeRows(d.id), rows); assert.equal(await owed(d.id), -1_000);
+    // a stored snapshot from before the rule is history only: removing it or keeping it changes nothing
+    await prisma.declarerDispatch.update({ where: { id: disp.id }, data: { declarationAllocation: [] } }); assert.equal(await owed(d.id), -1_000);
     assert.equal((await getDeclarerStockMap([d.id])).get(d.id)!.get(p.id), 0, "stock quantities still include the adjustments");
   });
 
-  test("opening goods are never charged; opening balance and payments settle; list, as-of, statement and stored allocation agree; no unit is charged twice", async (t) => {
+  test("opening balance, payments and purchases settle; list, as-of, statement and canonical balance agree; goods before the opening date are not charged again", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const s = await supplier(), d = await declarer(), p = await product();
-    await prisma.declarerOpeningBalance.create({ data: { declarerId: d.id, amountCdf: 300, amountUsd: 0, effectiveDate: D("2026-01-01") } }); // a credit
-    await ok(A().updateDeclarer({ ...profile(d), openingBalanceCdf: 300, openingBalanceEffectiveDate: "2026-01-01", openingStockDate: "2026-04-01", openingStockLines: [{ productId: p.id, quantity: 4, unitCost: 900, currency: "CDF", exchangeRate: 2_000 }] } as never));
+    await prisma.declarerOpeningBalance.create({ data: { declarerId: d.id, amountCdf: 300, amountUsd: 0, effectiveDate: D("2026-03-15") } }); // a credit, effective 15 Mar
+    await buy(s.id, d.id, p, "2026-03-01", 4, 250); // before the opening date: already carried by the opening balance
     await buy(s.id, d.id, p, "2026-04-02", 10, 100);
-    await adjust(d.id, p.id, "decrease", 1, "2026-04-03"); // uses an opening unit: 3 left, all 10 purchased still chargeable
-    await send(d.id, p.id, "2026-04-05", 8); assert.equal(await owed(d.id), 300 - 500);
-    await send(d.id, p.id, "2026-04-06", 5); assert.equal(await owed(d.id), 300 - 1_000, "the 10 purchased units once");
+    await send(d.id, p.id, "2026-04-05", 8); await send(d.id, p.id, "2026-04-06", 5);
+    assert.equal(await owed(d.id), 300 - 1_000, "only the purchase after the opening date is charged, once");
     await ok(A().approveDeclarerPayment((await ok(A().createDeclarerPayment({ declarerId: d.id, date: "2026-04-07", amountCdf: 700, amountUsd: 0, exchangeRate: 2_000, method: "Cash", referenceNumber: name("ref"), notes: "" }))).id!));
     assert.equal(await owed(d.id), 0);
     assert.equal((await getDeclarersWithBalances()).find((x) => x.id === d.id)!.balanceCdf, 0);
-    assert.equal((await getDeclarerBalancesAsOf(D("2026-04-06"), [d.id]))[0].balanceCdf, -200);
+    assert.equal((await getDeclarerBalancesAsOf(D("2026-04-06"), [d.id]))[0].balanceCdf, -700);
     const st = (await getDeclarerStatement({ declarerId: d.id, from: D("2026-01-01"), to: D("2026-05-01"), currency: "CDF" }))!.statements.find((x) => x.currency === "CDF")!;
     assert.deepEqual([st.closingBalance, st.totalGoods], [0, 1_000]);
   });
 });
 
-describe("3. later purchases, edits and voids never rewrite an established charge", () => {
-  test("a backdated purchase entered, edited and voided leaves the charge, statement, history and payments unchanged; the supplier still records it", async (t) => {
+describe("3. purchase edits, voids and backdating move the charge exactly once; dispatches and payments are untouched", () => {
+  test("a backdated purchase is charged once at its own date; editing its value re-prices that one charge; voiding removes it; payments never change", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const s = await supplier(), d = await declarer(), p = await product();
     await buy(s.id, d.id, p, "2026-05-10", 10, 100); await send(d.id, p.id, "2026-05-12", 10);
     const pay = await prisma.declarerPayment.create({ data: { declarerId: d.id, date: D("2026-05-13"), amountCdf: 400, amountUsd: 0, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: 2_000, status: "approved", locked: true } });
-    const statement = async () => (await getDeclarerStatement({ declarerId: d.id, from: D("2026-05-11"), to: D("2026-06-01"), currency: "CDF" }))!.statements.find((x) => x.currency === "CDF")!.rows.filter((r) => r.debit > 0 || r.credit > 0).map((r) => [r.quantity, r.unitValue, r.debit, r.credit, r.balance]);
-    const before = [await chargeRows(d.id), await owed(d.id), await statement(), (await getDeclarerBalancesAsOf(D("2026-05-13"), [d.id]))[0].balanceCdf];
-    const supplierBefore = (await getSupplierBalanceOnly(s.id)).balanceCdf;
+    assert.equal(await owed(d.id), -1_000 + 400);
     const back = await buy(s.id, d.id, p, "2026-05-01", 10, 900);
-    const after = async () => [await chargeRows(d.id), await owed(d.id), await statement(), (await getDeclarerBalancesAsOf(D("2026-05-13"), [d.id]))[0].balanceCdf];
-    assert.deepEqual(await after(), before);
-    assert.equal((await getSupplierBalanceOnly(s.id)).balanceCdf, supplierBefore - 10_000, "the purchase itself is a real supplier obligation");
-    await ok(A().updateSupplierPurchase({ ...purchaseInput(s.id, d.id, p, "2026-04-01", 10, 5_000), id: back, version: 1 })); assert.deepEqual(await after(), before);
-    await ok(A().voidSupplierPurchase(back, "wrong", PASSWORD)); assert.deepEqual(await after(), before);
+    assert.equal(await owed(d.id), -1_000 + 400 - 9_000, "the backdated purchase is one more charge, once");
+    await ok(A().updateSupplierPurchase({ ...purchaseInput(s.id, d.id, p, "2026-04-01", 10, 5_000), id: back, version: 1 }));
+    assert.equal(await owed(d.id), -1_000 + 400 - 50_000, "an edit re-prices that purchase's single charge");
+    await ok(A().voidSupplierPurchase(back, "wrong", PASSWORD));
+    assert.equal(await owed(d.id), -1_000 + 400, "a void removes it; nothing else moves");
     assert.deepEqual(await prisma.declarerPayment.findUniqueOrThrow({ where: { id: pay.id } }), pay);
   });
 
-  test("a stored charge: correcting the purchase's value does not move it; removing the charged units is refused; unapprove → approve establishes it again", async (t) => {
-    if (!ready) return t.skip("not a local test database");
-    const s = await supplier(), d = await declarer(), p = await product();
-    const first = await buy(s.id, d.id, p, "2026-06-01", 10, 100); const disp = await send(d.id, p.id, "2026-06-05", 8);
-    await buy(s.id, d.id, p, "2026-06-06", 20, 100); // plenty of stock, so the ordinary stock guard would allow the next two
-    const refused = await A().voidSupplierPurchase(first, "x", PASSWORD) as Res; assert.equal(refused.ok, false); assert.match(refused.error!, /DD-\d+/);
-    const less = await A().updateSupplierPurchase({ ...purchaseInput(s.id, d.id, p, "2026-06-01", 5, 100), id: first, version: 1 }) as Res; assert.equal(less.ok, false); assert.match(less.error!, /declaration charge/);
-    assert.deepEqual((await prisma.supplierPurchase.findUniqueOrThrow({ where: { id: first }, include: { lines: true } })).lines.map((l) => l.quantity), [10], "rolled back");
-    await ok(A().updateSupplierPurchase({ ...purchaseInput(s.id, d.id, p, "2026-06-01", 10, 700), id: first, version: 1 }));
-    assert.equal(await owed(d.id), -800);
-    await ok(A().unapproveDeclarerDispatch(disp.id)); assert.equal(await owed(d.id), 0);
-    assert.equal((await prisma.declarerDispatch.findUniqueOrThrow({ where: { id: disp.id } })).declarationAllocation, null);
-    assert.match((await audits("DeclarerDispatch", "unapprove")).at(-1)!.detail, /DD-\d+ · declaration charge 800 FC reversed/);
-    await ok(A().approveDeclarerDispatch(disp.id)); assert.equal(await owed(d.id), 0, "re-approval after the purchase rule establishes no charge: a dispatch is an inventory movement only");
-  });
-
-  test("a dispatch approved before allocations were stored: backdating cannot reach it; changing what it was derived from is refused, newest dispatch first", async (t) => {
-    if (!ready) return t.skip("not a local test database");
-    const s = await supplier(), d = await declarer(), p = await product();
-    const a = await buy(s.id, d.id, p, "2026-07-01", 10, 100); await buy(s.id, d.id, p, "2026-07-02", 10, 300);
-    const older = await legacy(d.id, p.id, "2026-07-05", 10); const newer = await legacy(d.id, p.id, "2026-07-06", 10);
-    assert.equal(await owed(d.id), -4_000);
-    await buy(s.id, d.id, p, "2026-06-01", 10, 900); assert.equal(await owed(d.id), -4_000);
-    const edit = await A().updateSupplierPurchase({ ...purchaseInput(s.id, d.id, p, "2026-07-01", 10, 500), id: a, version: 1 }) as Res; assert.equal(edit.ok, false); assert.match(edit.error!, /declaration charge/);
-    assert.equal((await A().voidSupplierPurchase(a, "x", PASSWORD) as Res).ok, false);
-    const early = await A().unapproveDeclarerDispatch(older.id) as Res; assert.equal(early.ok, false); assert.match(early.error!, new RegExp(`DD-${1000 + newer.seq}`));
-    assert.equal(await owed(d.id), -4_000);
-    await ok(A().unapproveDeclarerDispatch(newer.id)); assert.equal(await owed(d.id), -1_000);
-    await ok(A().updateDeclarer({ ...profile(d), openingStockDate: "2026-06-01", openingStockLines: [{ productId: p.id, quantity: 50, unitCost: 900, currency: "CDF", exchangeRate: 2_000 }] } as never));
-    assert.equal(await owed(d.id), -1_000, "Opening Goods recorded later cannot reach an earlier approval either");
-  });
-
-  // The protected "edit an approved dispatch" flow replaces the dispatch's lines: the established charge must follow the edit exactly, not stay behind.
-  test("editing an approved dispatch: unchanged goods keep their established values; a smaller quantity reduces the charge; only added units are charged from what is available now", async (t) => {
-    if (!ready) return t.skip("not a local test database");
-    const s = await supplier(), d = await declarer(), p = await product(); const driver = await driverFor();
-    await buy(s.id, d.id, p, "2026-09-01", 10, 100); const disp = await send(d.id, p.id, "2026-09-05", 10);
-    await buy(s.id, d.id, p, "2026-08-01", 10, 900); // backdated, recorded after the approval
-    const edit = (quantity: number, extra: Record<string, unknown> = {}) => ok(A().updateDeclarerDispatch({ id: disp.id, declarerId: d.id, driverId: driver.id, date: "2026-09-05", lines: [{ productId: p.id, quantity }], notes: "", ...extra } as never));
-    const stored = async () => parseChargeAllocation((await prisma.declarerDispatch.findUniqueOrThrow({ where: { id: disp.id } })).declarationAllocation)!;
-    const matchesLines = async () => { const ids = (await prisma.declarerDispatchLine.findMany({ where: { dispatchId: disp.id } })).map((l) => l.id); assert.ok((await stored()).every((a) => ids.includes(a.lineId)), "the allocation points at the dispatch's current lines"); };
-    await edit(10, { notes: "note only" }); assert.equal(await owed(d.id), -1_000); await matchesLines();
-    await edit(10, { date: "2026-09-06" }); assert.equal(await owed(d.id), -1_000);
-    assert.equal(fmtDateInput(((await getDeclarerCharges([d.id])).get(d.id) ?? [])[0].date), "2026-09-06", "the owed date follows the edited dispatch date");
-    await edit(6); assert.equal(await owed(d.id), -600); await matchesLines(); assert.deepEqual((await stored()).map((a) => [a.quantity, a.declarationFee]), [[6, 100]]);
-    assert.match((await audits("DeclarerDispatch", "update-approved")).at(-1)!.detail, /declaration charge 1,000 FC → 600 FC/);
-    // Added units are never charged (2026-12-03): the established 6 stay, nothing is drawn for the extra 6.
-    await edit(12); assert.equal(await owed(d.id), -600, "added units carry no charge"); await matchesLines();
-    assert.equal(chargesTotalQuantity(await stored()), 6, "the established units only");
-  });
-
-  test("editing a dispatch approved before allocations were stored keeps its derived charge, and is refused when it would move another dispatch's charge", async (t) => {
-    if (!ready) return t.skip("not a local test database");
-    const s = await supplier(), d = await declarer(), p = await product(); const driver = await driverFor();
-    await buy(s.id, d.id, p, "2026-10-01", 10, 100); await buy(s.id, d.id, p, "2026-10-02", 10, 300);
-    const older = await legacy(d.id, p.id, "2026-10-05", 10); await legacy(d.id, p.id, "2026-10-06", 10);
-    // legacy fixtures bypass the approval, so give Central Stock the goods an approved dispatch would have put there
-    assert.equal(await owed(d.id), -4_000);
-    const edit = (quantity: number, notes: string) => A().updateDeclarerDispatch({ id: older.id, declarerId: d.id, driverId: driver.id, date: "2026-10-05", lines: [{ productId: p.id, quantity }], notes } as never) as Promise<Res>;
-    const smaller = await edit(5, ""); assert.equal(smaller.ok, false); assert.match(smaller.error!, /declaration charge/); assert.equal(await owed(d.id), -4_000);
-    assert.equal((await prisma.declarerDispatchLine.findMany({ where: { dispatchId: older.id } }))[0].quantity, 10, "rolled back");
-    await ok(edit(10, "note")); assert.equal(await owed(d.id), -4_000);
-  });
-
-  test("two approvals at the same moment never charge the same purchased unit twice", async (t) => {
+  test("two dispatches approved at the same moment charge nothing, concurrently or not", async (t) => {
     if (!ready) return t.skip("not a local test database");
     const s = await supplier(), d = await declarer(), p = await product();
     await buy(s.id, d.id, p, "2026-08-01", 10, 100); await buy(s.id, d.id, p, "2026-08-02", 10, 300);
     const one = await pending(d.id, p.id, "2026-08-05", 10), two = await pending(d.id, p.id, "2026-08-05", 10);
     await Promise.all([ok(A().approveDeclarerDispatch(one.id)), ok(A().approveDeclarerDispatch(two.id))]);
-    assert.equal(await owed(d.id), 0, "approvals establish no charge, concurrently or not");
+    assert.equal(await owed(d.id), -(1_000 + 3_000), "the two purchases, once each; the approvals add nothing");
     assert.deepEqual((await prisma.declarerDispatch.findMany({ where: { id: { in: [one.id, two.id] } } })).map((x) => x.declarationAllocation), [[], []]);
   });
 });

@@ -47,12 +47,12 @@ const ledger = async (currency: "CDF" | "USD", view: "detailed" | "summary" = "d
 const cells = (r: Data) => [r.qty, r.unitValue, r.debit, r.credit, r.rate, r.equivalent, r.balance];
 const find = (rows: Data[], reference: string) => rows.find((r) => r.reference === reference)!;
 
-test("the opening row stays simple; a charged dispatch and each kind of payment show what they record", async (t) => {
+test("the opening row stays simple; a purchase and each kind of payment show what they record", async (t) => {
   if (!ready) return t.skip("not a local test database");
   const rows = await ledger("CDF");
   assert.deepEqual(cells(rows[0]), ["—", "—", "500 FC", "—", "—", "—", "-500 FC"]);
-  const dispatched = rows.find((r) => r.description.startsWith("Goods Dispatched —") && r.description.includes("rice"))!;
-  assert.deepEqual(cells(dispatched), ["3", "100 FC", "300 FC", "—", "2,000", "USD 0.15", "-800 FC"], "a small charge keeps its cents");
+  assert.deepEqual(cells(find(rows, "CDF-IN")), ["10", "1,000 FC", "1,000 FC", "—", "2,000", "USD 0.50", "-1,500 FC"], "the purchase is the charge: saved Declarer Total, its saved rate, its equivalent");
+  assert.ok(rows.every((r) => !/Dispatch|Goods Received/i.test(r.description)), "the fixture has three approved dispatches; none has a row");
   const pay = (list: Data[], ref: string) => { const r = find(list, ref); return [r.description, r.credit, r.rate, r.equivalent]; };
   assert.deepEqual(pay(rows, "PAY-FC"), ["Payment Made (Cash)", "200 FC", "2,000", "USD 0.10"]);
   assert.deepEqual(pay(rows, "PAY-USD"), ["Payment Made (Cash, paid $3)", "6,000 FC", "2,000", "USD 3.00"], "what was handed over is in the description");
@@ -64,57 +64,45 @@ test("the opening row stays simple; a charged dispatch and each kind of payment 
   assert.deepEqual(pay(usd, "PAY-MIX").slice(0, 1), ["Payment Made (Cash, 100 FC + $1)"]);
 });
 
-test("goods received show the purchase's own saved rate and nothing owed; goods without a declaration value or a rate keep their dashes", async (t) => {
+test("each purchase appears once per currency view with its own saved rate; a purchase without a saved rate keeps its dashes and its original value", async (t) => {
   if (!ready) return t.skip("not a local test database");
   const rows = await ledger("CDF");
-  const received = find(rows, "CDF-IN");
-  assert.deepEqual(cells(received).slice(0, 6), ["10", "1,000 FC", "—", "—", "2,000", "USD 0.50", "-500 FC"].slice(0, 6)); // the Equivalent column now carries the saved total at its own rate (1,000 FC ÷ 2,000); 2026-12-03: Declaration Value on a Goods Received row is the line's saved Declarer Total (10 × 100) assert.equal(received.rateValue, 2_000); assert.equal(received.equivalentValue, null, "no amount, so no equivalent — never 0");
+  assert.equal(rows.filter((r) => r.reference === "CDF-IN").length, 1, "one purchase, one row (it has no other-currency equivalent row in its own statement)");
   const noRate = find(rows, "USD-NORATE");
-  assert.deepEqual(cells(noRate).slice(0, 6), ["10", "—", "—", "—", "—", "USD 20.00"]); assert.equal(noRate.noUnitEquivalent, true, "no saved rate: the CDF statement shows a dash as the main value (never an invented conversion) and keeps the original USD 20.00 visible");
-  const uncharged = rows.find((r) => r.description.startsWith("Goods Dispatched (no declaration charge)"));
-  assert.equal(uncharged, undefined, "a dispatch that established no charge is an inventory movement: it has no row in the Declarer Statement (2026-12-03)");
-  // a dispatch priced in CDF with a saved rate, read in the USD statement: its quantity and declaration value are shown, and add nothing to the USD quantity total
-  const other = (await ledger("USD")).find((r) => r.description.startsWith("Goods Dispatched (USD equivalent)") && r.description.includes("rice"))!;
-  assert.deepEqual([other.qty, other.unitValue, other.debit, other.equivalent, other.noUnitEquivalent], ["3", "$0.05", "$0.15", "CDF 300", true], "100 FC converted at the row's own saved rate (2,000) into the USD statement's currency");
+  assert.deepEqual(cells(noRate).slice(0, 6), ["10", "—", "—", "—", "—", "USD 20.00"]); assert.equal(noRate.noUnitEquivalent, true, "no saved rate: a dash as the main value (never an invented conversion), the original USD 20.00 stays visible");
   const inUsd = find(await ledger("USD"), "CDF-IN");
-  assert.deepEqual([inUsd.rate, inUsd.unitValue, inUsd.equivalent, inUsd.noUnitEquivalent], ["2,000", "$0.50", "CDF 1,000", true], "seen from the USD statement the saved total is the main value at the purchase's own rate, the original FC total beside it");
+  assert.deepEqual([inUsd.rate, inUsd.unitValue, inUsd.debit, inUsd.equivalent, inUsd.noUnitEquivalent], ["2,000", "$0.50", "$0.50", "CDF 1,000", true], "seen from the USD statement: the saved total at the purchase's own rate, the original FC total beside it");
+  const usdNoRate = find(await ledger("USD"), "USD-NORATE");
+  assert.deepEqual([usdNoRate.unitValue, usdNoRate.debit, usdNoRate.rate, usdNoRate.equivalent], ["$20", "$20", "—", "—"]);
 });
 
-test("totals, running balance and closing balance are the account's own figures, in both views", async (t) => {
+test("totals, running balance and closing balance are the account's own figures, in both views; dispatches contribute to none of them", async (t) => {
   if (!ready) return t.skip("not a local test database");
   const statements = await load(); const c = statements.find((s) => s.currency === "CDF")!, u = statements.find((s) => s.currency === "USD")!, balance = (await getDeclarerBalanceOnly(declarerId))!;
-  // CDF: −500 − 300 + 200 + 6,000 + 2,100 + 40. The USD dispatch has no saved rate, so it stays in USD only.
-  assert.equal(c.closingBalance, 7_540); assert.equal(c.closingBalance, balance.balanceCdf); assert.ok(Math.abs(u.closingBalance - balance.balanceUsd) < 1e-9, `${u.closingBalance} vs ${balance.balanceUsd}`);
-  assert.deepEqual([c.totalGoods, c.totalPayments], [300, 8_340]);
-  assert.deepEqual([c.totalGoodsQuantity, u.totalGoodsQuantity], [7, 7], "3 charged in FC + 4 charged in USD; the 2 uncharged are not counted");
-  for (const view of ["detailed", "summary"] as const) assert.equal((await ledger("CDF", view)).at(-1)!.balanceValue, 7_540, view);
+  // CDF: −500 opening − 1,000 (10 × 100 purchase) + 200 + 6,000 + 2,100 + 40. USD: −0.50 (the FC purchase at 2,000) − 20 (10 × $2 purchase) + 0.10 + 3 + 1.05; the no-rate payment stays in FC only.
+  assert.equal(c.closingBalance, 6_840); assert.equal(c.closingBalance, balance.balanceCdf); assert.ok(Math.abs(u.closingBalance - balance.balanceUsd) < 1e-9, `${u.closingBalance} vs ${balance.balanceUsd}`);
+  assert.ok(Math.abs(u.closingBalance - -16.35) < 1e-9, `USD closing ${u.closingBalance}`);
+  assert.deepEqual([c.totalGoods, c.totalPayments], [1_000, 8_340]);
+  assert.deepEqual([c.totalGoodsQuantity, u.totalGoodsQuantity], [20, 20], "the two purchases' quantities, in both currency statements; the 9 dispatched units are not counted");
+  for (const view of ["detailed", "summary"] as const) assert.equal((await ledger("CDF", view)).at(-1)!.balanceValue, 6_840, view);
   assert.equal((await ledger("CDF", "summary")).find((r) => r.reference === "PAY-USD")!.description, "Payment Made (Cash, paid $3)");
   const fs = await import("node:fs"); const read = (f: string) => fs.readFileSync(new URL(f, import.meta.url), "utf8");
   assert.match(read("../components/reports/StatementLedger.tsx"), /\{!declarer && <th>Original Amount<\/th>\}/);
   assert.match(read("../app/api/statement/export/route.ts"), /entityLabel === "Declarer" \? cells\.filter\(\(_, i\) => i !== ORIGINAL_COLUMN\) : cells/);
 });
 
-// A dispatch whose declaration value is in the other currency, with a saved rate, in both views of both statements.
-test("a dispatch priced in the other currency shows what was declared as its equivalent, detailed and summary; TOTAL counts every charged unit once", async (t) => {
+test("a purchase in the other currency shows its declaration value in the statement's own currency at its saved rate; a new approved dispatch changes no row, total or closing balance", async (t) => {
   if (!ready) return t.skip("not a local test database");
   const extra = await prisma.product.create({ data: { name: `${tag} sugar`, unit: "bag", status: "Active", currency: "CDF", baseCost: 0 } }); products.push(extra.id);
   await prisma.supplierPurchase.create({ data: { supplierId, declarerId, date: D("2026-02-02"), invoiceNumber: "USD-RATE", currency: "USD", exchangeRate: 2_350, totalAmount: 100, lines: { create: [{ productId: extra.id, productName: "x", quantity: 10, unitCost: 10, declarationFee: 2, lineTotal: 100 }] } } });
-  await new Promise((r) => setTimeout(r, 15));
-  const dispatch = await prisma.declarerDispatch.create({ data: { declarerId, date: D("2026-02-20"), status: "approved", locked: true, lines: { create: [{ productId: extra.id, quantity: 4, unitCost: 1, currency: "CDF" }] } } });
-  const ref = `DD-${1000 + dispatch.seq}`;
-  for (const view of ["detailed", "summary"] as const) {
-    const fc = find(await ledger("CDF", view), ref), usd = find(await ledger("USD", view), ref);
-    assert.deepEqual([fc.qty, fc.debit, fc.rate, fc.equivalent], ["4", "18,800 FC", "2,350", "USD 8.00"], `FC ${view}`);
-    assert.deepEqual([usd.qty, usd.debit, usd.rate, usd.equivalent], ["4", "$8", "2,350", "CDF 18,800"], `USD ${view}`);
-    // Declaration Value is ONE currency per statement (2026-12-04): the USD per-unit fee ($2) reads 4,700 FC in the CDF statement (its own saved rate 2,350), $2 in the USD one — never "$2" inside FC.
-    if (view === "detailed") assert.deepEqual([fc.unitValue, usd.unitValue], ["4,700 FC", "$2"], "declaration value in the statement's own currency");
-    for (const currency of ["CDF", "USD"] as const) {
-      const total = buildCrossCurrencyEntityLedgerRows("d", (view === "summary" ? (await load()).map(summarizeStatement) : await load()), currency).find((r) => r.kind === "totals") as Extract<LedgerRow, { kind: "totals" }>;
-      assert.deepEqual([total.totalQty, total.totalQtyValue], ["11", 11], `${currency} ${view}: 3 + 4 + 4, not the 2 uncharged`);
-    }
-  }
-  // a period that excludes the dispatches counts none of them
-  assert.equal((await getDeclarerStatement({ declarerId, from: D("2026-02-21"), to: D("2026-03-01") }))!.statements[0].totalGoodsQuantity, 0);
+  const snapshot = async () => JSON.stringify([await ledger("CDF"), await ledger("USD"), await ledger("CDF", "summary"), (await load()).map((x) => [x.currency, x.closingBalance, x.totalGoods, x.totalPayments, x.totalGoodsQuantity])]);
+  const fc = find(await ledger("CDF"), "USD-RATE"), usd = find(await ledger("USD"), "USD-RATE");
+  assert.deepEqual([fc.description, fc.qty, fc.unitValue, fc.debit, fc.rate, fc.equivalent], ["Purchase (CDF equivalent) — x", "10", "47,000 FC", "47,000 FC", "2,350", "USD 20.00"]);
+  assert.deepEqual([usd.description, usd.qty, usd.unitValue, usd.debit, usd.rate, usd.equivalent], ["Purchase — x", "10", "$20", "$20", "2,350", "CDF 47,000"]);
+  const before = await snapshot();
+  await prisma.declarerDispatch.create({ data: { declarerId, date: D("2026-02-20"), status: "approved", locked: true, lines: { create: [{ productId: extra.id, quantity: 4, unitCost: 1, currency: "CDF" }] } } });
+  assert.equal(await snapshot(), before, "a dispatch has no representation in the Declarer Statement");
+  assert.ok((await ledger("CDF")).concat(await ledger("USD")).every((r) => !/Dispatch|Goods Received/i.test(r.description)));
 });
 
 test("pure rule: no amount or no saved rate = no equivalent; a summary group with one unknown part is unknown", () => {
@@ -134,8 +122,23 @@ test("no Declaration Value cell ever carries the other currency: converted at th
       assert.ok(currency === "CDF" ? !r.unitValue.includes("$") : !/FC/.test(r.unitValue), `${currency} statement: "${r.unitValue}" on ${r.reference} ${r.description} is the other currency`);
     }
   }
-  // a USD purchase with no saved rate: its dispatch is a reference row in the CDF statement — dash, not "$2"
+  // a USD purchase with no saved rate: its purchase row is a reference row in the CDF statement — dash, not "$2"
   const fcRows = await ledger("CDF", "detailed");
-  const noRate = fcRows.filter((r) => /Goods Dispatched/.test(r.description) && r.rate === "—" && r.qty === "4");
-  assert.ok(noRate.every((r) => r.unitValue === "—"), "no saved rate = dash");
+  const noRate = fcRows.filter((r) => /no recorded rate/.test(r.description) && /^Purchase/.test(r.description));
+  assert.ok(noRate.length > 0 && noRate.every((r) => r.unitValue === "—"), "no saved rate = dash");
+});
+
+
+test("a declarer with no transactions (and one with only an opening balance) has a clean statement: closing = opening, no rows, no error", async (t) => {
+  if (!ready) return t.skip("not a local test database");
+  const empty = await prisma.declarer.create({ data: { name: `${tag} empty` } }), onlyOpening = await prisma.declarer.create({ data: { name: `${tag} onlyopen` } });
+  try {
+    await prisma.declarerOpeningBalance.create({ data: { declarerId: onlyOpening.id, amountCdf: -700, amountUsd: 12, effectiveDate: D("2026-01-01") } });
+    for (const [id, cdf, usd] of [[empty.id, 0, 0], [onlyOpening.id, -700, 12]] as const) {
+      const sts = (await getDeclarerStatement({ declarerId: id, from: D("2000-01-01"), to: D("2027-01-01") }))!.statements;
+      const balance = (await getDeclarerBalanceOnly(id))!;
+      assert.deepEqual([balance.balanceCdf, balance.balanceUsd], [cdf, usd]);
+      for (const s of sts) { assert.equal(s.closingBalance, s.currency === "CDF" ? cdf : usd); assert.ok(s.rows.every((r) => r.debit === 0 && r.credit === 0), "no purchase or payment rows"); }
+    }
+  } finally { await prisma.declarerOpeningBalance.deleteMany({ where: { declarerId: { in: [empty.id, onlyOpening.id] } } }); await prisma.declarer.deleteMany({ where: { id: { in: [empty.id, onlyOpening.id] } } }); }
 });

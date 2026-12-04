@@ -97,7 +97,7 @@ async function loadChargeFacts(declarerIds: string[], client: PrismaOrTxClient) 
     client.declarerOpeningStock.findMany({ where: { declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, productId: true, quantity: true, currency: true, exchangeRate: true, date: true, createdAt: true } }),
     client.declarerDispatch.findMany({ where: { status: "approved", declarerId: { in: declarerIds } }, select: { id: true, declarerId: true, date: true, approvedAt: true, createdAt: true, declarationAllocation: true, lines: { orderBy: { id: "asc" }, select: { id: true, productId: true, quantity: true } } } }),
     client.declarerStockAdjustment.findMany({ where: { declarerId: { in: declarerIds }, quantity: { lt: 0 } }, select: { id: true, declarerId: true, productId: true, quantity: true, createdAt: true } }),
-    client.supplierPurchaseLine.findMany({ where: { declarationFee: { gt: 0 }, quantity: { gt: 0 }, purchase: { declarerId: { in: declarerIds }, declarationOnPurchase: true, voidedAt: null } }, orderBy: { id: "asc" }, select: { id: true, productId: true, productName: true, quantity: true, declarationFee: true, purchase: { select: { id: true, declarerId: true, date: true, currency: true, exchangeRate: true } } } }),
+    client.supplierPurchaseLine.findMany({ where: { declarationFee: { gt: 0 }, quantity: { gt: 0 }, purchase: { declarerId: { in: declarerIds }, voidedAt: null } }, orderBy: { id: "asc" }, select: { id: true, productId: true, productName: true, quantity: true, declarationFee: true, purchase: { select: { id: true, declarerId: true, date: true, currency: true, exchangeRate: true } } } }),
   ]);
   // THE PURCHASE CREATES THE CHARGE: each line's saved Declarer Total (quantity × declaration value) in the purchase's currency at its own saved rate. Derived, never stored twice.
   const purchaseCharges: DeclarerCharge[] = flagged.map((l) => ({
@@ -116,14 +116,16 @@ async function loadChargeFacts(declarerIds: string[], client: PrismaOrTxClient) 
 export async function getDeclarerCharges(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<Map<string, DeclarerCharge[]>> {
   if (declarerIds.length === 0) return new Map();
   const f = await loadChargeFacts(declarerIds, client);
-  const out = chargesFromAllocations(f.dispatches, resolveChargeAllocations(f.layers, f.dispatches, f.reductions).allocations); // charges ESTABLISHED by dispatches approved before the purchase rule: history, kept
+  // THE DECLARER LEDGER IS PURCHASES + PAYMENTS ONLY (2026-12-04, owner decision "everywhere, computed live"): every non-voided purchase is charged once, whatever its declarationOnPurchase flag, and a dispatch
+  // contributes nothing — stored dispatch snapshots stay in the database as inventory history but are never read as a charge. Nothing is rewritten, so this works on every existing record.
+  const out = new Map<string, DeclarerCharge[]>();
   for (const c of f.purchaseCharges) out.set(c.declarerId, [...(out.get(c.declarerId) ?? []), c]);
   for (const list of out.values()) list.sort((a, b) => a.date.getTime() - b.date.getTime() || (a.dispatchId < b.dispatchId ? -1 : a.dispatchId > b.dispatchId ? 1 : 0) || (a.lineId < b.lineId ? -1 : 1));
   return out;
 }
 
 // The purchase layers each APPROVED dispatch's established charge draws on (stored snapshot, or derived for pre-snapshot dispatches). Read-only — used by the reconciliation guard
-// (lib/declarerChargeReconcile.ts) so a purchase is never charged at purchase while a dispatch still charges the same goods.
+// (kept for the dispatch-allocation helpers; the Declarer ledger itself no longer reads dispatch charges — see getDeclarerCharges).
 export async function getDispatchChargeSources(declarerIds: string[], client: PrismaOrTxClient = prisma): Promise<{ dispatchId: string; sourceId: string; quantity: number; amount: number }[]> {
   if (declarerIds.length === 0) return [];
   const f = await loadChargeFacts(declarerIds, client);

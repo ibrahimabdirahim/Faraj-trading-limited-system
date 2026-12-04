@@ -385,56 +385,34 @@ describe("3. Declarer Statement agrees with the stored charges", () => {
   const send = async (declarerId: string, lines: { productId: string; quantity: number }[], date: string) => { const d = await pending(declarerId, lines, date); await ok(A().approveDeclarerDispatch(d.id)); await prisma.declarerDispatch.update({ where: { id: d.id }, data: { declarationAllocation: (await declarationAllocationFor(prisma, declarerId, d.id)) as never } }); return d; }; // the snapshot the pre-rule approval stored
   const data = (rows: LedgerRow[]) => rows.filter((r): r is Extract<LedgerRow, { kind: "data" }> => r.kind === "data");
 
-  test("several declarers, goods, dispatches, FC / USD and mixed, charged / uncharged: Detailed, Summary and export rows equal the stored dispatch charges and each dispatch's quantities", async (t) => {
+  test("several declarers, goods, dispatches, FC / USD and mixed: Detailed, Summary and export rows are the purchases' own charges and payments; dispatches have no row or effect", async (t) => {
     if (!ready) return t.skip("not a local test database or the migration is not applied");
     const s = await supplier(), d1 = await declarer(), d2 = await declarer(), pA = await product(), pB = await product(), pC = await product();
     // d1: A bought in FC (fee 100) and in USD (fee 2), B in FC (fee 50), C bought with NO declaration value. d2: A only (must never leak into d1).
     await buy(s, d1, pA, "2026-02-01", 10, 100); await buy(s, d1, pA, "2026-02-02", 10, 2, 5, "USD"); await buy(s, d1, pB, "2026-02-03", 20, 50); await buy(s, d1, pC, "2026-02-03", 8, 0);
     await buy(s, d2, pA, "2026-02-01", 30, 777);
+    const before = (await getDeclarerBalanceOnly(d1.id))!;
     await send(d2.id, [{ productId: pA.id, quantity: 25 }], "2026-02-10");
-    // One dispatch mixing FC-charged A, USD-charged A (the second batch), uncharged C and B; and a second dispatch of the leftovers.
     const x = await send(d1.id, [{ productId: pA.id, quantity: 14 }, { productId: pB.id, quantity: 5 }, { productId: pC.id, quantity: 3 }], "2026-02-12");
     const y = await send(d1.id, [{ productId: pA.id, quantity: 6 }], "2026-02-14");
     const stored = ((await getDeclarerCharges([d1.id])).get(d1.id) ?? []);
+    assert.ok(stored.length === 3 && stored.every((c) => c.purchaseId && c.dispatchId === ""), "three charged purchase lines (the fee-less C has none); no charge belongs to a dispatch");
+    assert.deepEqual(await getDeclarerBalanceOnly(d1.id), before, "dispatching changes nothing");
     const st = (await getDeclarerStatement({ declarerId: d1.id, from: D("2026-01-01"), to: D("2026-03-01") }))!;
-    // Every charged unit is in exactly one dispatch row group; nothing of d2 (777) is anywhere.
-    const chargedQty = (dispatchId: string) => stored.filter((c) => c.dispatchId === dispatchId).reduce((a, c) => a + c.quantity, 0);
-    assert.equal(chargedQty(x.id), 14 + 5, "A (14, FC and USD layers) and B are charged; C had no declaration value"); assert.equal(chargedQty(y.id), 6);
     const cdfStatement = st.statements.find((q) => q.currency === "CDF")!, usdStatement = st.statements.find((q) => q.currency === "USD")!;
-    assert.equal(cdfStatement.totalGoodsQuantity, chargedQty(x.id) + chargedQty(y.id)); assert.equal(usdStatement.totalGoodsQuantity, cdfStatement.totalGoodsQuantity);
-    // Money: closing balance = opening − Σ charges per ledger currency (native), plus the equivalent rows in the other.
-    const nativeTotal = (cur: string) => stored.filter((c) => c.currency === cur).reduce((a, c) => a + c.amount, 0);
-    near(cdfStatement.totalGoods, nativeTotal("CDF") + stored.filter((c) => c.currency === "USD").reduce((a, c) => a + (c.exchangeRate ? c.amount * c.exchangeRate : 0), 0), "FC ledger = FC charges + USD charges at their own saved rate");
+    // 10 × 100 + 20 × 50 FC, and 10 × $2 = $20 (40,000 FC at its own saved rate 2,000); quantities 10 + 10 + 20 in both statements.
+    near(cdfStatement.totalGoods, 1_000 + 1_000 + 40_000); near(usdStatement.totalGoods, 0.5 + 0.5 + 20);
+    assert.equal(cdfStatement.totalGoodsQuantity, 40); assert.equal(usdStatement.totalGoodsQuantity, 40);
     for (const view of ["detailed", "summary"] as const) {
       for (const [cur, q] of [["CDF", cdfStatement], ["USD", usdStatement]] as const) {
         const shown = view === "summary" ? summarizeStatement(q) : q;
         const rows = data(buildCrossCurrencyEntityLedgerRows(d1.name, [shown], cur));
-        // Nothing of the other declarer (fee 777, 25 dispatched) appears anywhere, in any figure.
         assert.ok(!rows.some((r) => /777/.test(`${r.unitValue} ${r.debit} ${r.credit}`) || r.qtyValue === 25), `${view}/${cur}: no unrelated record`);
-        if (view === "summary") {
-          const rowX = rows.find((r) => r.reference === shown.rows.find((q2) => q2.txn === `dispatch:${x.id}`)?.reference);
-          // The Summary quantity of dispatch X is its CHARGED units: A 10 (FC) + A 4 (USD layer) + B 5 = 19 — never the 3 uncharged C units (that would be 22).
-          assert.equal(rowX?.qtyValue, 19, `${cur}: dispatch X summary quantity`);
-          const rowY = rows.find((r) => r.reference === shown.rows.find((q2) => q2.txn === `dispatch:${y.id}`)?.reference);
-          assert.equal(rowY?.qtyValue, 6, `${cur}: dispatch Y summary quantity`);
-        }
+        assert.ok(rows.every((r) => !/Dispatch|Goods Received/i.test(r.description)), `${view}/${cur}: no dispatch or Goods Received row`);
+        assert.equal(rows.filter((r) => /^Purchase/.test(r.description)).length, 3, `${view}/${cur}: one row per charged purchase`);
       }
     }
-    // Detailed and Summary agree: the sum of a dispatch's charged-row quantities (per ledger) equals its Summary quantity.
-    for (const q of [cdfStatement, usdStatement]) {
-      const detailed = q.rows.filter((r) => r.txn === `dispatch:${x.id}` && !r.unchargedGoods && r.kind === "goods");
-      const summaryRow = summarizeStatement(q).rows.find((r) => r.txn === `dispatch:${x.id}`);
-      const detailedQty = detailed.reduce((a, r) => a + (r.quantity ?? r.shownGoods?.quantity ?? 0), 0);
-      if (summaryRow) near(summaryRow.quantity ?? 0, detailedQty, `Summary = Detailed charged quantity (${q.currency})`);
-    }
-    // The uncharged units are listed, labelled, and not counted into the charged quantity.
-    const uncharged = cdfStatement.rows.concat(usdStatement.rows).filter((r) => r.unchargedGoods);
-    assert.ok(uncharged.some((r) => r.quantity === 3 && /no declaration charge/.test(r.description)), "C: 3 units dispatched with no declaration value are listed, flagged");
-    // Goods Received rows are kept as information, labelled — and are not charges.
-    const received = cdfStatement.rows.filter((r) => /^Goods Received/.test(r.description));
-    assert.ok(received.length > 0 && received.every((r) => /^Goods Received — /.test(r.description) && r.debit === 0 && r.credit === 0), "older purchases: information rows, no debit or credit");
-    assert.ok(received.every((r) => !/\(|not charged|,/.test(r.description.replace(/ — .*/, ""))), "description is only Goods Received — product");
-    // The statement's own money never changes with presentation: closing balance = the canonical balance reader.
+    assert.ok(![x.id, y.id].some((id) => cdfStatement.rows.concat(usdStatement.rows).some((r) => r.txn === `dispatch:${id}`)), "no row is stamped with a dispatch");
     near(cdfStatement.closingBalance, (await getDeclarerBalanceOnly(d1.id))!.balanceCdf);
   });
 });

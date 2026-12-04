@@ -568,41 +568,29 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: Dec
   const usdEntries: Entry[] = [];
   const stamp = makeTxnStamper(cdfEntries, usdEntries);
 
-  // Goods received through this declarer — INFORMATION ONLY (no debit, credit or balance effect): the declaration charge falls on dispatch (lib/declarers.ts getDeclarerCharges). The row shows the
-  // purchase line's saved Declarer Total (quantity × declaration value, in the purchase's currency, at its own saved rate) — never re-priced and never multiplied again.
+  // PURCHASES (every one, 2026-12-04) then PAYMENTS: the Declarer Statement is a purchase-and-payment ledger; dispatches have no row, no charge and no effect on it.
   for (const p of declarerLedger.purchases) {
     stamp.begin(`received:${p.id}`);
     if (p.date < from || p.date >= to) continue;
     const ref = p.invoiceNumber || `PR-${p.id.slice(-8).toUpperCase()}`;
-    if (p.declarationOnPurchase) {
-      // THE PURCHASE IS THE DECLARATION CHARGE (definitive workflow, 2026-12-03): one debit row per product line = its saved Declarer Total in the purchase's currency, with its equivalent in
-      // the other currency at the PURCHASE's own saved rate — never a separate Goods Received row. Read from getDeclarerCharges (relevantCharges' opening-balance eligibility), never re-derived.
-      for (const l of p.lines) {
-        for (const c of counted) {
-          if (c.purchaseId !== p.id || c.lineId !== l.id) continue;
-          const usd = c.currency === "USD";
-          const applied = applyCurrencySettlementDirection(usd ? 0 : c.amount, usd ? c.amount : 0, "both", c.exchangeRate);
-          const otherAmount = usd ? applied.cdf : applied.usd;
-          const dualCurrency = otherAmount !== 0;
-          (usd ? usdEntries : cdfEntries).push({
-            date: p.date, reference: ref, description: `Purchase — ${l.productName}`, debit: c.amount, credit: 0, delta: -c.amount, kind: "goods",
-            exchangeRate: c.exchangeRate, dualCurrency, productName: l.productName, quantity: c.quantity, unitValue: c.amount /* the saved Declarer Total */, declarerRow: true, purchaseCharge: true,
-          });
-          if (dualCurrency) (usd ? cdfEntries : usdEntries).push({
-            date: p.date, reference: ref, description: `Purchase (${usd ? "CDF" : "USD"} equivalent) — ${l.productName}`,
-            debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: c.exchangeRate, dualCurrency, declarerRow: true, purchaseCharge: true, shownGoods: { quantity: c.quantity, unitValue: c.amount, total: true },
-          });
-        }
-      }
-      continue;
-    }
+    // THE PURCHASE IS THE DECLARATION CHARGE (2026-12-04, every purchase): one debit row per product line = its saved Declarer Total in the purchase's currency, with its equivalent in
+    // the other currency at the PURCHASE's own saved rate. Read from getDeclarerCharges (relevantCharges' opening-balance eligibility), never re-derived. No Goods Received / dispatch rows exist.
     for (const l of p.lines) {
-      if (!l.productId) continue;
-      (p.currency === "USD" ? usdEntries : cdfEntries).push({
-        date: p.date, reference: ref, description: `Goods Received — ${l.productName}`,
-        debit: 0, credit: 0, delta: 0, kind: "settlement", exchangeRate: p.exchangeRate, declarerRow: true, // the purchase's own saved rate, so the declaration value can be read in both currencies
-        productName: l.productName, quantity: l.quantity, unitValue: l.quantity * l.declarationFee, receivedGoods: true,
-      });
+      for (const c of counted) {
+        if (c.purchaseId !== p.id || c.lineId !== l.id) continue;
+        const usd = c.currency === "USD";
+        const applied = applyCurrencySettlementDirection(usd ? 0 : c.amount, usd ? c.amount : 0, "both", c.exchangeRate);
+        const otherAmount = usd ? applied.cdf : applied.usd;
+        const dualCurrency = otherAmount !== 0;
+        (usd ? usdEntries : cdfEntries).push({
+          date: p.date, reference: ref, description: `Purchase — ${l.productName}`, debit: c.amount, credit: 0, delta: -c.amount, kind: "goods",
+          exchangeRate: c.exchangeRate, dualCurrency, productName: l.productName, quantity: c.quantity, unitValue: c.amount /* the saved Declarer Total */, declarerRow: true, purchaseCharge: true,
+        });
+        if (dualCurrency) (usd ? cdfEntries : usdEntries).push({
+          date: p.date, reference: ref, description: `Purchase (${usd ? "CDF" : "USD"} equivalent) — ${l.productName}`,
+          debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: c.exchangeRate, dualCurrency, declarerRow: true, purchaseCharge: true, shownGoods: { quantity: c.quantity, unitValue: c.amount, total: true },
+        });
+      }
     }
   }
 
@@ -630,48 +618,6 @@ function buildDeclarerStatement(declarerLedger: DeclarerWithLedger, charges: Dec
       if (pay.amountCdf !== 0) cdfEntries.push({ date: pay.date, reference: ref, description: text("CDF"), debit: 0, credit: pay.amountCdf, delta: pay.amountCdf, kind: "payment", exchangeRate: null, declarerRow: true });
       if (pay.amountUsd !== 0) usdEntries.push({ date: pay.date, reference: ref, description: text("USD"), debit: 0, credit: pay.amountUsd, delta: pay.amountUsd, kind: "payment", exchangeRate: null, declarerRow: true });
     }
-  }
-
-  // Approved Dispatches — each dispatched quantity at its declaration value: the charge (Debit) that reduces the balance, plus its equivalent in the other
-  // currency at the PURCHASE's own stored rate (never today's). Charges of one line with the same value / currency / rate are shown as one row.
-  for (const d of declarer.dispatches) {
-    stamp.begin(`dispatch:${d.id}`);
-    if (d.date < from || d.date >= to) continue;
-    // A dispatch is an inventory movement, never a Declarer transaction (2026-12-03): only a dispatch that ESTABLISHED a charge before that rule appears — as that historical charge — and nothing else does.
-    if (!counted.some((c) => c.dispatchId === d.id)) continue;
-    const ref = declarerDispatchNumber(d.seq);
-    const unchargedRows: { currency: string; entry: Entry }[] = []; // pushed after every charged row, so a Summary row is led by the charge
-    for (const l of d.lines) {
-      const groups = new Map<string, DeclarerCharge>();
-      for (const c of counted) {
-        if (c.lineId !== l.id) continue;
-        const k = `${c.currency}|${c.declarationFee}|${c.exchangeRate ?? ""}`;
-        const g = groups.get(k);
-        if (g) { g.quantity += c.quantity; g.amount += c.amount; } else groups.set(k, { ...c });
-      }
-      let charged = 0;
-      for (const c of groups.values()) {
-        charged += c.quantity;
-        const usd = c.currency === "USD";
-        const applied = applyCurrencySettlementDirection(usd ? 0 : c.amount, usd ? c.amount : 0, "both", c.exchangeRate);
-        const otherAmount = usd ? applied.cdf : applied.usd;
-        const dualCurrency = otherAmount !== 0;
-        (usd ? usdEntries : cdfEntries).push({
-          date: d.date, reference: ref, description: `Goods Dispatched — ${l.product.name}`, debit: c.amount, credit: 0, delta: -c.amount, kind: "goods",
-          exchangeRate: c.exchangeRate, dualCurrency, productName: l.product.name, quantity: c.quantity, unitValue: c.declarationFee, declarerRow: true,
-        });
-        if (dualCurrency) (usd ? cdfEntries : usdEntries).push({
-          date: d.date, reference: ref, description: `Goods Dispatched (${usd ? "CDF" : "USD"} equivalent) — ${l.product.name}`,
-          debit: otherAmount, credit: 0, delta: -otherAmount, kind: "goods", exchangeRate: c.exchangeRate, dualCurrency, declarerRow: true, shownGoods: { quantity: c.quantity, unitValue: c.declarationFee },
-        });
-      }
-      const uncharged = l.quantity - charged;
-      if (uncharged > 1e-9) unchargedRows.push({ currency: l.currency, entry: {
-        date: d.date, reference: ref, description: `Goods Dispatched (no declaration charge) — ${l.product.name}`,
-        debit: 0, credit: 0, delta: 0, kind: "settlement", exchangeRate: null, productName: l.product.name, quantity: uncharged, declarerRow: true, unchargedGoods: true,
-      } });
-    }
-    for (const u of unchargedRows) (u.currency === "USD" ? usdEntries : cdfEntries).push(u.entry);
   }
 
   stamp.end();

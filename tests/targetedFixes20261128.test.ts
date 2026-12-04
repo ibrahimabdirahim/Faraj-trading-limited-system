@@ -73,31 +73,32 @@ const send = (declarerId: string, productId: string, date: string, quantity: num
 const declPay = (declarerId: string, date: string, amountCdf: number, extra: Record<string, unknown> = {}) =>
   prisma.declarerPayment.create({ data: { declarerId, date: D(date), amountCdf, amountUsd: 0, usdSettlesCdf: true, cdfSettlesUsd: true, exchangeRate: 2_000, status: "approved", ...extra } });
 
-describe("1. Declarer — charge on dispatch", () => {
-  test("purchase charges nothing; each dispatch charges its FIFO declaration value; payment settles to 0 (never double-counted); every screen agrees", async (t) => {
+describe("1. Declarer — charge on purchase (2026-12-04: purchases + payments only)", () => {
+  test("each purchase charges its own saved declaration value once; dispatches (pending or approved) charge nothing; payment settles to 0; every screen agrees", async (t) => {
     if (!ready) return t.skip(skip);
     const s = await supplier(), d = await declarer("charge"), p = await product("charge");
     const balance = async () => (await getDeclarerBalanceOnly(d.id))!.balanceCdf;
     await buy(s.id, d.id, p, "2026-01-05", 10, 5_000, 100);
-    near(await balance(), 0, "goods held only");
+    near(await balance(), -1_000, "the purchase is the charge (10 × 100)");
     await buy(s.id, d.id, p, "2026-01-06", 10, 5_000, 300);
+    near(await balance(), -4_000, "+ 10 × 300");
     await prisma.declarerDispatch.create({ data: { declarerId: d.id, date: D("2026-01-07"), status: "pending", lines: { create: [{ productId: p.id, quantity: 5, unitCost: 1, currency: "CDF" }] } } });
-    near(await balance(), 0, "a pending dispatch charges nothing");
-    await send(d.id, p.id, "2026-01-10", 15); // 10 × 100 + 5 × 300 = 2,500
-    near(await balance(), -2_500);
-    await declPay(d.id, "2026-01-11", 2_500);
-    near(await balance(), 0, "dispatch then payment settles — not −2,500");
+    near(await balance(), -4_000, "a pending dispatch charges nothing");
+    await send(d.id, p.id, "2026-01-10", 15);
+    near(await balance(), -4_000, "an approved dispatch charges nothing either");
+    await declPay(d.id, "2026-01-11", 4_000);
+    near(await balance(), 0, "purchases then payment settle to 0 (never double-counted)");
     const list = (await getDeclarersWithBalances()).find((x) => x.id === d.id)!;
-    near(list.balanceCdf, 0); near(list.feesCdf, 2_500); near(list.balanceUsd, 0);
+    near(list.balanceCdf, 0); near(list.feesCdf, 4_000); near(list.balanceUsd, 0);
     near((await getDeclarerDetail(d.id))!.balanceCdf, 0);
-    near((await getDeclarerBalancesAsOf(D("2026-01-09"), [d.id]))[0].balanceCdf, 0);
-    near((await getDeclarerBalancesAsOf(D("2026-01-11"), [d.id]))[0].balanceCdf, -2_500);
+    near((await getDeclarerBalancesAsOf(D("2026-01-09"), [d.id]))[0].balanceCdf, -4_000);
+    near((await getDeclarerBalancesAsOf(D("2026-01-11"), [d.id]))[0].balanceCdf, -4_000, "as of the start of the payment day the payment is not yet counted");
     const st = (await getDeclarerStatement({ declarerId: d.id, from: D("2026-01-01"), to: D("2026-02-01"), currency: "CDF" }))!.statements.find((x) => x.currency === "CDF")!;
-    near(st.closingBalance, 0); near(st.totalGoods, 2_500); near(st.totalPayments, 2_500); assert.equal(st.totalGoodsQuantity, 15);
+    near(st.closingBalance, 0); near(st.totalGoods, 4_000); near(st.totalPayments, 4_000); assert.equal(st.totalGoodsQuantity, 20);
     near(st.openingBalance - st.rows.reduce((a, r) => a + r.debit, 0) + st.rows.reduce((a, r) => a + r.credit, 0), st.closingBalance, "Total Debit and Credit reconcile with the closing balance");
     const charged = st.rows.filter((r) => r.debit > 0);
-    assert.deepEqual(charged.map((r) => [r.quantity, r.unitValue, r.debit]), [[10, 100, 1_000], [5, 300, 1_500]], "Declaration Value per unit, never the purchase cost (5,000) or the dispatch cost (999)");
-    assert.ok(st.rows.filter((r) => r.description.startsWith("Goods Received")).every((r) => r.debit === 0 && r.credit === 0));
+    assert.deepEqual(charged.map((r) => [r.quantity, r.unitValue, r.debit]), [[10, 1_000, 1_000], [10, 3_000, 3_000]], "the saved Declarer Total of each purchase line, never the purchase cost (5,000) or the dispatch cost (999)");
+    assert.ok(st.rows.every((r) => !/Goods Received|Goods Dispatched/.test(r.description)));
   });
 
   test("goods already inside an opening balance are never charged again", async (t) => {
@@ -106,8 +107,8 @@ describe("1. Declarer — charge on dispatch", () => {
     await buy(s.id, d.id, p, "2026-01-05", 10, 5_000, 100); // before the opening: its fee is inside the opening figure
     await prisma.declarerOpeningBalance.create({ data: { declarerId: d.id, amountCdf: -1_000, amountUsd: 0, effectiveDate: D("2026-02-01") } });
     await buy(s.id, d.id, p, "2026-02-02", 10, 5_000, 200);
-    await send(d.id, p.id, "2026-02-03", 15); // 10 old (not charged) + 5 new × 200
-    near((await getDeclarerBalanceOnly(d.id))!.balanceCdf, -2_000);
+    await send(d.id, p.id, "2026-02-03", 15);
+    near((await getDeclarerBalanceOnly(d.id))!.balanceCdf, -3_000, "opening −1,000 + the later purchase 10 × 200 once; the earlier purchase and the dispatch add nothing");
   });
 });
 
