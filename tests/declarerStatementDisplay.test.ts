@@ -75,7 +75,7 @@ test("goods received show the purchase's own saved rate and nothing owed; goods 
   assert.equal(uncharged, undefined, "a dispatch that established no charge is an inventory movement: it has no row in the Declarer Statement (2026-12-03)");
   // a dispatch priced in CDF with a saved rate, read in the USD statement: its quantity and declaration value are shown, and add nothing to the USD quantity total
   const other = (await ledger("USD")).find((r) => r.description.startsWith("Goods Dispatched (USD equivalent)") && r.description.includes("rice"))!;
-  assert.deepEqual([other.qty, other.unitValue, other.debit, other.equivalent, other.noUnitEquivalent], ["3", "100 FC", "$0.15", "CDF 300", true], "the FC actually declared, not the USD debit repeated");
+  assert.deepEqual([other.qty, other.unitValue, other.debit, other.equivalent, other.noUnitEquivalent], ["3", "$0.05", "$0.15", "CDF 300", true], "100 FC converted at the row's own saved rate (2,000) into the USD statement's currency");
   const inUsd = find(await ledger("USD"), "CDF-IN");
   assert.deepEqual([inUsd.rate, inUsd.unitValue, inUsd.equivalent, inUsd.noUnitEquivalent], ["2,000", "$0.50", "CDF 1,000", true], "seen from the USD statement the saved total is the main value at the purchase's own rate, the original FC total beside it");
 });
@@ -106,6 +106,8 @@ test("a dispatch priced in the other currency shows what was declared as its equ
     const fc = find(await ledger("CDF", view), ref), usd = find(await ledger("USD", view), ref);
     assert.deepEqual([fc.qty, fc.debit, fc.rate, fc.equivalent], ["4", "18,800 FC", "2,350", "USD 8.00"], `FC ${view}`);
     assert.deepEqual([usd.qty, usd.debit, usd.rate, usd.equivalent], ["4", "$8", "2,350", "CDF 18,800"], `USD ${view}`);
+    // Declaration Value is ONE currency per statement (2026-12-04): the USD per-unit fee ($2) reads 4,700 FC in the CDF statement (its own saved rate 2,350), $2 in the USD one — never "$2" inside FC.
+    if (view === "detailed") assert.deepEqual([fc.unitValue, usd.unitValue], ["4,700 FC", "$2"], "declaration value in the statement's own currency");
     for (const currency of ["CDF", "USD"] as const) {
       const total = buildCrossCurrencyEntityLedgerRows("d", (view === "summary" ? (await load()).map(summarizeStatement) : await load()), currency).find((r) => r.kind === "totals") as Extract<LedgerRow, { kind: "totals" }>;
       assert.deepEqual([total.totalQty, total.totalQtyValue], ["11", 11], `${currency} ${view}: 3 + 4 + 4, not the 2 uncharged`);
@@ -121,4 +123,19 @@ test("pure rule: no amount or no saved rate = no equivalent; a summary group wit
   assert.equal(declarerEquivalent(row({ debit: 16_000, shownGoods: { quantity: 4, unitValue: 2 } }), "CDF"), 8);
   assert.equal(declarerGroupEquivalent([row({ debit: 2_000 }), row({ debit: 18_800, exchangeRate: 2_350, shownGoods: { quantity: 4, unitValue: 2 } }), row({})], "CDF"), 9);
   assert.equal(declarerGroupEquivalent([row({ debit: 2_000 }), row({ debit: 5, exchangeRate: null })], "CDF"), null);
+});
+
+test("no Declaration Value cell ever carries the other currency: converted at the row's own rate, or a dash when none was saved (CDF and USD statements, detailed view)", async (t) => {
+  if (!ready) return t.skip("not a local test database");
+  for (const currency of ["CDF", "USD"] as const) {
+    const rows = await ledger(currency, "detailed");
+    for (const r of rows) {
+      if (r.unitValue === "—") continue;
+      assert.ok(currency === "CDF" ? !r.unitValue.includes("$") : !/FC/.test(r.unitValue), `${currency} statement: "${r.unitValue}" on ${r.reference} ${r.description} is the other currency`);
+    }
+  }
+  // a USD purchase with no saved rate: its dispatch is a reference row in the CDF statement — dash, not "$2"
+  const fcRows = await ledger("CDF", "detailed");
+  const noRate = fcRows.filter((r) => /Goods Dispatched/.test(r.description) && r.rate === "—" && r.qty === "4");
+  assert.ok(noRate.every((r) => r.unitValue === "—"), "no saved rate = dash");
 });

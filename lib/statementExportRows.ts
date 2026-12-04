@@ -140,9 +140,18 @@ function declarerPresentation(r: StatementRow, ledgerCurrency: "CDF" | "USD") {
   const other: "CDF" | "USD" = ledgerCurrency === "USD" ? "CDF" : "USD";
   const equivalentValue = r.equivalentTotal !== undefined ? r.equivalentTotal : declarerEquivalent(r, ledgerCurrency);
   // A dispatch priced in the other currency: the quantity and declaration value behind this equivalent row (in their own currency).
-  const goods = r.shownGoods ? { qty: fmtQty(r.shownGoods.quantity), qtyValue: r.shownGoods.quantity, unitValue: r.shownGoods.total ? money(r.debit, ledgerCurrency) : money(r.shownGoods.unitValue, other), unitValueValue: r.shownGoods.total ? r.debit : r.shownGoods.unitValue, noUnitEquivalent: true } : {};
+  const goods = r.shownGoods ? { qty: fmtQty(r.shownGoods.quantity), qtyValue: r.shownGoods.quantity, unitValue: r.shownGoods.total ? money(r.debit, ledgerCurrency) : unitInLedger(r.shownGoods.unitValue, other, ledgerCurrency, r.exchangeRate).text, unitValueValue: r.shownGoods.total ? r.debit : unitInLedger(r.shownGoods.unitValue, other, ledgerCurrency, r.exchangeRate).value, noUnitEquivalent: true } : {};
   // ONE shared rule (2026-12-03): the Declaration Value cell shows the selected statement currency ONLY — the other currency lives in the Equivalent column, never as a second line under it.
   return { ...goods, noUnitEquivalent: true, ...declarerEquivalentCell(equivalentValue, other) };
+}
+// Declaration Value is ALWAYS in the statement's own currency (2026-12-04). A per-unit fee recorded in the other currency is converted at the row's OWN saved rate (never today's);
+// no saved rate = a dash — never the other currency's figure and never an invented conversion.
+function unitInLedger(value: number, from: "CDF" | "USD", to: "CDF" | "USD", rate: number | null | undefined): { text: string; value: number | null } {
+  if (from === to) return { text: money(value, to), value };
+  if (!rate) return { text: "—", value: null };
+  const converted = convertOneWay(value, from, rate);
+  if (converted === null) return { text: "—", value: null };
+  return { text: money(converted, to), value: converted };
 }
 function declarerEquivalentCell(value: number | null, currency: "CDF" | "USD") {
   const decimals = currency === "USD" ? 2 : 0;
@@ -173,6 +182,9 @@ function buildReferenceRow(entityName: string, primaryCurrency: "CDF" | "USD", o
   }
   // A purchase charge with no saved rate seen from the other currency's statement: Declaration Value is a dash (never an invented conversion, never the other currency's figure); the original total stays visible in Equivalent.
   if (r.purchaseCharge && !r.exchangeRate) return { ...row, unitValue: "—", unitValueValue: null, noUnitEquivalent: true, ...declarerEquivalentCell(r.debit || null, otherStatement.currency) };
+  // A pre-rule dispatch row of the other currency: its per-unit Declaration Value is converted into THIS statement's currency at the row's own saved rate (dash if none).
+  const unit = r.unitValue != null ? unitInLedger(r.unitValue, otherStatement.currency, primaryCurrency, r.exchangeRate) : null;
+  if (unit) { row.unitValue = unit.text; row.unitValueValue = unit.value; }
   // Here Debit / Credit are the converted figure in this statement's currency, so the equivalent in the other currency is the amount as recorded — only where it was converted.
   const recorded = row.debitValue || row.creditValue ? r.debit || r.credit : null;
   return { ...row, noUnitEquivalent: true, ...declarerEquivalentCell(recorded, otherStatement.currency) };
