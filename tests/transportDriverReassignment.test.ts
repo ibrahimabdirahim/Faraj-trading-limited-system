@@ -9,6 +9,7 @@ import { getTransportPayableRows, getTransportDetail, splitSavedTransportPayment
 import { getDrivers, getDriverProfile, getTransportPayablePosition } from "../lib/drivers";
 import { getAvailableCash, getCashLedger } from "../lib/metrics";
 import { reconcileTransportHistory } from "../scripts/reconcile-transport-history";
+import { noTestDatabase } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -58,6 +59,7 @@ before(async () => {
 });
 after(async () => {
   M._load = origLoad;
+  if (await noTestDatabase()) return;
   if (declarerId) {
     await prisma.transportPayment.deleteMany({ where: { transport: { dispatch: { declarerId } } } }); await prisma.transport.deleteMany({ where: { dispatch: { declarerId } } });
     await prisma.declarerDispatch.deleteMany({ where: { declarerId } }); await prisma.supplierPurchase.deleteMany({ where: { supplierId } });

@@ -26,19 +26,38 @@ jobs:
       fail-fast: false
       matrix:
         tz: ["UTC", "America/New_York"]
+    # A throwaway Postgres for this job only. Without one, more than a third of the tests (every database-backed financial and stock check) silently skipped.
+    # Same major version as production (render.yaml).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: faraj_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d faraj_ci_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       TZ: ${{ matrix.tz }}
-      # prisma generate / next build need a syntactically valid connection string but never
-      # actually connect to it (this app is force-dynamic everywhere — no build-time DB queries)
-      # — a placeholder is safe and correct here, never a real credential.
-      DATABASE_URL: "postgresql://ci:ci@localhost:5432/ci"
+      # The service above — never a real credential or a real database. The tests only write to a localhost database whose name contains "test".
+      DATABASE_URL: "postgresql://ci:ci@localhost:5432/faraj_ci_test"
+      # Required by the seed; this account exists only inside the throwaway database.
+      ADMIN_EMAIL: "ci-admin@test.invalid"
+      ADMIN_PASSWORD: "ci-throwaway-only"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: Prepare the test database (migrations and seed)
+        run: npm run setup
       - name: Type check
         run: npx tsc --noEmit
       - name: Lint

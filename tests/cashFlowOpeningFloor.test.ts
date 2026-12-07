@@ -10,6 +10,7 @@ import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../lib/db";
 import { getCashLedger } from "../lib/metrics";
+import { noTestDatabase } from "./testDb";
 
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 let ok = false, why = "database not reachable"; const tag = `[test] cfo2 ${Date.now()}${Math.floor(Math.random() * 1e6)}`;
@@ -32,6 +33,7 @@ before(async () => {
   ok = true;
 });
 after(async () => {
+  if (await noTestDatabase()) return;
   await prisma.supplierPayment.deleteMany({ where: { supplierId } }); await prisma.companyExpense.deleteMany({ where: { description: tag } });
   if (catId) await prisma.expenseCategory.deleteMany({ where: { id: catId } }); if (supplierId) await prisma.supplier.deleteMany({ where: { id: supplierId } });
   if (openingId) await prisma.openingCashBalance.deleteMany({ where: { id: openingId } });

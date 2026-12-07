@@ -18,6 +18,7 @@ import { fmtUsdCell } from "../lib/format";
 import { parseReportMoney } from "../lib/reportCellSort";
 import { getActiveFinanceRate } from "../lib/rateResolution";
 import { unconvertedCdfNote } from "../lib/balanceReportTables";
+import { noTestDatabase } from "./testDb";
 
 let ready = false, skip = "database not reachable";
 const tag = `[test] grfb ${Date.now()}${Math.floor(Math.random() * 1e6)}`;
@@ -40,6 +41,7 @@ before(async () => {
   ready = true;
 });
 after(async () => {
+  if (await noTestDatabase()) return;
   await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } });
   await prisma.expenseOpeningBalance.deleteMany({ where: { categoryId } }).catch(() => {});
   await prisma.transport.deleteMany({ where: { transporterName: tag } }).catch(() => {}); // payments cascade

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getBranchGoodsBalanceOnly } from "../lib/metrics";
+import { noTestDatabase } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,6 +44,7 @@ before(async () => {
 });
 after(async () => {
   M._load = origLoad;
+  if (await noTestDatabase()) return;
   await prisma.companyExpense.deleteMany({ where: { sourceType: "branchToBranchPayment", sourceId: { in: (await prisma.branchToBranchPayment.findMany({ where: { fromBranchId: { in: branchIds } }, select: { id: true } })).map((t) => t.id) } } }).catch(() => {});
   await prisma.branchToBranchPayment.deleteMany({ where: { fromBranchId: { in: branchIds } } }).catch(() => {});
   if (branchIds.length) await prisma.branch.deleteMany({ where: { id: { in: branchIds } } }).catch(() => {});

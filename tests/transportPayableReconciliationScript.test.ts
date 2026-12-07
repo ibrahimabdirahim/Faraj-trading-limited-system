@@ -21,9 +21,10 @@ test("static: every row the owner asked for, deployed commit, no-driver scenario
   assert.match(src, /getTransportPayablePosition\(\)/); assert.match(src, /getGeneralReportUsd\(summary\)/); assert.match(src, /getDashboardOverview\(\)/);
   assert.match(src, /process\.exitCode = failed \? 1 : 0/); assert.match(src, /process\.exitCode = 2/);
 });
-test("run (local test database only): the guard is active, nothing is written, and the tie-out is reported", (t) => {
+test("run (local test database only): the guard is active, nothing is written, and the tie-out is reported", async (t) => {
   const envFile = fs.existsSync(path.join(root, ".env")) ? fs.readFileSync(path.join(root, ".env"), "utf8") : ""; // the same .env Prisma reads
   const url = process.env.DATABASE_URL ?? /^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m.exec(envFile)?.[1] ?? ""; if (!(/localhost|127\.0\.0\.1/.test(url) && /test/i.test(url))) return t.skip("not a local test database");
+  if (await noTestDatabase()) return t.skip("database not reachable");
   const r = spawnSync("npx", ["tsx", "scripts/transportPayableReconciliation.ts"], { cwd: root, encoding: "utf8", timeout: 120_000 });
   const out = r.stdout + r.stderr; if (/Can't reach database|ECONNREFUSED/.test(out)) return t.skip("database not reachable");
   assert.match(out, /Write guard: VERIFIED/); assert.match(out, /Driver Balance Total/); assert.match(out, /Scenario B/); assert.match(out, /blocked write attempts during the run \(start-up probes are counted separately and excluded\): 0 \(expected 0\)/);
@@ -32,6 +33,7 @@ test("run (local test database only): the guard is active, nothing is written, a
 });
 
 import { readOnlyViolation } from "../lib/readOnlyGuard";
+import { noTestDatabase } from "./testDb";
 test("guard rule (pure): reads pass; every write, raw execute, write-flavoured raw query and command is refused", () => {
   for (const op of ["findMany", "findFirst", "findUnique", "count", "aggregate", "groupBy"]) assert.equal(readOnlyViolation(op, {}), null, op);
   for (const op of ["create", "createMany", "createManyAndReturn", "update", "updateMany", "updateManyAndReturn", "delete", "deleteMany", "upsert"]) assert.ok(readOnlyViolation(op, {}), op);
@@ -42,6 +44,7 @@ test("guard rule (pure): reads pass; every write, raw execute, write-flavoured r
 test("guard behaviour (local test database): through a real guarded client EVERY write path throws and the data is unchanged — model writes, nested writes, interactive transactions, raw writes", async (t) => {
   const envFile = fs.existsSync(path.join(root, ".env")) ? fs.readFileSync(path.join(root, ".env"), "utf8") : "";
   const url = process.env.DATABASE_URL ?? /^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m.exec(envFile)?.[1] ?? ""; if (!(/localhost|127\.0\.0\.1/.test(url) && /test/i.test(url))) return t.skip("not a local test database");
+  if (await noTestDatabase()) return t.skip("database not reachable");
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { PrismaClient } = require("@prisma/client") as typeof import("@prisma/client");
   const c = new PrismaClient({ datasources: { db: { url } } }).$extends({ query: { $allOperations({ model, operation, args, query }) { const why = readOnlyViolation(operation, args); if (why) throw new Error(`READ-ONLY GUARD: blocked ${model ?? "raw"}.${operation} (${why})`); return query(args); } } });

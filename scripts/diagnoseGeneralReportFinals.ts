@@ -1,7 +1,6 @@
 // READ-ONLY diagnostic: prints, from the live application calculations, the detailed reports' final totals next to what the General Report
 // shows for Expenses and Transport. Only SELECTs. Usage: npx tsx scripts/diagnoseGeneralReportFinals.ts
 import { parseReportMoney } from "../lib/reportCellSort";
-import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
 import { convertOneWay } from "../lib/currencySettlementMath";

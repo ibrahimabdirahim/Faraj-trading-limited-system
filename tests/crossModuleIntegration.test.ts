@@ -16,6 +16,7 @@ import { getTransportPayableRows, getTransportBalance, foldTransportByDriver } f
 import { getCashLedger, getAvailableCash } from "../lib/metrics";
 import { getExpenseCategoryTotals } from "../lib/expenses";
 import { getExpenseStatement } from "../lib/expensesReport";
+import { noTestDatabase } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -72,6 +73,7 @@ before(async () => {
 });
 after(async () => {
   M._load = origLoad;
+  if (await noTestDatabase()) return;
   await prisma.transportPayment.deleteMany({ where: { transportId: { in: trackedTransports } } }).catch(() => {});
   await prisma.transport.deleteMany({ where: { id: { in: trackedTransports } } }).catch(() => {}); // even if a regression orphaned them (dispatchId → null)
   await prisma.transportPayment.deleteMany({ where: { transport: { dispatchId } } }).catch(() => {});

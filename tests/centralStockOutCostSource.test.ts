@@ -25,17 +25,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
-import { getCentralBranch, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches, getCentralCarryingUnitCosts, checkCentralStockAvailability, getCentralStockCostEvents, getProductTransactionHistoryPage } from "../lib/distribution";
+import { getCentralBranch, getWarehouseStockRowsForWarehouses, getBranchStockRowsForBranches, getCentralCarryingUnitCosts, checkCentralStockAvailability, getProductTransactionHistoryPage } from "../lib/distribution";
 import { getDeclarerStockRows } from "../lib/declarers";
 import { recordStockPriceChange } from "../lib/stockPriceChange";
-import { getCurrentExchangeRate } from "../lib/currencySettlement";
 import { withAdvisoryLocks, LOCK, RejectedError } from "../lib/txRetry";
 
 const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8");
 const strip = (src: string) => src.split("\n").filter((l) => !/^\s*(\/\/|\*|\{\/\*|\/\*)/.test(l)).join("\n").replace(/\/\/.*$/gm, "");
 const code = (p: string) => strip(read(p));
 const fnBody = (src: string, name: string) => { const a = src.indexOf(`export async function ${name}`); return src.slice(a, src.indexOf("\n}\n", a)); };
-const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 const tag = `[test] csocs ${Date.now()}`;
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 

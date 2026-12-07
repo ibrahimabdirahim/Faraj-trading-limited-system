@@ -23,7 +23,6 @@ import { getReportTable } from "../lib/reports";
 import { getCashHistorical } from "../lib/metrics";
 import { getManagementSummary, getGeneralReportUsd, getGeneralReportExpenses, type ManagementSummary } from "../lib/managementSummary";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
-import { convertOneWay } from "../lib/currencySettlementMath";
 import { acquireExchangeRateLock, releaseExchangeRateLock, disconnectExchangeRateLock } from "./exchangeRateLock";
 import { assertEventually } from "./assertEventually";
 
@@ -134,7 +133,6 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
     // Verifies the CONVERSION FORMULA itself against a CONTROLLED fixture ManagementSummary —
     // deterministic and immune to the live-data race the next test below (deliberately) still
     // accepts a rare, retried exposure to (see assertEventually's own comment).
-    const rate = await getCurrentExchangeRate();
     const fixtureSummary: ManagementSummary = {
       suppliers: { cdf: 0, usd: 0 }, branches: { cdf: 0, usd: 0 }, customers: { cdf: 0, usd: 0 }, declarers: { cdf: 0, usd: 0 },
       centralStock: { cdf: 0, usd: 0 }, declarerStock: { cdf: 0, usd: 0 }, declarerStockNotValued: { cdfNative: 0, declarersUsd: 0, declarersCdf: 0 }, centralStockFallback: { productsUsd: 0, productsCdf: 0 }, centralStockNotValued: { cdfNative: 0, productsUsd: 0, productsCdf: 0 }, transport: { cdf: 0, usd: 0 },
@@ -159,7 +157,7 @@ describe("generalTable (via getReportTable) — USD only, no FC/CDF rows", () =>
     // than loosening the tolerance — a genuine formula bug fails identically every attempt, so
     // this never masks a real regression.
     await assertEventually(async () => {
-      const [table, summary, rate] = await Promise.all([getReportTable("general", {}), getManagementSummary(), getCurrentExchangeRate()]);
+      const [table] = await Promise.all([getReportTable("general", {}), getManagementSummary(), getCurrentExchangeRate()]);
       const rowByLabel = new Map(table.rows.map((r) => [String(r[0]), String(r[1])]));
       const parse = (cell: string) => { const neg = cell.startsWith("("); return Number(cell.replace(/[()$,]/g, "")) * (neg ? -1 : 1); };
       const expectedCash = (await getCashHistorical()).generalReportUsd; // 2026-11-04: historical terms

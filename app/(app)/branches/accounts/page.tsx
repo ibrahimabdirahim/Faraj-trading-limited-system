@@ -14,10 +14,9 @@ export const dynamic = "force-dynamic";
 export default async function BranchAccountsListPage() {
   const { user, allowed } = await checkPageAccess("branches", "view");
   if (!allowed) return <AccessDenied module="Branch Accounts" />;
-  // canEdit/access are independent of each other (neither needs the other's result) — batched
+  // canSetOpening/access are independent of each other (neither needs the other's result) — batched
   // instead of two sequential single-awaits.
-  const [canEdit, canSetOpening, access] = await Promise.all([
-    hasPermission(user.id, "branches", "edit"),
+  const [canSetOpening, access] = await Promise.all([
     hasPermission(user.id, "branches", "approve"), // changing an opening goods balance needs branches:approve (2026-11-05)
     getBranchAccess(user.id, user.roleRef?.key),
   ]);

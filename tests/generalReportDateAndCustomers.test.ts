@@ -23,7 +23,6 @@ import { formatBusinessDateInput, parseBusinessDate } from "../lib/businessDate"
 import { todayInZone, fmtUsdCell } from "../lib/format";
 import { formatLocalDateStamp } from "../lib/timezone";
 import { getCurrentExchangeRate } from "../lib/currencySettlement";
-import { convertOneWay } from "../lib/currencySettlementMath";
 import {
   parseGeneralReportPeriod, describeGeneralReportScope, generalReportPeriodLabel, generalReportFilenamePeriod, missingRateNote, unconvertedEntries,
   GENERAL_REPORT_PERIOD_ERRORS, BALANCE_ROWS_LABEL,

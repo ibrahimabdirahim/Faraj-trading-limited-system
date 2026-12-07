@@ -6,6 +6,7 @@ import path from "node:path";
 import { prisma } from "../lib/db";
 import { purchaseStockHint, availableText } from "../lib/centralStockLineCheck";
 import { getCentralStockAvailability, getCentralBranch } from "../lib/distribution";
+import { noTestDatabase } from "./testDb";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
@@ -67,6 +68,7 @@ describe("the figure is the canonical Central Stock quantity (real database)", (
     ok = true;
   });
   after(async () => {
+    if (await noTestDatabase()) return;
     if (supplierId) {
       await prisma.supplierPurchaseLine.deleteMany({ where: { purchase: { supplierId } } });
       await prisma.supplierPurchase.deleteMany({ where: { supplierId } });

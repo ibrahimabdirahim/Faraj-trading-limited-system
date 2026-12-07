@@ -38,7 +38,7 @@ import { applyCurrencySettlementDirection, goodsSettlementNativeAmounts, type Se
 import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAccountSign, supplierGoodsSettlementAccountSign, branchPaymentAccountSign, branchGoodsDispatchAccountSign, branchGiveCashAccountSign, branchGoodsSettlementAccountSign, branchTransferOutAccountSign, branchTransferInAccountSign, branchExpenseAccountSign, customerSaleAccountSign, customerPaymentAccountSign } from "./accountSigns";
 import { eligibleSinceOpening, openingAmountsAsOf, isOpeningEffectiveBy } from "./openingEligibility";
 import { formatBusinessDate } from "./businessDate";
-import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, declarerDispatchNumber, companyExpenseNumber, fmtQty, fmt, money } from "./format";
+import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, companyExpenseNumber, fmtQty, fmt, money } from "./format";
 
 export { resolveDateRange, type DateRangePreset };
 

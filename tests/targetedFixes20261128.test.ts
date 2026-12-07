@@ -30,7 +30,7 @@ M._load = function (request: string, ...rest: unknown[]) {
   return origLoad.call(this, request, ...rest);
 };
 
-let ready = false, skip = "database not reachable";
+let ready = false, skip = "database not reachable", madeRate = "";
 const tag = `[test] tf1128 ${Date.now()}`;
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const made = { declarers: [] as string[], suppliers: [] as string[], products: [] as string[], branches: [] as string[], drivers: [] as string[], users: [] as string[] };
@@ -39,10 +39,13 @@ const near = (a: number, b: number, m = "") => assert.ok(Math.abs(a - b) < 1e-6,
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch { return; }
   if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { skip = "not a local test database"; return; }
+  // The lifecycle test reads the General Report in USD, which needs a Finance rate; a freshly seeded database has none.
+  if (!(await prisma.exchangeRate.findFirst())) madeRate = (await prisma.exchangeRate.create({ data: { rate: 2_000, effectiveAt: new Date("2026-01-01T00:00:00.000Z") } })).id;
   ready = true;
 });
 after(async () => {
   M._load = origLoad;
+  if (madeRate) await prisma.exchangeRate.delete({ where: { id: madeRate } }).catch(() => {});
   for (const id of made.users) { await prisma.session.deleteMany({ where: { userId: id } }); await prisma.userPermission.deleteMany({ where: { userId: id } }); await prisma.user.delete({ where: { id } }).catch(() => {}); }
   if (ready) {
     const decl = { declarerId: { in: made.declarers } };

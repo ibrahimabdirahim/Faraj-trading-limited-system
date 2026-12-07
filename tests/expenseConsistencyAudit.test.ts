@@ -12,6 +12,7 @@ import { prisma } from "../lib/db";
 import { getExpenseCategoryBalances, getExpenseCategoryTotals } from "../lib/expenses";
 import { getExpenseStatement } from "../lib/expensesReport";
 import { reconcileExpenses } from "../scripts/reconcile-expenses";
+import { noTestDatabase } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,6 +44,7 @@ before(async () => {
 });
 after(async () => {
   M._load = origLoad;
+  if (await noTestDatabase()) return;
   await prisma.companyExpense.deleteMany({ where: { description: { contains: tag } } }); await prisma.companyExpense.deleteMany({ where: { categoryId: { in: [catId, cat2Id].filter(Boolean) } } });
   const pays = await prisma.supplierPayment.findMany({ where: { supplierId }, select: { id: true } });
   await prisma.companyExpense.deleteMany({ where: { sourceType: "supplierPayment", sourceId: { in: pays.map((p) => p.id) } } }); // the charge expenses go with their payments

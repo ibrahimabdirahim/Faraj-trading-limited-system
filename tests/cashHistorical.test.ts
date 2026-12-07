@@ -11,6 +11,7 @@ import { validRate, captureRevenueRate } from "../lib/branchDailyLink";
 import { getGeneralReportUsd, getManagementSummary } from "../lib/managementSummary";
 import { getReportTable } from "../lib/reports";
 import { fmtUsdCell } from "../lib/format";
+import { noTestDatabase } from "./testDb";
 
 let ready = false, skip = "database not reachable", categoryId = "", day = 0, openingId = "";
 const tag = `[test] cashh ${Date.now()}${Math.floor(Math.random() * 1e6)}`;
@@ -25,6 +26,7 @@ before(async () => {
   ready = true;
 });
 after(async () => {
+  if (await noTestDatabase()) return;
   await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } });
   await prisma.currencyConversion.deleteMany({ where: { notes: tag } });
   if (openingId) await prisma.openingCashBalance.delete({ where: { id: openingId } }).catch(() => {});

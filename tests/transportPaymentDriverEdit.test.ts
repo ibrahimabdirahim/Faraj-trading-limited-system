@@ -10,6 +10,7 @@ import { getDrivers } from "../lib/drivers";
 import { getAvailableCash } from "../lib/metrics";
 import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSummary";
 import { getDashboardOverview } from "../lib/dashboardOverview";
+import { noTestDatabase } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -56,6 +57,7 @@ before(async () => {
 });
 after(async () => {
   M._load = origLoad;
+  if (await noTestDatabase()) return;
   const t = { in: [transportId, looseTransport].filter(Boolean) };
   await prisma.transportPayment.deleteMany({ where: { transportId: t } }); await prisma.transport.deleteMany({ where: { id: t } });
   if (declarerId) { await prisma.declarerDispatch.deleteMany({ where: { declarerId } }); await prisma.declarer.delete({ where: { id: declarerId } }); }

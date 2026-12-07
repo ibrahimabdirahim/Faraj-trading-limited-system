@@ -29,7 +29,6 @@ const code = (p: string) => strip(read(p));
 const fnBody = (src: string, name: string) => { const a = src.indexOf(`export async function ${name}`); return src.slice(a, src.indexOf("\n}\n", a)); };
 const tag = `[test] cscs ${Date.now()}`;
 const DATE = new Date("2026-10-01T00:00:00.000Z");
-const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 
 let dbAvailable = false, skipReason = "database not reachable";
 let central: { id: string; name: string } | null = null;

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
 import { sumCategoryBalances, getExpenseCategoryTotals } from "../lib/expenses";
+import { noTestDatabase } from "./testDb";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
@@ -56,6 +57,7 @@ describe("totals reconcile with the underlying records (real database)", () => {
     ok = true;
   });
   after(async () => {
+    if (await noTestDatabase()) return;
     await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } });
     await prisma.expenseOpeningBalance.deleteMany({ where: { category: { name: { startsWith: tag } } } });
     await prisma.expenseCategory.deleteMany({ where: { name: { startsWith: tag } } });

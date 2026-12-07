@@ -10,6 +10,7 @@ import { prisma } from "../lib/db";
 import { getCashLedger } from "../lib/metrics";
 import { getReportTable, parseReportFilters } from "../lib/reports";
 import { fmtDate, fmtDateInput } from "../lib/format";
+import { noTestDatabase } from "./testDb";
 
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const LABEL = "Opening Balance (Balance Brought Forward)";
@@ -58,6 +59,7 @@ before(async () => {
   ok = true;
 });
 after(async () => {
+  if (await noTestDatabase()) return;
   await prisma.supplierPayment.deleteMany({ where: { supplierId } }); await prisma.companyExpense.deleteMany({ where: { description: tag } });
   if (catId) await prisma.expenseCategory.deleteMany({ where: { id: catId } }); if (supplierId) await prisma.supplier.deleteMany({ where: { id: supplierId } });
   if (openingId) await prisma.openingCashBalance.deleteMany({ where: { id: openingId } });

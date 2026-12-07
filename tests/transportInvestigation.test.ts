@@ -24,6 +24,7 @@ test("static: every section the request asked for is in the report, with confirm
 test("the shared guard installer: every probe kind is refused through a real client, a plain read still works, and the app's own calculation files are not part of this change", async (t) => {
   const url = process.env.DATABASE_URL ?? /^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m.exec(fs.existsSync(path.join(root, ".env")) ? fs.readFileSync(path.join(root, ".env"), "utf8") : "")?.[1] ?? "";
   if (!(/localhost|127\.0\.0\.1/.test(url) && /test/i.test(url))) return t.skip("not a local test database");
+  if (await noTestDatabase()) return t.skip("database not reachable");
   const { client } = installReadOnlyPrisma(url);
   try {
     assert.deepEqual(await verifyGuardBlocksWrites(client), [], "all probes blocked");
@@ -82,9 +83,11 @@ test("run on tagged fixtures: USD-recorded-CDF indicator, same-obligation duplic
 // ======================================================================================================================================
 // Safety verification (2026-11-19): probe-by-probe results, the runtime counter, abort-before-any-data-query, one guarded client only, row counts unchanged.
 import { runStartupProbes } from "../lib/readOnlyPrisma";
+import { noTestDatabase } from "./testDb";
 const watched = async () => [await prisma.transport.count(), await prisma.transportPayment.count(), await prisma.driverPayment.count(), await prisma.auditLog.count(), await prisma.user.count(), await prisma.declarerDispatch.count()];
 test("the nine start-up probes, one by one: each is refused BY THE GUARD (and recorded exactly once), none changes a row; the runtime counter then starts at 0 and counts only later attempts", async (t) => {
   const url = urlOf(); if (!(/localhost|127\.0\.0\.1/.test(url) && /test/i.test(url))) return t.skip("not a local test database");
+  if (await noTestDatabase()) return t.skip("database not reachable");
   const { client, blocked } = installReadOnlyPrisma(url);
   try {
     const before = [await client.transport.count(), await client.transportPayment.count(), await client.driverPayment.count(), await client.auditLog.count(), await client.user.count(), await client.declarerDispatch.count()];

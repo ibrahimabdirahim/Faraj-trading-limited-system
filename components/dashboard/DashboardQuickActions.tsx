@@ -9,7 +9,7 @@ import Icon from "@/components/shared/Icon";
 // same module:view permission (customers/expense-management/suppliers) DashboardPage already
 // resolves for its own KPI row (canSuppliers/canCustomers) — canExpense is the one addition,
 // mirroring how those two are already fetched, never a new permission concept.
-export default function DashboardQuickActions({ canCustomers, canExpense, canSuppliers }: { canCustomers: boolean; canExpense: boolean; canSuppliers: boolean }) {
+export default function DashboardQuickActions({ canCustomers, canExpense }: { canCustomers: boolean; canExpense: boolean; canSuppliers: boolean }) {
   const ACTIONS = [
     { href: "/customers/sales", label: "New Sale", icon: "plus", color: "var(--brand)", show: canCustomers },
     { href: "/finance/expenses", label: "New Expense", icon: "plus", color: "var(--crit)", show: canExpense },

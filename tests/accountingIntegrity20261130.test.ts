@@ -65,11 +65,8 @@ const ok = async (p: Promise<unknown>) => { const r = (await p) as Res; assert.e
 let n = 0; const name = (k: string) => `${tag} ${k} ${++n}`;
 const supplier = async () => { const s = await prisma.supplier.create({ data: { name: name("sup") } }); made.suppliers.push(s.id); return s; };
 const declarer = async () => { const d = await prisma.declarer.create({ data: { name: name("decl") } }); made.declarers.push(d.id); return d; };
-const profile = (d: { id: string; name: string }) => ({ id: d.id, name: d.name, company: "", contactPerson: "", phone: "", status: "Active", notes: "" });
 const product = async () => { const p = await prisma.product.create({ data: { name: name("prod"), unit: "bag", status: "Active", currency: "CDF", baseCost: 0 } }); made.products.push(p.id); return p; };
 const branch = async () => { const b = await prisma.branch.create({ data: { name: name("branch"), type: "branch" } }); made.branches.push(b.id); return b; };
-const driverFor = async () => { const d = await prisma.driver.create({ data: { name: name("driver") } }); made.drivers.push(d.id); return d; };
-const chargesTotalQuantity = (a: { quantity: number }[]) => a.reduce((x, y) => x + y.quantity, 0);
 const purchaseInput = (supplierId: string, declarerId: string, p: { id: string; name: string }, date: string, quantity: number, declarationFee: number) =>
   ({ supplierId, declarerId, date, currency: "CDF", exchangeRate: 2_000, totalAmount: quantity * 1_000, invoiceNumber: "", notes: "", lines: [{ productId: p.id, productName: p.name, quantity, unitCost: 1_000, declarationFee }] });
 // These tests guard HISTORICAL charges (established by dispatches approved BEFORE the 2026-12-03 purchase rule). So the fixtures are pre-rule: the purchase is flagged declarationOnPurchase=false and an approval

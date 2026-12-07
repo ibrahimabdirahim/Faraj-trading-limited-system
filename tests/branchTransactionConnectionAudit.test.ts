@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
-import { getBranchGoodsBalanceOnly, getBranchesWithGoodsBalances, getBranchGoodsDetail, getCashLedger, getCanonicalCashWindow, getAvailableCash, foldBranchGoodsBalance } from "../lib/metrics";
+import { getBranchGoodsBalanceOnly, getBranchesWithGoodsBalances, getBranchGoodsDetail, getCashLedger, getCanonicalCashWindow, getAvailableCash } from "../lib/metrics";
 import { getBranchStatement } from "../lib/statementBuilders";
 import { getReportTable } from "../lib/reports";
 import { getDashboardOverview } from "../lib/dashboardOverview";

@@ -20,8 +20,6 @@ import { getManagementSummary, getGeneralReportUsd } from "../lib/managementSumm
 import { getDriversOutstandingHistorical, getTransportPayablePosition } from "../lib/drivers";
 import { getDashboardOverview } from "../lib/dashboardOverview";
 import { getReportTable } from "../lib/reports";
-import { getCurrentExchangeRate } from "../lib/currencySettlement";
-import { convertOneWay } from "../lib/currencySettlementMath";
 import { getCashLedger } from "../lib/metrics";
 
 let dbAvailable = false;

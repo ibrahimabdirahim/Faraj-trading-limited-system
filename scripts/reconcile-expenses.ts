@@ -15,7 +15,6 @@ import { prisma } from "../lib/db";
 import { getApprovedCompanyExpensesTotal, getCashLedger } from "../lib/metrics";
 import { getExpenseCategoryBalances, getExpenseCategoryTotals, expenseBalanceEffect } from "../lib/expenses";
 import { getGeneralReportExpenses } from "../lib/managementSummary";
-import { fmtDateInput } from "../lib/format";
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
 const f = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });

@@ -228,7 +228,8 @@ describe("deployed-code verification (RENDER_GIT_COMMIT) — four distinct outco
     assert.match(src, /dv\.verdict === "older" \|\| fnState === "absent" \? "OLDER"/, "only verified-older evidence reaches exit 3");
     assert.match(src, /process\.exit\(bad \? 1 : 0\)/, "genuine differences exit non-zero");
   });
-  test("run end-to-end against the test DB: current → exit 0; older SHA → exit 3; no metadata → still reconciles (exit 0) and says so", async () => {
+  test("run end-to-end against the test DB: current → exit 0; older SHA → exit 3; no metadata → still reconciles (exit 0) and says so", async (t) => {
+    if (!ready) return t.skip(skip);
     const { spawnSync } = await import("node:child_process");
     const run = (sha: string | null) => { const env = { ...process.env }; delete env.RENDER_GIT_COMMIT; if (sha) env.RENDER_GIT_COMMIT = sha; return spawnSync("npx", ["tsx", "scripts/reconcileGeneralReport.ts"], { cwd: process.cwd(), env, encoding: "utf8", timeout: 120_000 }); };
     const cur = run("2ae7f4b24dfa58a2020fabbab723c65b44012878"); assert.equal(cur.status, 0, cur.stdout + cur.stderr); assert.match(cur.stdout, /VERIFIED CURRENT/);
@@ -280,7 +281,8 @@ describe("traceTransportOutstanding diagnostic — read-only, ties the drivers' 
     assert.doesNotMatch(src, /console\.log\([^)]*process\.env\.DATABASE_URL/); assert.match(src, /credentials never printed/);
     assert.match(src, /process\.exit\(ok \? 0 : 1\)/); assert.match(src, /NO DRIVER ASSIGNED/); assert.match(src, /getDriversOutstandingHistorical/); assert.match(src, /REPORTED SEPARATELY/);
   });
-  test("end-to-end on the test DB: exit 0 and the General Report Transport equals the Drivers List sum", async () => {
+  test("end-to-end on the test DB: exit 0 and the General Report Transport equals the Drivers List sum", async (t) => {
+    if (!ready) return t.skip(skip);
     const { spawnSync } = await import("node:child_process");
     const r = spawnSync("npx", ["tsx", "scripts/traceTransportOutstanding.ts"], { cwd: process.cwd(), encoding: "utf8", timeout: 120_000 });
     assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /equals the sum of the drivers' balances/); assert.doesNotMatch(r.stdout + r.stderr, /postgres(ql)?:\/\//);

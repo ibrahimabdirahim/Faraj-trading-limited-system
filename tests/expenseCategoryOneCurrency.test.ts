@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { prisma } from "../lib/db";
 import { convertCategoryLines, getExpenseCategoryDisplayBalances, getExpenseCategoryTotals } from "../lib/expenses";
 import { getActiveFinanceRate } from "../lib/rateResolution";
+import { noTestDatabase } from "./testDb";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const M = Module as any; const origLoad = M._load;
@@ -100,7 +101,7 @@ describe("real data: the displayed balances are derived from the canonical categ
     await mk("void", { amount: 5_000, currency: "CDF", rate: 2_800, status: "rejected" });
     ok = true;
   });
-  after(async () => { await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } }); await prisma.expenseCategory.deleteMany({ where: { name: { startsWith: tag } } }); await prisma.$disconnect(); M._load = origLoad; });
+  after(async () => { if (await noTestDatabase()) return; await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } }); await prisma.expenseCategory.deleteMany({ where: { name: { startsWith: tag } } }); await prisma.$disconnect(); M._load = origLoad; });
   test("CDF-only, USD-only, mixed, no-rate, zero and non-approved categories convert as specified; the native balance behind every figure equals getExpenseCategoryTotals", async (t) => {
     if (!ok) return t.skip(skip);
     const display = await getExpenseCategoryDisplayBalances(), totals = await getExpenseCategoryTotals(), fb = await getActiveFinanceRate();

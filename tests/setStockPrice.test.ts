@@ -27,7 +27,6 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, "..", p), "utf8
 const strip = (src: string) => src.split("\n").filter((l) => !/^\s*(\/\/|\*|\{\/\*|\/\*)/.test(l)).join("\n").replace(/\/\/.*$/gm, "");
 const code = (p: string) => strip(read(p));
 const fnBody = (src: string, name: string) => { const a = src.indexOf(`export async function ${name}`); return src.slice(a, src.indexOf("\n}\n", a)); };
-const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 const tag = `[test] snp ${Date.now()}`;
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const C = (n: number) => ({ native: n, cdf: n, usd: 0 });

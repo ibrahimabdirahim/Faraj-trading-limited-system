@@ -16,7 +16,7 @@ import { applyStatementViewToStatements, normalizeStatementView, STATEMENT_VIEW_
 import { addDays } from "@/lib/metrics";
 import { THIN_BORDER, safeSheetName, drawPdfPageHeader, drawPdfFooters, looksNegative } from "@/lib/exportDoc";
 import { DOC_THEME, docColor } from "@/lib/docTheme";
-import { fmtDate, money } from "@/lib/format";
+import { fmtDate } from "@/lib/format";
 import { audit } from "@/lib/audit";
 import { getSavedStatement } from "@/lib/statementHistory";
 import { getConfiguredTimezone } from "@/lib/timezone";

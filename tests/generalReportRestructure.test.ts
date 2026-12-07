@@ -53,15 +53,21 @@ describe("the conversion policy lives in each party's OWN report (pure)", () => 
 });
 
 // ---------------------------------------------------------------- database (local test DB only)
-const tag = `[test] grr ${Date.now()}`; let ready = false; let userId = "";
+const tag = `[test] grr ${Date.now()}`; let ready = false; let userId = ""; let madeCategory = "";
 const urlOf = () => process.env.DATABASE_URL ?? /^DATABASE_URL\s*=\s*"?([^"\n]+)"?/m.exec(fs.existsSync(path.join(root, ".env")) ? read(".env") : "")?.[1] ?? "";
 before(async () => {
   const url = urlOf(); if (!(/localhost|127\.0\.0\.1/.test(url) && /test/i.test(url))) return; try { await prisma.$queryRaw`SELECT 1`; } catch { return; }
   const role = await prisma.role.findUniqueOrThrow({ where: { key: "super_admin" } });
   const user = await prisma.user.create({ data: { name: `${tag} u`, email: `${tag.replace(/[^a-z0-9]/gi, "")}@test.invalid`, passwordHash: await bcrypt.hash("pw-test-1234", 4), roleId: role.id, allBranches: true } }); userId = user.id;
   token = `${tag}-tok`; await prisma.session.create({ data: { token, userId, expiresAt: new Date(Date.now() + 3_600_000) } }); ready = true;
+  // The cash ledger checks need at least one movement; a freshly seeded database has none.
+  const { getCashLedger } = await import("../lib/metrics");
+  if ((await getCashLedger({})).length === 0) {
+    madeCategory = (await prisma.expenseCategory.create({ data: { name: `${tag} cat` } })).id;
+    await prisma.companyExpense.create({ data: { date: new Date("2026-01-15T00:00:00.000Z"), categoryId: madeCategory, description: tag, currency: "CDF", amount: 1_000, status: "approved" } });
+  }
 });
-after(async () => { M._load = origLoad; if (userId) { await prisma.auditLog.deleteMany({ where: { userId } }).catch(() => {}); await prisma.session.deleteMany({ where: { userId } }).catch(() => {}); await prisma.user.delete({ where: { id: userId } }).catch(() => {}); } await prisma.$disconnect(); });
+after(async () => { M._load = origLoad; if (madeCategory) { await prisma.companyExpense.deleteMany({ where: { categoryId: madeCategory } }); await prisma.expenseCategory.deleteMany({ where: { id: madeCategory } }); } if (userId) { await prisma.auditLog.deleteMany({ where: { userId } }).catch(() => {}); await prisma.session.deleteMany({ where: { userId } }).catch(() => {}); await prisma.user.delete({ where: { id: userId } }).catch(() => {}); } await prisma.$disconnect(); });
 
 describe("the real General Report", () => {
   test("nine categories in order, each row == the figure of its own feature, Variance == Σ displayed rows (no unexplained remainder)", async (t) => {

@@ -7,6 +7,7 @@ import path from "node:path";
 import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
 import { getExpenseCategoryBalances } from "../lib/expenses";
+import { noTestDatabase } from "./testDb";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
@@ -45,6 +46,7 @@ describe("the table (real database)", () => {
     ok = true;
   });
   after(async () => {
+    if (await noTestDatabase()) return;
     await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } }); await prisma.expenseOpeningBalance.deleteMany({ where: { categoryId: catA } });
     await prisma.expenseCategory.deleteMany({ where: { id: { in: [catA, catB].filter(Boolean) } } }); if (branchId) await prisma.branch.delete({ where: { id: branchId } }).catch(() => {});
     await prisma.$disconnect();

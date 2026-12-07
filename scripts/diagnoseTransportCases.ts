@@ -122,4 +122,5 @@ async function main() {
   for (const c of out as Record<string, unknown>[]) { console.log("\n" + "=".repeat(100)); console.log(JSON.stringify(c, null, 2)); }
 }
 
-main().then(() => process.exit(0)).catch((e: unknown) => { console.error(`Diagnostic failed (read-only, nothing was changed): ${e instanceof Error ? e.message : e}`); process.exit(1); });
+// No process.exit() after printing: it cuts off output still waiting in a pipe (the --json report was truncated at 8 KB).
+main().catch((e: unknown) => { console.error(`Diagnostic failed (read-only, nothing was changed): ${e instanceof Error ? e.message : e}`); process.exitCode = 1; }).finally(() => prisma.$disconnect());
