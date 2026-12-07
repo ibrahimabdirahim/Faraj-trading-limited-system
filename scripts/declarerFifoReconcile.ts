@@ -29,7 +29,11 @@ export type FifoOutflow = { key: string; kind: "dispatch" | "adjustment"; date: 
 // rewrite of anything already dispatched. Applied in the replay in order (date, then with the outflows, then creation time): a dispatch dated/created before it keeps the cost it consumed, a later one consumes the new
 // cost. A layer in another currency than the price is converted at the price's own saved rate, and is left untouched when that rate is missing (never today's rate, never invented).
 export type FifoReprice = { id: string; date: Date; createdAt: Date; unitCost: number; currency: string; exchangeRate: number | null };
-export type FifoLayer = FifoInflow & { remaining: number; consumed: number; landedUnitCost: number; repricedAt?: Date };
+// landedRate: the rate saved WITH the new price. It converts the repriced landed cost only (2026-12-07) — the batch's purchase facts keep converting at their own exchangeRate — so a price entered
+// in one currency reads back as exactly that figure even when the batch was bought in the other currency at another rate.
+export type FifoLayer = FifoInflow & { remaining: number; consumed: number; landedUnitCost: number; repricedAt?: Date; landedRate?: number | null };
+// The rate that converts a layer's LANDED cost into the other currency.
+export const landedRateOf = (l: FifoLayer): number | null => l.landedRate ?? l.exchangeRate;
 export type FifoConsumption = { outflowKey: string; outflowKind: FifoOutflow["kind"]; layerKey: string; quantity: number; landedUnitCost: number; currency: string; exchangeRate: number | null; costKnown: boolean };
 export type FifoResult = {
   layers: FifoLayer[]; consumptions: FifoConsumption[];
@@ -53,7 +57,7 @@ export function replayFifo(inflowsIn: FifoInflow[], outflowsIn: FifoOutflow[], r
   const take = (layer: FifoLayer, outflow: FifoOutflow, want: number): number => {
     const q = Math.min(want, layer.remaining); if (q <= 0) return 0;
     layer.remaining -= q; layer.consumed += q;
-    consumptions.push({ outflowKey: outflow.key, outflowKind: outflow.kind, layerKey: layer.key, quantity: q, landedUnitCost: layer.landedUnitCost, currency: layer.currency, exchangeRate: layer.exchangeRate, costKnown: layer.costKnown });
+    consumptions.push({ outflowKey: outflow.key, outflowKind: outflow.kind, layerKey: layer.key, quantity: q, landedUnitCost: layer.landedUnitCost, currency: layer.currency, exchangeRate: landedRateOf(layer), costKnown: layer.costKnown });
     return q;
   };
   for (const ev of events) {
@@ -61,12 +65,14 @@ export function replayFifo(inflowsIn: FifoInflow[], outflowsIn: FifoOutflow[], r
       const r = ev.reprice; const from: DisplayCurrency = r.currency === "USD" ? "USD" : "CDF"; const rate = usableRate(r.exchangeRate);
       for (const layer of layers) {
         if (!(layer.remaining > 0)) continue;
+        // RECORDED AFTER THE CHANGE (2026-12-07, owner rule): a batch not yet in the books when the price was set keeps its own cost — back-dated or dated the same day alike. The RECORDING time decides, never the approval time.
+        if (layer.createdAt.getTime() > r.createdAt.getTime()) continue;
         const own: DisplayCurrency = layer.currency === "USD" ? "USD" : layer.currency === "CDF" ? "CDF" : from;
         // The new price is in the price's currency; a layer held in the other currency is expressed at the price's own saved rate (CDF per USD), and skipped when there is none.
         const price = own === from ? r.unitCost : rate == null ? null : convertOneWay(r.unitCost, from, rate);
         if (price == null) continue;
         // The recorded purchase facts (supplier price, declaration fee, transport) stay as they were; only the landed cost the units are now valued at changes.
-        layer.landedUnitCost = price; layer.costKnown = true; layer.repricedAt = r.date;
+        layer.landedUnitCost = price; layer.costKnown = true; layer.repricedAt = r.date; layer.landedRate = rate;
         if (!layer.currency) layer.currency = r.currency;
       }
     } else if (ev.inflow) {
@@ -110,7 +116,7 @@ export function fifoSlices(result: FifoResult): FifoSlice[] {
     // A repriced layer is valued at its new landed price: the difference to its recorded cost is carried as one adjustment, so supplier price / fee / transport stay the recorded facts.
     if (l.repricedAt) g.adj += l.remaining * l.landedUnitCost - (l.remaining * (l.unitCost + l.declarationFee) + tShare);
     g.lines.push(l.repricedAt
-      ? { quantity: l.remaining, unitCost: l.landedUnitCost, declarationFee: 0, transportCost: 0, currency: l.currency, exchangeRate: l.exchangeRate, source: l.kind === "opening" ? "opening" : "purchase" }
+      ? { quantity: l.remaining, unitCost: l.landedUnitCost, declarationFee: 0, transportCost: 0, currency: l.currency, exchangeRate: landedRateOf(l), source: l.kind === "opening" ? "opening" : "purchase" }
       : { quantity: l.remaining, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: tShare, currency: l.currency, exchangeRate: l.exchangeRate, source: l.kind === "opening" ? "opening" : "purchase" });
     by.set(l.currency, g);
   }

@@ -25,7 +25,7 @@ const dayOf = (d: Date | string) => (typeof d === "string" ? d : `${d.getUTCFull
 export function buildMovementHistory(detail: DeclarerProductStockDetail): MovementRow[] {
   const layerByKey = new Map(detail.layers.map((l) => [l.key, l]));
   const labelOf = (l: DeclarerProductStockDetail["layers"][number]) => (l.kind === "purchase" ? `${l.supplierName}${l.invoiceNumber ? ` · ${l.invoiceNumber}` : ""}` : l.kind === "opening" ? "Opening goods" : "Stock adjustment (+)");
-  const layerCost = (l: DeclarerProductStockDetail["layers"][number]): LayerCost => ({ purchase: l.unitCost, declarationFee: l.declarationFee, transport: l.transportCost, landed: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, originalQuantity: l.originalQuantity, remaining: l.remaining, valueRemaining: l.valueRemaining });
+  const layerCost = (l: DeclarerProductStockDetail["layers"][number]): LayerCost => ({ purchase: l.unitCost, declarationFee: l.declarationFee, transport: l.transportCost, landed: l.landedUnitCost, currency: l.currency, exchangeRate: l.landedRate ?? l.exchangeRate, costKnown: l.costKnown, originalQuantity: l.originalQuantity, remaining: l.remaining, valueRemaining: l.valueRemaining });
   const consumedOf = (list: { layerKey: string; quantity: number; landedUnitCost: number; currency: string }[]): Consumed[] => list.map((c) => {
     const l = layerByKey.get(c.layerKey);
     return { layerKey: c.layerKey, layerDate: l?.date ?? "", layerLabel: l ? labelOf(l) : "", quantity: c.quantity, landedUnitCost: c.landedUnitCost, currency: c.currency, costKnown: l?.costKnown ?? true };

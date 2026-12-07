@@ -80,7 +80,7 @@ export function declarerLayerExtraLabel(r: UnitCostLabelRow, field: "declaration
 // The View All table, the product detail and the downloads show Purchase Unit Price and Landed Unit Cost in the currency selected on the Declarer Stock card — like Stock Value always has.
 // A batch bought in the selected currency is shown exactly as recorded; a batch bought in the OTHER currency is converted at ITS OWN saved exchange rate (the rate saved on its purchase /
 // opening line) — never today's company rate, never an invented one: with no usable saved rate the cell says "—" (cannot be converted). The recorded amounts themselves are never changed.
-export type CostLayerIn = { remaining: number; costKnown: boolean; currency: string; exchangeRate: number | null; fallbackRate?: number | null; unitCost?: number; landedUnitCost: number; declarationFee?: number; transportCost?: number; valueRemaining?: number };
+export type CostLayerIn = { remaining: number; costKnown: boolean; currency: string; exchangeRate: number | null; fallbackRate?: number | null; landedRate?: number | null; unitCost?: number; landedUnitCost: number; declarationFee?: number; transportCost?: number; valueRemaining?: number };
 export type UnitCostRowIn = { unitCost: number; currency: string; mixedCurrency?: boolean; unknownCostQuantity?: number; layers?: CostLayerIn[] };
 // Rate resolution (owner decision 2026-11-17): the layer's SAVED rate always wins; with none, the active Finance → Exchange Rate carried on the layer (fallbackRate) is used and the cell is flagged "*";
 // with neither, null ("—", cannot be converted). Never an external or invented rate, never written back.
@@ -88,6 +88,8 @@ const layerValueIn = (amount: number, from: string, to: CurrencyCode, rate: numb
   convertForReporting(amount, from === "USD" ? "USD" : "CDF", to, rate, fallback ?? null).value; // the ONE reporting conversion (lib/rateResolution.ts): saved rate → Finance fallback → null
 const viaFinance = (l: CostLayerIn, to: CurrencyCode): boolean => l.currency !== to && usableRate(l.exchangeRate) == null && usableRate(l.fallbackRate ?? null) != null;
 const FINANCE_MARK = "*";
+// A layer as its LANDED cost converts: at the rate saved with a set price when there is one (the purchase price itself keeps the purchase's rate).
+const asLanded = <T extends CostLayerIn>(l: T): T => ({ ...l, exchangeRate: l.landedRate ?? l.exchangeRate });
 const sameAmount = (a: number, b: number) => Math.round(a * 1e6) === Math.round(b * 1e6);
 export function declarerPurchasePriceIn(r: UnitCostRowIn, currency: CurrencyCode): { text: string; unavailable: boolean } {
   const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown && l.unitCost != null);
@@ -101,7 +103,7 @@ export function declarerPurchasePriceIn(r: UnitCostRowIn, currency: CurrencyCode
 // The remaining stock's value in the selected currency from its layers: each batch exact in its own currency, another currency's batches at THEIR saved rate; null when any has none.
 export function declarerLayersValueIn(r: UnitCostRowIn, currency: CurrencyCode): number | null {
   let total = 0;
-  for (const l of (r.layers ?? []).filter((x) => x.remaining > 0 && x.costKnown)) { const v = layerValueIn(l.valueRemaining ?? l.remaining * l.landedUnitCost, l.currency, currency, l.exchangeRate, l.fallbackRate); if (v == null) return null; total += v; }
+  for (const l of (r.layers ?? []).filter((x) => x.remaining > 0 && x.costKnown).map(asLanded)) { const v = layerValueIn(l.valueRemaining ?? l.remaining * l.landedUnitCost, l.currency, currency, l.exchangeRate, l.fallbackRate); if (v == null) return null; total += v; }
   return total + 0;
 }
 // Declaration fee / transport per unit of the remaining batches, in the selected currency (same rules; "—" when none applies or a batch cannot be converted).
@@ -115,8 +117,8 @@ export function declarerExtraIn(r: UnitCostRowIn, field: "declarationFee" | "tra
   return (sameAmount(lo, hi) ? unitMoney(lo, currency) : `${unitMoney(lo, currency)} – ${unitMoney(hi, currency)}`) + mark;
 }
 // ---- CURRENT REFERENCE PRICE (2026-11-19) ----
-// What Set New Price sets for a declarer: the latest StockPriceChange (row.priceSet). It is a REFERENCE only — never a batch cost: Purchase Unit Price, Landed Unit Cost and every FIFO layer stay as recorded.
-// Until a reference price has been set the product's reference is its landed unit cost (the figure the row showed before), so the dialog, the table and the detail always agree on ONE "current" figure.
+// What Set New Price sets for a declarer: the latest StockPriceChange (row.priceSet). Since 2026-12-03 it REPRICES the units on hand (lib/declarerFifo.ts) — it stays the "current price" while every unit on hand carries it; the recorded purchase
+// facts never change. A price saved before that rule is a reference only (priceSet.applied === false). With no price set, the product's current figure is its landed unit cost — so the dialog, the table and the detail always agree.
 export type ReferencePriceRow = UnitCostRowIn & { priceSet?: { unitCost: number; currency: string; exchangeRate?: number | null; fallbackRate?: number | null } | null };
 export function declarerReferencePrice(r: Pick<ReferencePriceRow, "unitCost" | "currency" | "priceSet">): { unitCost: number; currency: "CDF" | "USD"; isSet: boolean } {
   const p = r.priceSet;
@@ -136,7 +138,7 @@ export function declarerReferencePriceIn(r: ReferencePriceRow, currency: Currenc
   return { text: lc.text, isSet: false, unavailable: lc.unavailable };
 }
 export function declarerLandedCostIn(r: UnitCostRowIn, currency: CurrencyCode): { text: string; note: string | null; unavailable: boolean } {
-  const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown);
+  const known = (r.layers ?? []).filter((l) => l.remaining > 0 && l.costKnown).map(asLanded);
   const unk = r.unknownCostQuantity ?? 0;
   const unkNote = unk > 0 ? `${fmt(unk)} unit${unk === 1 ? "" : "s"} with no cost source (counted, not valued)` : null;
   // No costed layer: the row's own single figure when it is a real cost; a 0 is an UNKNOWN cost (units with no cost source), never shown as a price (2026-11-18).
@@ -218,7 +220,7 @@ export function buildDeclarerStockExport(opts: {
   const notes = [
     ...(unitPriceConverted ? [`Purchase Unit Price and Landed Unit Cost are shown in ${currency}; batches bought in the other currency are converted at their own saved exchange rate`] : []),
     ...(unitPriceUnavailable > 0 ? [`${unitPriceUnavailable} product${unitPriceUnavailable === 1 ? "" : "s"} have a batch with no saved exchange rate — unit prices shown as —`] : []),
-    "Current Reference Price = the latest Set New Price (a reference only — it never changes Purchase Unit Price, Landed Unit Cost or stock value)",
+    "Current Reference Price = the latest Set New Price while it applies to all units on hand, otherwise the Landed Unit Cost. A price saved before 3 December 2026 is a reference only and is not applied to stock value. Purchase Unit Price keeps the recorded purchase figures",
     ...(refUnset > 0 ? [`${refUnset} product${refUnset === 1 ? "" : "s"} with no Set New Price record — Current Reference Price shows the Landed Unit Cost`] : []),
     ...(refViaFinance > 0 ? [`${refViaFinance} Current Reference Price${refViaFinance === 1 ? "" : "s"} marked * converted at the active Finance exchange rate (no saved rate)`] : []),
     ...(refUnavailable > 0 ? [`${refUnavailable} Current Reference Price${refUnavailable === 1 ? "" : "s"} cannot be converted to ${currency} (no saved or Finance rate) — shown as —`] : []),

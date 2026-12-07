@@ -129,11 +129,16 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz, transfer
     }
   }
 
+  // Every open starts from the saved record (2026-12-07). The component stays mounted in its row, so values abandoned with Cancel, or loaded before the record changed, must never be saved back.
+  const openForm = () => {
+    if (transfer) { setFromId(transfer.fromBranchId); setToId(transfer.toBranchId); setDate(transfer.date); setAmountCdf(transfer.amountCdf ? String(transfer.amountCdf) : ""); setAmountUsd(transfer.amountUsd ? String(transfer.amountUsd) : ""); setExchangeRate(String(transfer.exchangeRate)); setMethod(transfer.method); setReferenceNumber(transfer.referenceNumber); setNotes(transfer.notes); setCharges(transfer.charges ? String(transfer.charges) : ""); setChargesCurrencyPick(transfer.chargesCurrency === "USD" ? "USD" : "CDF"); }
+    setError(null); setOpen(true);
+  };
   return (
     <>
       {editing
-        ? <button className="icon-btn" title="Edit transfer" aria-label="Edit transfer" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
-        : <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Branch to Branch Payment</button>}
+        ? <button className="icon-btn" title="Edit transfer" aria-label="Edit transfer" onClick={openForm}><Icon name="edit" size={15} /></button>
+        : <button className="btn btn-primary" onClick={openForm}><Icon name="plus" className="ico" size={16} />Branch to Branch Payment</button>}
       {open && (
         <FormWorkspace
           icon="transfer"
@@ -160,7 +165,7 @@ export default function RecordBranchToBranchPaymentForm({ branches, tz, transfer
 
           <section className="txf-section">
             <div className="txf-section-head"><h4>Payment Information</h4></div>
-            <PaymentChargesField charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
+            <PaymentChargesField branchPaid charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
             <div className="field-row txf-grid">
               <div className="fg"><label className="field-label">Payment date <span style={{ color: "var(--crit)" }}>*</span></label>
                 <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>

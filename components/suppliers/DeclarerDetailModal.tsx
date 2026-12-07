@@ -148,7 +148,7 @@ export default function DeclarerDetailModal({ declarerId, onClose }: { declarerI
                           (FIFO, 2026-11-16) for this declarer's stock of this product — see
                           getDeclarerStockRows' own comment (lib/declarers.ts). */}
                       <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                        Unit Cost (FIFO — remaining layers): {declarerUnitCostLabel(r).text}/unit{r.mixedCurrency ? <> — stock bought in more than one currency, each layer keeps its own currency and saved rate</> : <> = Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit + Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit{r.transportCost > 0 && <> + Transport Cost: {unitMoney(r.transportCost, r.landedCurrency as "CDF" | "USD")}/unit</>}</>}{declarerUnitCostLabel(r).note ? ` · ${declarerUnitCostLabel(r).note}` : ""}
+                        Unit Cost (FIFO — remaining layers): {declarerUnitCostLabel(r).text}/unit{r.layers.some((l) => l.repriced && l.remaining > 0) ? <> — includes units at a new price set on this stock (purchase records unchanged)</> : r.mixedCurrency ? <> — stock bought in more than one currency, each layer keeps its own currency and saved rate</> : <> = Purchase Cost: {unitMoney(r.supplierPrice, r.landedCurrency as "CDF" | "USD")}/unit + Declaration Fee: {unitMoney(r.declarationFee, r.landedCurrency as "CDF" | "USD")}/unit{r.transportCost > 0 && <> + Transport Cost: {unitMoney(r.transportCost, r.landedCurrency as "CDF" | "USD")}/unit</>}</>}{declarerUnitCostLabel(r).note ? ` · ${declarerUnitCostLabel(r).note}` : ""}
                       </div>
                     </div>
                   ))}

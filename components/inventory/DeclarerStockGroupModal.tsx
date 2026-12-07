@@ -3,7 +3,7 @@ import { makeSortableHeader } from "@/components/shared/SortableHeader";
 import { useSortableRows } from "@/lib/useSortableRows";
 import { useEffect, useState } from "react";
 import { fmt } from "@/lib/format";
-import { declarerPurchasePriceIn, declarerLandedCostIn, declarerReferencePrice } from "@/lib/inventoryExport";
+import { declarerPurchasePriceIn, declarerLandedCostIn, declarerReferencePrice, declarerReferencePriceIn } from "@/lib/inventoryExport";
 import InventoryDownloadMenu from "@/components/inventory/InventoryDownloadMenu";
 import { getDeclarerStockExport } from "@/app/actions";
 import type { CurrencyCode } from "@/lib/currencyOptions";
@@ -88,7 +88,10 @@ export default function DeclarerStockGroupModal({
                   const mark = warn ? <span className="decl-warn" title={warn} aria-label={warn}> ⚠</span> : null;
                   return (
                     <tr key={r.productId}>
-                      <td className="t-name">{r.productName}{r.deficit && <span className="decl-warn" title="More was dispatched than was received"> ⚠</span>}</td>
+                      <td className="t-name">{r.productName}{r.deficit && <span className="decl-warn" title="More was dispatched than was received"> ⚠</span>}
+                        {/* A price saved before 2026-12-03 never repriced the stock: say so on the row, instead of the list silently showing only the old cost. */}
+                        {r.priceSet?.applied === false && <div className="t-sub" style={{ fontSize: 11 }} data-testid="unapplied-price">Set price {declarerReferencePriceIn(r, currency).text} not applied</div>}
+                      </td>
                       <td className="num" data-col="landed-unit-cost">{lc.text}{mark}</td>
                       <td className="num" data-col="balance" style={{ fontWeight: 700, color: r.deficit ? "var(--crit)" : undefined }}>{fmt(r.quantity)} <span className="unit">{r.unit}</span></td>
                       <td className="stock-actions"><div className="stock-actions-inner">
@@ -115,7 +118,7 @@ export default function DeclarerStockGroupModal({
       )}
       {pricing && (
         <SetStockPriceModal scope="declarer" declarerId={group.declarerId} declarerName={group.declarerName} productId={pricing.productId} productName={pricing.productName} unit={pricing.unit}
-          quantity={pricing.quantity} currentUnitCost={declarerReferencePrice(pricing).unitCost} currency={declarerReferencePrice(pricing).currency} priceIsSet={declarerReferencePrice(pricing).isSet} onClose={() => setPricing(null)} />
+          quantity={pricing.quantity} currentUnitCost={declarerReferencePrice(pricing).unitCost} currency={declarerReferencePrice(pricing).currency} priceIsSet={declarerReferencePrice(pricing).isSet} referenceOnly={pricing.priceSet?.applied === false} onClose={() => setPricing(null)} />
       )}
     </div>
   );

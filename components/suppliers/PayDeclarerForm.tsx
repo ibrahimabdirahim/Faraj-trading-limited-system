@@ -122,14 +122,19 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
     }
   }
 
+  // Every open starts from the saved record (2026-12-07). The component stays mounted in its row, so values abandoned with Cancel, or loaded before the record changed, must never be saved back.
+  const openForm = () => {
+    if (payment) { setDeclarerId(payment.declarerId); setDate(payment.date); setAmountUsd(payment.amountUsd ? String(payment.amountUsd) : ""); setAmountCdf(payment.amountCdf ? String(payment.amountCdf) : ""); setExchangeRate(payment.exchangeRate ? String(payment.exchangeRate) : ""); setBranchId(payment.branchId ?? ""); setMethod(payment.method); setReferenceNumber(payment.referenceNumber); setNotes(payment.notes); setPurchaseId(payment.purchaseId ?? ""); setCharges(payment.charges ? String(payment.charges) : ""); setChargesCurrencyPick(payment.chargesCurrency === "USD" ? "USD" : "CDF"); }
+    setError(null); setOpen(true);
+  };
   return (
     <>
       {trigger ? (
-        <span onClick={() => setOpen(true)}>{trigger}</span>
+        <span onClick={openForm}>{trigger}</span>
       ) : editing ? (
-        <button className="icon-btn" title="Edit payment" aria-label="Edit payment" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+        <button className="icon-btn" title="Edit payment" aria-label="Edit payment" onClick={openForm}><Icon name="edit" size={15} /></button>
       ) : (
-        <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Pay declarer</button>
+        <button className="btn btn-primary" onClick={openForm}><Icon name="plus" className="ico" size={16} />Pay declarer</button>
       )}
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -240,7 +245,7 @@ export default function PayDeclarerForm({ declarers, branches, payment, trigger,
                 </div>
               )}
 
-              <PaymentChargesField charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
+              <PaymentChargesField branchPaid={!!branchId && (!payment || editedBranchTreatment(payment, branchId))} charges={charges} onCharges={setCharges} currency={chargesCurrency} onCurrency={setChargesCurrencyPick} currencies={chargeCurrencies} principal={{ cdf: cdfVal, usd: usdVal }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

@@ -37,7 +37,8 @@ export function declarerSourceRates(inputs: { lines: SourcePurchaseLine[]; openi
   for (const c of [...inputs.changes].sort((a, b) => b.date.getTime() - a.date.getTime() || b.createdAt.getTime() - a.createdAt.getTime())) if (!latest.has(c.productId)) latest.set(c.productId, c);
   const after = (productId: string, date: Date, createdAt: Date) => {
     const c = latest.get(productId);
-    return !c || date.getTime() > c.date.getTime() || (date.getTime() === c.date.getTime() && createdAt.getTime() > c.createdAt.getTime());
+    // Stock recorded after the price change was never covered by it, whatever its date (2026-12-07).
+    return !c || date.getTime() > c.date.getTime() || createdAt.getTime() > c.createdAt.getTime();
   };
   const byProduct = new Map<string, LandedCostLine[]>();
   const push = (productId: string, l: LandedCostLine) => byProduct.set(productId, [...(byProduct.get(productId) ?? []), l]);

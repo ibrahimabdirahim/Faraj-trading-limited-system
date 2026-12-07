@@ -238,7 +238,7 @@ describe("source — where each flow's inventory cost actually comes from (no pu
     assert.ok(b.indexOf("getCentralCarryingUnitCosts") < b.indexOf('data: { status: "approved"'), "snapshot before the compare-and-swap");
     assert.doesNotMatch(b, /inventoryUnitCost: (l|input)\.(unitPrice|inventoryUnitCost)|baseCost|lastPurchase/);
     const reader = dist.slice(dist.indexOf("export async function getCentralCarryingUnitCosts("), dist.indexOf("export type LatestPurchasePrice"));
-    assert.match(reader, /getWarehouseStockRowsForWarehouses\(\[central\.id\]\)/); assert.doesNotMatch(reader, /baseCost|lastPurchase|purchaseLine/);
+    assert.match(reader, /getWarehouseStockRowsForWarehouses\(\[central\.id\], movement\)/); assert.doesNotMatch(reader, /baseCost|lastPurchase|purchaseLine/);
     assert.match(read("lib/branchStockValuation.ts"), /never Product\.baseCost/i);
   });
   test("Customer Sale and Supplier Goods Settlement write no cost of their own anywhere — only quantities, under the stock lock; their prices are transaction fields", () => {

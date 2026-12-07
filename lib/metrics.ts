@@ -2563,7 +2563,7 @@ async function branchNetApprovedCash(branchId: string | undefined, dateWhere: { 
 // approved SupplierPayment company-wide, via getSupplierPaymentsTotal), never from a branch's own
 // collected cash. EXCEPT (owner decision 2026-11-29) a BRANCH-PAID Supplier / Declarer payment (affectsBranchBalance): it was paid with this branch's money, so it
 // is subtracted HERE (in its own currency, never converted) and is not in company cash at all (COMPANY_CASH_PAYMENT_WHERE) — each payment leaves exactly one of the two.
-// Payment charges stay a company-cash expense. lib/reports.ts's buildBranchStatement (one
+// A branch-paid payment's charge follows it (a CompanyExpense with paidByBranchId, lib/paymentCharges.ts chargeFunding); every other charge is a company-cash expense. lib/reports.ts's buildBranchStatement (one
 // calendar day) calls this directly and is unaffected by BranchOpeningBalance below — the daily
 // branch statement's own opening figure is deliberately left exactly as it always was.
 export async function branchRunningBalanceBefore(branchId: string, asOf: Date): Promise<{ cdf: number; usd: number }> {

@@ -54,6 +54,9 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   const [drivers, setDrivers] = useState<Awaited<ReturnType<typeof getTransportDriverOptionsAction>> | null>(null);
   const [driverId, setDriverId] = useState("");
   function openEditor() {
+    // Every open starts from the saved payment (2026-12-07): values abandoned with Cancel must never be saved back.
+    if (payment) { setAmount(String(payment.amount)); setDate(payment.date); setMethod(payment.method); setReferenceNumber(payment.referenceNumber); setNotes(payment.notes); setCharges(payment.charges ? String(payment.charges) : ""); setBranchId(payment.branchId ?? ""); }
+    setError(null);
     setOpen(true);
     if (!payment) return;
     setDrivers(null); setDriverId("");
@@ -145,7 +148,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                   <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               <div className="fg" style={{ maxWidth: 140, marginBottom: 10 }}><label className="field-label">Currency</label><input className="field" value={currency} disabled /></div>
-              <PaymentChargesField charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
+              <PaymentChargesField branchPaid={!!branchId} charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>
                   <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>

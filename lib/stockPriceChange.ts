@@ -67,11 +67,12 @@ export async function recordStockPriceChange(input: StockPriceChangeInput, userI
 
   // The current figure, read from the ONE canonical reader of each side (the same number the
   // row the user clicked displays), inside the lock that serialises every writer of that stock.
-  const current = async (): Promise<{ unitCost: number; currency: string; quantity: number }> => {
+  const current = async (): Promise<{ unitCost: number; currency: string; quantity: number; referenceOnly?: boolean }> => {
     if (declarerId) {
       const row = (await getDeclarerStockRows(declarerId)).find((r) => r.productId === product.id);
       // The CURRENT figure of a declarer product: a price saved BEFORE 2026-12-03 is still its reference price (priceSet); a newer one has repriced the layers, so the row's own landed unit cost IS the price — the same figure the dialog and tables display.
-      if (row) { const ref = declarerReferencePrice(row); return { unitCost: ref.unitCost, currency: ref.currency, quantity: row.quantity }; }
+      // referenceOnly: that older figure is not what the stock is valued at, so saving it again is a real change (it applies it).
+      if (row) { const ref = declarerReferencePrice(row); return { unitCost: ref.unitCost, currency: ref.currency, quantity: row.quantity, referenceOnly: ref.isSet && row.priceSet?.applied === false }; }
       return { unitCost: 0, currency: product.currency, quantity: 0 };
     }
     const row = ((await getWarehouseStockRowsForWarehouses([central!.id])).get(central!.id) ?? []).find((r) => r.productId === product.id);
@@ -84,9 +85,10 @@ export async function recordStockPriceChange(input: StockPriceChangeInput, userI
     // price to apply to, so no valuation event is written — never a price over invented stock.
     if (!(now.quantity > 0)) throw new RejectedError(NOTHING_ON_HAND_ERROR);
     if (!same(now.unitCost, Number(input.expectedUnitCost))) throw new RejectedError(STALE_PRICE_ERROR);
-    if (same(now.unitCost, unitCost)) throw new RejectedError("That is already the current price — nothing to change.");
-    const dup = await prisma.stockPriceChange.findFirst({ where: { productId: product.id, declarerId, unitCost, createdAt: { gte: recentSubmitWindow() } }, select: { id: true } });
-    if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
+    if (same(now.unitCost, unitCost) && !now.referenceOnly) throw new RejectedError("That is already the current price — nothing to change.");
+    // A duplicate is a re-send of the LATEST change. An earlier price entered again (100 → 150 → 100) is a new change, not a double submission.
+    const last = await prisma.stockPriceChange.findFirst({ where: { productId: product.id, declarerId, createdAt: { gte: recentSubmitWindow() } }, orderBy: { createdAt: "desc" }, select: { unitCost: true, appliesToStock: true } });
+    if (last && same(last.unitCost, unitCost) && last.appliesToStock === !!declarerId) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
     const row = await prisma.stockPriceChange.create({
       data: {
         productId: product.id, declarerId, unitCost, currency: now.currency, exchangeRate,

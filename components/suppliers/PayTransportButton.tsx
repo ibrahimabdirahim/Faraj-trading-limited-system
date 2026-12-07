@@ -171,7 +171,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
                   ? <select className="field" value={otherCurrency} onChange={(e) => setOtherCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select>
                   : <input className="field" value={obligation ? currency : "—"} disabled title="Fixed to the obligation's own currency" />}</div>
               </div>
-              <PaymentChargesField charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
+              <PaymentChargesField branchPaid={!!branchId} charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
                 <div className="fg"><label className="field-label">Payment Method *</label>

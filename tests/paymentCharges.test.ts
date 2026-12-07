@@ -52,7 +52,9 @@ describe("the forms (source)", () => {
   });
   test("one implementation: only lib/paymentCharges.ts writes the linked expense; every approve/unapprove goes through it", () => {
     const a = read("app/actions.ts");
-    assert.equal((a.match(/syncPaymentChargeExpense\(tx,/g) ?? []).length, 7, "supplier, declarer, transport, driver, branch payment, branch transfer and Give Cash approvals (Give Cash booked its charges at creation until 2026-11-02, when it gained an approval step)");
+    assert.equal((a.match(/syncPaymentChargeExpense\(tx,/g) ?? []).length, 6, "supplier, declarer, transport, driver, branch transfer and Give Cash approvals (Give Cash booked its charges at creation until 2026-11-02, when it gained an approval step)");
+    assert.equal((a.match(/syncCashCollectionCharge\(tx,/g) ?? []).length, 1, "Cash Collection approval, through the shared booking the Daily Report approval also uses");
+    assert.match(read("lib/branchDailyLink.ts"), /syncCashCollectionCharge\(tx,[\s\S]*cancelPaymentChargeExpense\(tx,/);
     assert.equal((a.match(/cancelPaymentChargeExpense\(tx,/g) ?? []).length, 8, "…and their unapprovals + the Give Cash delete");
     assert.doesNotMatch(a, /companyExpense\.create\(\{ data: \{[^}]*sourceType/, "no second creation path");
     assert.match(a, /if \(existing\.sourceType\) return \{ ok: false, error: PAYMENT_CHARGE_MANAGED_ERROR \};/);
@@ -122,10 +124,10 @@ describe("through the real actions (real database)", () => {
   const newTransport = async (amount: number, currency: "CDF" | "USD") => { const t = await prisma.transport.create({ data: { purchaseId, transporterName: "x", amount, currency, date: D("2026-08-01") } }); transports.push(t.id); return t.id; };
 
   // One scenario runner for the four workflows — the SAME assertions prove "once, separate, reversible" for each.
-  type Flow = { name: string; create: (charges: number | undefined, extra?: object) => Promise<{ ok: boolean; id?: string; error?: string }>; approve: (id: string) => Promise<{ ok: boolean }>; unapprove: (id: string) => Promise<{ ok: boolean }>; update: (id: string, charges: number) => Promise<{ ok: boolean; error?: string }>; sourceType: string; principal: { cdf: number; usd: number }; chargeCur: "CDF" | "USD"; date: string; sign?: -1 | 0 | 1 };
+  type Flow = { name: string; create: (charges: number | undefined, extra?: object) => Promise<{ ok: boolean; id?: string; error?: string }>; approve: (id: string) => Promise<{ ok: boolean }>; unapprove: (id: string) => Promise<{ ok: boolean }>; update: (id: string, charges: number) => Promise<{ ok: boolean; error?: string }>; sourceType: string; principal: { cdf: number; usd: number }; chargeCur: "CDF" | "USD"; date: string; sign?: -1 | 0 | 1; branchPaid?: boolean };
   const flows = (): Flow[] => [
-    // This flow has a branch, so the PRINCIPAL is paid with the branch's money and moves no company cash (2026-11-29); the charges are still a company-cash expense.
-    { name: "Supplier payment (CDF + USD)", sourceType: "supplierPayment", principal: { cdf: 0, usd: 0 }, chargeCur: "CDF", date: "2026-09-02",
+    // This flow has a branch, so the PRINCIPAL and (2026-12-07) its CHARGES are both paid with the branch's money: neither moves company cash.
+    { name: "Supplier payment (CDF + USD)", sourceType: "supplierPayment", principal: { cdf: 0, usd: 0 }, chargeCur: "CDF", date: "2026-09-02", branchPaid: true,
       create: (c, x) => A().createSupplierPayment({ supplierId, date: "2026-09-02", amountCdf: 10_000, amountUsd: 4, exchangeRate: 2_500, method: "Bank Transfer", referenceNumber: "REF-S", notes: "", branchId, charges: c, chargesCurrency: "CDF", ...x }) as never,
       approve: (id) => A().approveSupplierPayment(id), unapprove: (id) => A().unapproveSupplierPayment(id),
       update: async (id, c) => { const p = await prisma.supplierPayment.findUniqueOrThrow({ where: { id } }); return A().updateSupplierPayment({ id, version: p.version, supplierId, date: "2026-09-02", amountCdf: 10_000, amountUsd: 4, exchangeRate: 2_500, method: "Bank Transfer", referenceNumber: "REF-S", notes: "", branchId, charges: c, chargesCurrency: "CDF" }); } },
@@ -141,11 +143,11 @@ describe("through the real actions (real database)", () => {
       create: async (c) => A().createTransportPayment({ transportId: await newTransport(100, "USD"), amount: 30, currency: "USD", date: "2026-09-05", method: "Cash", referenceNumber: "REF-TU", charges: c }) as never,
       approve: (id) => A().approveTransportPayment(id), unapprove: (id) => A().unapproveTransportPayment(id),
       update: async (id, c) => { const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id } }); return A().updateTransportPayment({ id, version: p.version, amount: 30, date: "2026-09-05", method: "Cash", referenceNumber: "REF-TU", charges: c }); } },
-    { name: "Branch payment received (CDF + USD)", sourceType: "branchPayment", principal: { cdf: 30_000, usd: 12 }, chargeCur: "CDF", date: "2026-09-11", sign: 1,
+    { name: "Branch payment received (CDF + USD)", sourceType: "branchPayment", principal: { cdf: 30_000, usd: 12 }, chargeCur: "CDF", date: "2026-09-11", sign: 1, branchPaid: true,
       create: (c) => A().createBranchPayment({ branchId, date: "2026-09-11", amountCdf: 30_000, amountUsd: 12, exchangeRate: 2_500, method: "Bank", referenceNumber: "REF-B", notes: "", charges: c, chargesCurrency: "CDF" }) as never,
       approve: (id) => A().approveBranchPayment(id), unapprove: (id) => A().unapproveBranchPayment(id),
       update: async (id, c) => { const p = await prisma.branchPayment.findUniqueOrThrow({ where: { id } }); return A().updateBranchPayment({ id, version: p.version, branchId, date: "2026-09-11", amountCdf: 30_000, amountUsd: 12, exchangeRate: 2_500, method: "Bank", referenceNumber: "REF-B", notes: "", charges: c, chargesCurrency: "CDF" }); } },
-    { name: "Branch-to-branch transfer (USD charges)", sourceType: "branchToBranchPayment", principal: { cdf: 0, usd: 0 }, chargeCur: "USD", date: "2026-09-12", sign: 0,
+    { name: "Branch-to-branch transfer (USD charges)", sourceType: "branchToBranchPayment", principal: { cdf: 0, usd: 0 }, chargeCur: "USD", date: "2026-09-12", sign: 0, branchPaid: true,
       create: (c) => A().createBranchToBranchPayment({ fromBranchId: branchId, toBranchId: branch2Id, date: "2026-09-12", amountCdf: 0, amountUsd: 10, exchangeRate: 2_500, method: "Cash", referenceNumber: "REF-X", notes: "", charges: c, chargesCurrency: "USD" } as never) as never,
       approve: (id) => A().approveBranchToBranchPayment(id), unapprove: (id) => A().unapproveBranchToBranchPayment(id),
       update: async () => { throw new Error("transfers have no edit action"); } },
@@ -191,9 +193,9 @@ describe("through the real actions (real database)", () => {
       assert.deepEqual([e.status, e.currency, e.amount, e.category.name, e.affectsBranchBalance, e.sourceType, e.sourceId], ["approved", f.chargeCur, charge, PAYMENT_CHARGES_CATEGORY, false, f.sourceType, p.id], "linked, approved, General Expense in the charges category");
       assert.equal(fmtDateInput(e.date), f.date, "the payment's date");
       assert.match(e.notes, new RegExp(`REF-`), "the payment's reference is preserved");
-      if (f.sourceType === "supplierPayment") assert.equal(e.branchId, branchId, "the payment's branch is preserved");
+      if (f.branchPaid) assert.equal(e.paidByBranchId, branchId, "the charge is paid by the payment's branch");
       const c1 = await cash();
-      assert.deepEqual({ cdf: c1.cdf - c0.cdf + 0, usd: c1.usd - c0.usd + 0 }, { cdf: (f.sign ?? -1) * f.principal.cdf - (f.chargeCur === "CDF" ? charge : 0) + 0, usd: (f.sign ?? -1) * f.principal.usd - (f.chargeCur === "USD" ? charge : 0) + 0 }, "cash moves by the principal, and falls by the charges on top — once");
+      assert.deepEqual({ cdf: c1.cdf - c0.cdf + 0, usd: c1.usd - c0.usd + 0 }, { cdf: (f.sign ?? -1) * f.principal.cdf - (!f.branchPaid && f.chargeCur === "CDF" ? charge : 0) + 0, usd: (f.sign ?? -1) * f.principal.usd - (!f.branchPaid && f.chargeCur === "USD" ? charge : 0) + 0 }, "cash moves by the principal, and falls by the charges on top — once");
       const exp1 = await expTotal();
       assert.deepEqual({ cdf: exp1.cdf - expBefore.cdf + 0, usd: exp1.usd - expBefore.usd + 0 }, { cdf: f.chargeCur === "CDF" ? charge : 0, usd: f.chargeCur === "USD" ? charge : 0 }, "the Expenses total grows by exactly the charge");
       const cat = (await getExpenseCategoryTotals()).get(e.categoryId)?.find((l) => l.currency === f.chargeCur)?.amount ?? 0;
@@ -202,7 +204,8 @@ describe("through the real actions (real database)", () => {
       // separate ledger lines: the principal row AND a Company Expense row for the charge
       const ledger = await getCashLedger({ from: D(f.date), to: D(`${f.date.slice(0, 8)}${String(Number(f.date.slice(8)) + 1).padStart(2, "0")}`) });
       const chargeLine = ledger.filter((r) => r.type === "Company Expense" && (f.chargeCur === "CDF" ? r.outCdf === charge : r.outUsd === charge));
-      assert.ok(chargeLine.length >= 1, "the charge is its own Cash Flow line");
+      if (f.branchPaid) assert.equal(chargeLine.length, 0, "branch-paid: no company Cash Flow line");
+      else assert.ok(chargeLine.length >= 1, "the charge is its own Cash Flow line");
 
       // ---- retry approval: rejected, nothing doubled
       assert.equal((await f.approve(p.id!)).ok, false);

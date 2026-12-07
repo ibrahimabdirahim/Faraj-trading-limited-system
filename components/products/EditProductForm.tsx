@@ -34,7 +34,7 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
   const currentPrice = declarerPricing
     ? (declarerPricing.quantity > 0 && declarerPricing.unitCost > 0 ? declarerPricing.unitCost : null)
     : v && (v.costed || v.available > 0) && v.unitCost > 0 ? v.unitCost : null;
-  const [f, setF] = useState({
+  const fresh = () => ({
     name: product.name,
     categoryId: product.categoryId ?? categories[0]?.id ?? "",
     price: currentPrice != null ? String(currentPrice) : "",
@@ -46,7 +46,14 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
     openingQuantity: String(product.openingQuantity),
     minimumStock: String(product.minimumStock),
   });
+  const [f, setF] = useState(fresh);
+  // The price the form was OPENED with (2026-12-07). This component stays mounted in its table row through router.refresh(), so form state created at mount kept an old price:
+  // reopening showed it, and saving any other field wrote it back as a "new" price. Every open now starts from the current record, and only a price the user changed from what they saw is sent.
+  const [shownPrice, setShownPrice] = useState(currentPrice);
+  const openForm = () => { setF(fresh()); setShownPrice(currentPrice); setError(null); setOpen(true); };
   const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
+  // The currency the price field is IN (2026-12-07): a declarer's stock carries its own (a USD batch of a CDF product is priced in USD); Central Stock is priced in the product's currency.
+  const priceCurrency = (declarerPricing ? declarerPricing.currency : f.currency) as "CDF" | "USD";
 
   async function save() {
     setError(null);
@@ -56,7 +63,7 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
     // Only an ACTUAL change of the Set New Price field becomes a price event — same validation as
     // the Set New Price dialog; an untouched or re-typed current price sends nothing.
     const typed = f.price.trim();
-    const priceChanged = typed !== "" && parseNum(typed) !== (currentPrice ?? 0);
+    const priceChanged = typed !== "" && parseNum(typed) !== (shownPrice ?? 0);
     if (priceChanged) {
       const priceError = validateNewUnitCost(parseNum(typed));
       if (priceError) { setError(priceError); return; }
@@ -68,9 +75,9 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
         id: product.id, name: f.name.trim(), categoryId: f.categoryId, currency: f.currency, unit, barcode: f.barcode, status: f.status,
         openingQuantity: parseNum(f.openingQuantity),
         minimumStock: parseNum(f.minimumStock),
-        setNewPrice: priceChanged ? { unitCost: parseNum(typed), expectedUnitCost: currentPrice ?? 0, declarerId: declarerPricing?.declarerId ?? null } : null,
+        setNewPrice: priceChanged ? { unitCost: parseNum(typed), expectedUnitCost: shownPrice ?? 0, declarerId: declarerPricing?.declarerId ?? null } : null,
       });
-      if (res.ok) { setOpen(false); toast("Product updated", priceChanged ? `${f.name} · new price ${unitMoney(parseNum(typed), f.currency as "CDF" | "USD")}` : f.name); router.refresh(); }
+      if (res.ok) { setOpen(false); toast("Product updated", priceChanged ? `${f.name} · new price ${unitMoney(parseNum(typed), priceCurrency)}` : f.name); router.refresh(); }
       else setError(res.error ?? "Could not save changes.");
     } catch (err) {
       if (isNextRedirectError(err)) throw err;
@@ -83,7 +90,7 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
 
   return (
     <>
-      <button className="icon-btn" title="Edit product" aria-label="Edit product" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+      <button className="icon-btn" title="Edit product" aria-label="Edit product" onClick={openForm}><Icon name="edit" size={15} /></button>
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
@@ -99,11 +106,11 @@ export default function EditProductForm({ product, categories, tz, declarerPrici
               <div className="field-row"><div className="fg" style={{ flex: 2 }}><label className="field-label">Product name</label><input className="field" value={f.name} onChange={(e) => set("name", e.target.value)} autoFocus /></div>
                 <div className="fg"><label className="field-label">Category</label><select className="field" value={f.categoryId} onChange={(e) => set("categoryId", e.target.value)}>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div></div>
               <div className="field-row">
-                <div className="fg"><label className="field-label" htmlFor="edit-product-set-new-price">Set New Price — {where}</label><div className="cur-input"><span className="pre">{f.currency === "USD" ? "$" : "FC"}</span><input id="edit-product-set-new-price" className="num" inputMode="decimal" value={f.price} onChange={(e) => { set("price", e.target.value); setError(null); }} placeholder={currentPrice != null ? "" : `No ${declarerPricing ? "Declarer Stock" : "Central Stock"} price yet`} /></div>
+                <div className="fg"><label className="field-label" htmlFor="edit-product-set-new-price">Set New Price — {where}</label><div className="cur-input"><span className="pre">{priceCurrency === "USD" ? "$" : "FC"}</span><input id="edit-product-set-new-price" className="num" inputMode="decimal" value={f.price} onChange={(e) => { set("price", e.target.value); setError(null); }} placeholder={currentPrice != null ? "" : `No ${declarerPricing ? "Declarer Stock" : "Central Stock"} price yet`} /></div>
                   <div className="txf-help" style={{ marginTop: 4 }}>
                     {declarerPricing
                       ? (currentPrice != null
-                        ? `Current ${declarerPricing.declarerName} Declarer Stock price: ${unitMoney(currentPrice, declarerPricing.currency)} · ${fmt(declarerPricing.quantity)} ${product.unit} on hand. This updates ${declarerPricing.declarerName}'s Declarer Stock reference price only — each purchase batch keeps its original cost (FIFO), so the stock value does not change. Central Stock is not affected.`
+                        ? `Current ${declarerPricing.declarerName} Declarer Stock price: ${unitMoney(currentPrice, declarerPricing.currency)} · ${fmt(declarerPricing.quantity)} ${product.unit} on hand. A new price values the units on hand now at that price; purchase records, past dispatches and balances keep their own figures. Central Stock is not affected.`
                         : `${declarerPricing.declarerName} holds no stock of this product — a Declarer Stock price can be set once it does. Central Stock is not affected.`)
                       : currentPrice != null && v
                         ? `Current Central Stock price: ${unitMoney(currentPrice, v.currency)} · ${fmt(v.available)} ${product.unit} on hand. Enter a different price to set a new one. This changes Central Stock only — Declarer Stock prices are not affected.`

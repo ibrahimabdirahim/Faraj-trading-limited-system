@@ -293,7 +293,7 @@ describe("wiring (source)", () => {
     const dist = code("lib/distribution.ts"), eng = code("lib/stockCosting.ts"), decl = code("lib/declarers.ts");
     assert.match(dist, /prisma\.stockPriceChange\.findMany\(\{\s*where: \{ declarerId: null \}/);
     assert.match(dist, /quantity: 0, reprice: costFrom\(c\.unitCost, c\.currency, productCurrency, c\.exchangeRate \?\? undefined\), source: "set new price"/);
-    assert.match(eng, /if \(e\.reprice\) \{[\s\S]*s\.unitCost = e\.reprice;[\s\S]*continue;\s*\}\s*if \(!e\.quantity\) continue;/);
+    assert.match(eng, /if \(e\.reprice\) \{[\s\S]*s\.unitCost = price;[\s\S]*continue;\s*\}\s*if \(!e\.quantity\) continue;/);
     assert.equal((eng.match(/e\.reprice/g) ?? []).length >= 2, true);
     assert.match(decl, /prisma\.stockPriceChange\.findMany\(\{ where: \{ declarerId \}, orderBy: \[\{ date: "desc" \}, \{ createdAt: "desc" \}\]/);
     assert.doesNotMatch(decl, /afterChange\(|source: "priceChange" \}\);/, "2026-11-16 FIFO: a declarer price record is loaded for DISPLAY only — no restart line is pushed into any cost pool");

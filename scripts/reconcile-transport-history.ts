@@ -47,7 +47,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   const counts: Record<string, number> = {};
   const note = (check: string, severity: Finding["severity"], detail: string) => findings.push({ check, severity, detail });
 
-  const [transports, purchaseLines, dispatchLines, dispatches, drivers, openings, payments, otherPaymentCount] = await Promise.all([
+  const [transports, purchaseLines, dispatchLines, dispatches, drivers, openings, payments, otherPaymentCount, branchTransport, branchDriver] = await Promise.all([
     prisma.transport.findMany({ select: { id: true, seq: true, purchaseId: true, dispatchId: true, lineAllocated: true, amount: true, currency: true, transporterName: true, dispatch: { select: { status: true } }, payments: { select: { amount: true, status: true } } } }),
     prisma.supplierPurchaseLine.findMany({ select: { purchaseId: true, quantity: true, transportCost: true, purchase: { select: { voidedAt: true } } } }),
     prisma.declarerDispatchLine.findMany({ select: { dispatchId: true, quantity: true, transportCost: true } }),
@@ -56,8 +56,11 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
     prisma.driverOpeningBalance.findMany(),
     prisma.transportPayment.count({ where: { status: "approved" } }),
     prisma.driverPayment.count({ where: { status: "approved" } }), // "Other" driver payments sit in the same Cash Flow entry type
+    // Paid with a branch's money (2026-12-07): moves no company cash, so it has no Cash Flow entry.
+    prisma.transportPayment.count({ where: { status: "approved", affectsBranchBalance: true } }),
+    prisma.driverPayment.count({ where: { status: "approved", affectsBranchBalance: true } }),
   ]);
-  counts.transports = transports.length; counts.transportPayments = payments; counts.otherDriverPayments = otherPaymentCount;
+  counts.transports = transports.length; counts.transportPayments = payments; counts.otherDriverPayments = otherPaymentCount; counts.branchPaidTransportPayments = branchTransport + branchDriver;
   counts.purchaseLines = purchaseLines.length; counts.dispatchLines = dispatchLines.length;
   counts.dispatches = dispatches.length; counts.drivers = drivers.length; counts.driverOpeningBalances = openings.length;
 
@@ -155,7 +158,7 @@ export async function reconcileTransportHistory(): Promise<ReconcileResult> {
   }
   const ledgerTransportPayments = (await getCashLedger({})).filter((e) => e.type === "Transport Payment").length;
   counts.t8CashFlowTransportPaymentEntries = ledgerTransportPayments;
-  if (ledgerTransportPayments !== payments + otherPaymentCount) { t8Mismatch++; note("T8", "error", `Cash Flow has ${ledgerTransportPayments} Transport Payment entries but ${payments} TransportPayment + ${otherPaymentCount} DriverPayment rows exist`); }
+  if (ledgerTransportPayments !== payments + otherPaymentCount - branchTransport - branchDriver) { t8Mismatch++; note("T8", "error", `Cash Flow has ${ledgerTransportPayments} Transport Payment entries but ${payments} TransportPayment + ${otherPaymentCount} DriverPayment rows exist (${branchTransport + branchDriver} of them branch-paid)`); }
   counts.t8TotalsMismatches = t8Mismatch;
 
   // T9 — valuation identities.

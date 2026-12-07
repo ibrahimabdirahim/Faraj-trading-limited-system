@@ -16,11 +16,13 @@ const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 // and asks for the new price in the pool's own currency — the currency is shown, never chosen, and
 // no conversion happens here. The server re-reads the current price under the stock lock and
 // refuses a stale dialog (lib/stockPriceChange.ts); this preview is a courtesy, never the rule.
-export default function SetStockPriceModal({ scope, declarerId, declarerName, productId, productName, unit, quantity, currentUnitCost, currency, priceIsSet = true, onClose }: {
+export default function SetStockPriceModal({ scope, declarerId, declarerName, productId, productName, unit, quantity, currentUnitCost, currency, priceIsSet = true, referenceOnly = false, onClose }: {
   scope: "central" | "declarer"; declarerId?: string; declarerName?: string;
   productId: string; productName: string; unit: string; quantity: number; currentUnitCost: number; currency: "CDF" | "USD";
   // Declarer scope: false = no reference price has been set yet, the current figure is the landed unit cost.
   priceIsSet?: boolean;
+  // The current figure is an older reference price the stock is not valued at: entering it again applies it.
+  referenceOnly?: boolean;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -30,7 +32,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
   const [error, setError] = useState<string | null>(null);
   const next = parseNum(value);
   const inputError = value.trim() ? validateNewUnitCost(next) : null;
-  const unchanged = value.trim() !== "" && !inputError && Math.abs(next - currentUnitCost) <= 1e-9;
+  const unchanged = !referenceOnly && value.trim() !== "" && !inputError && Math.abs(next - currentUnitCost) <= 1e-9;
   const canSave = !busy && value.trim() !== "" && !inputError && !unchanged;
 
   async function save() {
@@ -60,6 +62,7 @@ export default function SetStockPriceModal({ scope, declarerId, declarerName, pr
             <div className="review-line"><span className="rl">{scope === "declarer" ? (priceIsSet ? "Current price" : "Current price (landed cost)") : "Current price"}</span><span className="rv num">{unitMoney(currentUnitCost, currency)}</span></div>
             {scope === "central" && <div className="review-line"><span className="rl">Current stock value</span><span className="rv num">{money(quantity * currentUnitCost, currency)}</span></div>}
           </div>
+          {referenceOnly && <p className="t-sub" style={{ marginTop: 10 }}>This price was saved as a reference only: the stock is still valued at its purchase cost. Enter it again, or a different price, to apply it to the units on hand.</p>}
           <label className="field-label" htmlFor="set-stock-price-value" style={{ marginTop: 14 }}>New price per {unit || "unit"} ({currency})</label>
           <div className="cur-input"><span className="pre">{currency === "USD" ? "$" : "FC"}</span>
             <input id="set-stock-price-value" className="num" inputMode="decimal" placeholder="0" value={value} autoFocus

@@ -27,6 +27,15 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
   const [exchangeRate, setExchangeRate] = useState(String(conversion.exchangeRate));
   const [convertedAmount, setConvertedAmount] = useState(String(conversion.convertedAmount));
   const [notes, setNotes] = useState(conversion.notes);
+  const [convertedTouched, setConvertedTouched] = useState(false);
+
+  // Same suggestion as AddConvertedUsdForm: changing the direction, amount or rate recalculates the converted amount, unless the user has typed one. Without this the old figure was saved against the new amount.
+  function recompute(t: ConversionType, amountStr: string, rateStr: string) {
+    if (convertedTouched) return;
+    const a = parseNum(amountStr), rate = parseNum(rateStr);
+    if (!a || !rate) { setConvertedAmount(""); return; }
+    setConvertedAmount(t === "USD_TO_CDF" ? String(Math.round(a * rate)) : (a / rate).toFixed(2));
+  }
 
   async function save() {
     setError(null);
@@ -49,9 +58,14 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
     }
   }
 
+  // Every open starts from the saved record (2026-12-07). The component stays mounted in its row, so values abandoned with Cancel, or loaded before the record changed, must never be saved back.
+  const openForm = () => {
+    setType(conversion.type); setDate(conversion.date); setAmount(String(conversion.amount)); setExchangeRate(String(conversion.exchangeRate)); setConvertedAmount(String(conversion.convertedAmount)); setNotes(conversion.notes); setConvertedTouched(false);
+    setError(null); setOpen(true);
+  };
   return (
     <>
-      <button className="icon-btn" title="Edit conversion" aria-label="Edit conversion" onClick={() => setOpen(true)}><Icon name="edit" size={15} /></button>
+      <button className="icon-btn" title="Edit conversion" aria-label="Edit conversion" onClick={openForm}><Icon name="edit" size={15} /></button>
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
@@ -68,8 +82,8 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
               <div className="fg" style={{ marginBottom: 16 }}>
                 <label className="field-label">Direction</label>
                 <div className="choice-row">
-                  <div className={`choice ${type === "CDF_TO_USD" ? "sel" : ""}`} onClick={() => setType("CDF_TO_USD")}>CDF → USD</div>
-                  <div className={`choice ${type === "USD_TO_CDF" ? "sel" : ""}`} onClick={() => setType("USD_TO_CDF")}>USD → CDF</div>
+                  <div className={`choice ${type === "CDF_TO_USD" ? "sel" : ""}`} onClick={() => { if (type === "CDF_TO_USD") return; setType("CDF_TO_USD"); setConvertedTouched(false); recompute("CDF_TO_USD", amount, exchangeRate); }}>CDF → USD</div>
+                  <div className={`choice ${type === "USD_TO_CDF" ? "sel" : ""}`} onClick={() => { if (type === "USD_TO_CDF") return; setType("USD_TO_CDF"); setConvertedTouched(false); recompute("USD_TO_CDF", amount, exchangeRate); }}>USD → CDF</div>
                 </div>
               </div>
 
@@ -78,13 +92,13 @@ export default function EditConversionForm({ conversion, tz }: { conversion: Cur
 
               <div className="field-row" style={{ marginBottom: 16 }}>
                 <div className="fg"><label className="field-label">Amount to Convert ({type === "USD_TO_CDF" ? "USD" : "CDF"})</label>
-                  <div className="cur-input"><span className="pre">{type === "USD_TO_CDF" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" /></div></div>
+                  <div className="cur-input"><span className="pre">{type === "USD_TO_CDF" ? "$" : "FC"}</span><input className="num" inputMode="numeric" value={amount} onChange={(e) => { setAmount(e.target.value); recompute(type, e.target.value, exchangeRate); }} placeholder="0" /></div></div>
                 <div className="fg"><label className="field-label">Exchange Rate (FC per $1)</label>
-                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="e.g. 2700" /></div></div>
+                  <div className="cur-input"><span className="pre">FC/$</span><input className="num" inputMode="numeric" value={exchangeRate} onChange={(e) => { setExchangeRate(e.target.value); recompute(type, amount, e.target.value); }} placeholder="e.g. 2700" /></div></div>
               </div>
 
               <div className="fg" style={{ marginBottom: 16 }}><label className="field-label">Converted Amount ({type === "USD_TO_CDF" ? "CDF" : "USD"})</label>
-                <div className="cur-input"><span className="pre">{type === "USD_TO_CDF" ? "FC" : "$"}</span><input className="num" inputMode="numeric" value={convertedAmount} onChange={(e) => setConvertedAmount(e.target.value)} placeholder="0" /></div></div>
+                <div className="cur-input"><span className="pre">{type === "USD_TO_CDF" ? "FC" : "$"}</span><input className="num" inputMode="numeric" value={convertedAmount} onChange={(e) => { setConvertedAmount(e.target.value); setConvertedTouched(true); }} placeholder="0" /></div></div>
 
               <label className="field-label">Notes (optional)</label>
               <textarea className="field" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />

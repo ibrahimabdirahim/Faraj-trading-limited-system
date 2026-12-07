@@ -31,9 +31,10 @@ describe("wiring (source) — one canonical price operation behind Edit Product"
     assert.match(form, /: v && \(v\.costed \|\| v\.available > 0\) && v\.unitCost > 0 \? v\.unitCost : null;/, "without a declarer the seed is the Central price, exactly as before");
     assert.match(form, /price: currentPrice != null \? String\(currentPrice\) : "",/);
     assert.doesNotMatch(form, /baseCost/, "the form never reads or sends Product.baseCost");
-    assert.match(form, /const priceChanged = typed !== "" && parseNum\(typed\) !== \(currentPrice \?\? 0\);/);
+    assert.match(form, /const priceChanged = typed !== "" && parseNum\(typed\) !== \(shownPrice \?\? 0\);/, "compared with the price the form was opened with");
+    assert.match(form, /const openForm = \(\) => \{ setF\(fresh\(\)\); setShownPrice\(currentPrice\);/, "every open starts from the current record, never the state created at mount");
     assert.match(form, /validateNewUnitCost\(parseNum\(typed\)\)/);
-    assert.match(form, /setNewPrice: priceChanged \? \{ unitCost: parseNum\(typed\), expectedUnitCost: currentPrice \?\? 0, declarerId: declarerPricing\?\.declarerId \?\? null \} : null,/);
+    assert.match(form, /setNewPrice: priceChanged \? \{ unitCost: parseNum\(typed\), expectedUnitCost: shownPrice \?\? 0, declarerId: declarerPricing\?\.declarerId \?\? null \} : null,/);
     assert.match(form, /Current Central Stock price: \$\{unitMoney\(currentPrice, v\.currency\)\}/);
     assert.match(form, /Save the currency change first, then set the new price in that currency\./, "a currency change and a price change are never combined");
   });

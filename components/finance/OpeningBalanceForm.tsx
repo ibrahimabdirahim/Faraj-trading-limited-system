@@ -58,9 +58,14 @@ export default function OpeningBalanceForm({ existing, tz }: { existing: Existin
     }
   }
 
+  // Every open starts from the saved record (2026-12-07). The component stays mounted in its row, so values abandoned with Cancel, or loaded before the record changed, must never be saved back.
+  const openForm = () => {
+    if (existing) { setAmountUsd(existing.amountUsd ? String(existing.amountUsd) : ""); setAmountCdf(existing.amountCdf ? String(existing.amountCdf) : ""); setEffectiveDate(existing.effectiveDate); setNotes(existing.notes ?? ""); setRate(existing.exchangeRate ? String(existing.exchangeRate) : ""); }
+    setError(null); setOpen(true);
+  };
   return (
     <>
-      <button className={editing ? "icon-btn" : "btn btn-primary"} title={editing ? "Edit opening balance" : undefined} onClick={() => setOpen(true)}>
+      <button className={editing ? "icon-btn" : "btn btn-primary"} title={editing ? "Edit opening balance" : undefined} onClick={openForm}>
         {editing ? <Icon name="edit" size={15} /> : <><Icon name="plus" className="ico" size={16} />Set Opening Balance</>}
       </button>
       {open && (

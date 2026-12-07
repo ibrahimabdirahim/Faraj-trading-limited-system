@@ -18,7 +18,7 @@
 // purchase cost or a last purchase price: an inflow's cost is whatever the loader attached to
 // THAT event (its own purchase line, its own dispatch snapshot, …).
 
-import { calculateCentralStockPrice } from "./centralStockPrice";
+import { calculateCentralStockPrice, priceAfterSetNewPrice } from "./centralStockPrice";
 
 export type StockUnitCost = { native: number; cdf: number; usd: number };
 
@@ -36,6 +36,8 @@ export type StockCostEvent = {
   // through the same formula; outflows leave at it). Walked in the same date/creation order as
   // every other event. Never an inflow or outflow: `quantity` is 0 and ignored.
   reprice?: StockUnitCost;
+  // When an inflow was RECORDED (ms; never its approval). A Set New Price never reprices stock recorded after it (2026-12-07 owner rule), however that stock is dated.
+  recorded?: number;
   // Where the event came from ("purchase", "declarer dispatch", …) — label only, for the trace.
   source?: string;
   // RATE GAP (2026-10-29): the cost above (or the reprice) needed an exchange rate to be expressed in the other currency and the
@@ -69,23 +71,34 @@ function orderedEvents(events: StockCostEvent[]): StockCostEvent[] {
 function walkMovingAverage(events: StockCostEvent[], onInflow?: (productId: string, step: CentralStockPriceStep) => void): Map<string, MovingAverageCost> {
   const sorted = orderedEvents(events);
   const result = new Map<string, MovingAverageCost>();
+  // Per product, how much of each recorded inflow is still in the pool (outflows leave every part in proportion, as the average itself does) — so a price change can leave later-recorded stock at its own cost.
+  const held = new Map<string, { quantity: number; recorded: number; cost: StockUnitCost }[]>();
   for (const e of sorted) {
     if (e.reprice) {
       // A deliberate price change: the price is SET, not averaged — reported to the trace as a
       // step whose inputs are the stock on hand at that moment and whose result is the new price.
       const s = result.get(e.productId) ?? { quantity: 0, unitCost: { native: 0, cdf: 0, usd: 0 } };
       const onHand = Math.max(0, s.quantity);
+      // The new price covers the units recorded up to the moment it was set. Units recorded later but dated earlier are already in the pool at this point: they keep their own cost.
+      const later = (held.get(e.productId) ?? []).filter((h) => h.recorded > e.order && h.quantity > 0);
+      const laterQuantity = later.reduce((a, h) => a + h.quantity, 0);
+      const kept = Math.min(laterQuantity, onHand);
+      const priced = (k: keyof StockUnitCost) => kept > 0 ? priceAfterSetNewPrice(e.reprice![k], onHand, kept, later.reduce((a, h) => a + h.quantity * h.cost[k], 0) * (kept / laterQuantity)) : e.reprice![k];
+      const price: StockUnitCost = { native: priced("native"), cdf: priced("cdf"), usd: priced("usd") };
       onInflow?.(e.productId, {
         at: e.at, order: e.order, source: e.source ?? "set new price",
         availableQuantity: onHand, availableStockValue: { native: onHand * s.unitCost.native, cdf: onHand * s.unitCost.cdf, usd: onHand * s.unitCost.usd },
-        newQuantity: 0, newUnitCost: e.reprice, newStockValue: { native: 0, cdf: 0, usd: 0 }, price: e.reprice,
+        newQuantity: 0, newUnitCost: e.reprice, newStockValue: { native: 0, cdf: 0, usd: 0 }, price,
       });
-      s.unitCost = e.reprice;
+      s.unitCost = price;
       result.set(e.productId, s);
       continue;
     }
     if (!e.quantity) continue;
     const s = result.get(e.productId) ?? { quantity: 0, unitCost: { native: 0, cdf: 0, usd: 0 } };
+    const parts = held.get(e.productId) ?? [];
+    if (e.quantity < 0) { const share = s.quantity > 0 ? Math.max(0, s.quantity + e.quantity) / s.quantity : 0; for (const h of parts) h.quantity *= share; }
+    else if (e.recorded != null) { parts.push({ quantity: Math.min(e.quantity, Math.max(0, s.quantity + e.quantity)), recorded: e.recorded, cost: e.cost ?? { native: 0, cdf: 0, usd: 0 } }); held.set(e.productId, parts); }
     if (e.quantity > 0) {
       const cost = e.cost ?? { native: 0, cdf: 0, usd: 0 };
       // Nothing on hand (or oversold) — there is no existing value to average against, so the
@@ -133,14 +146,20 @@ export function traceMovingAverageCost(events: StockCostEvent[], productId: stri
 // pool's; outflows leave the average (and its gap) as they found it. Returns, per product, the currencies whose value is unavailable.
 // Pure; never changes any cost. A product with no entry has no gap.
 export function computeMovingAverageGaps(events: StockCostEvent[]): Map<string, RateGap> {
-  const state = new Map<string, { quantity: number; gap: RateGap }>();
+  const state = new Map<string, { quantity: number; gap: RateGap; recorded: { at: number; gap?: RateGap }[] }>();
   for (const e of orderedEvents(events)) {
-    const s = state.get(e.productId) ?? { quantity: 0, gap: { cdf: false, usd: false } };
-    if (e.reprice) { s.gap = { cdf: !!e.gap?.cdf, usd: !!e.gap?.usd }; state.set(e.productId, s); continue; }
+    const s = state.get(e.productId) ?? { quantity: 0, gap: { cdf: false, usd: false }, recorded: [] };
+    if (e.reprice) {
+      // Stock recorded after the price change keeps its own cost, so it keeps its own gap too.
+      const later = s.recorded.filter((r) => r.at > e.order);
+      s.gap = { cdf: !!e.gap?.cdf || later.some((r) => !!r.gap?.cdf), usd: !!e.gap?.usd || later.some((r) => !!r.gap?.usd) }; state.set(e.productId, s); continue;
+    }
     if (!e.quantity) continue;
     if (e.quantity > 0) {
       const onHand = Math.max(0, s.quantity);
       s.gap = onHand > 0 ? { cdf: s.gap.cdf || !!e.gap?.cdf, usd: s.gap.usd || !!e.gap?.usd } : { cdf: !!e.gap?.cdf, usd: !!e.gap?.usd };
+      if (onHand === 0) s.recorded = [];
+      if (e.recorded != null) s.recorded.push({ at: e.recorded, gap: e.gap });
     }
     s.quantity += e.quantity; state.set(e.productId, s);
   }

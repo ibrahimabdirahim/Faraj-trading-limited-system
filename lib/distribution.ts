@@ -492,10 +492,11 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
         productId: true, quantity: true, date: true,
         goodsReceipt: {
           select: {
+            createdAt: true,
             purchases: {
               where: { voidedAt: null },
               select: {
-                currency: true, exchangeRate: true, lines: { select: { productId: true, quantity: true, unitCost: true, transportCost: true } },
+                createdAt: true, currency: true, exchangeRate: true, lines: { select: { productId: true, quantity: true, unitCost: true, transportCost: true } },
                 transports: { where: { lineAllocated: true }, select: { currency: true } },
               },
             },
@@ -598,9 +599,9 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
   };
 
   const events: CentralStockCostEvent[] = [];
-  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost, transport?: StockUnitCost, gap?: RateGap) => {
+  const push = (productId: string | null, quantity: number | null | undefined, date: Date, createdAt: Date | null, source: string, cost?: StockUnitCost, transport?: StockUnitCost, gap?: RateGap, recorded: Date | null = createdAt) => {
     if (!productId || !quantity || !productById.has(productId)) return;
-    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source, ...(quantity > 0 && transport ? { transport } : {}), ...(quantity > 0 ? { gap: cost ? (gap ?? NO_GAP) : catalogGap(productId) } : {}) });
+    events.push({ productId, at: date.getTime(), order: (createdAt ?? date).getTime(), ...(quantity > 0 && recorded ? { recorded: recorded.getTime() } : {}), quantity, cost: quantity > 0 ? (cost ?? catalogCost(productId)) : undefined, source: quantity > 0 && !cost ? `${source} (no cost of its own — catalog base cost)` : source, ...(quantity > 0 && transport ? { transport } : {}), ...(quantity > 0 ? { gap: cost ? (gap ?? NO_GAP) : catalogGap(productId) } : {}) });
   };
 
   for (const p of products) if (p.openingQuantity) events.push({ productId: p.id, at: -Infinity, order: -Infinity, quantity: p.openingQuantity, cost: catalogCost(p.id), source: "opening quantity (catalog base cost)", gap: catalogGap(p.id) });
@@ -623,7 +624,9 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
       const lotPrice = (value: number) => calculateCentralStockPrice({ availableQuantity: 0, availableStockValue: 0, newQuantity: qty, newStockValue: value });
       if (qty > 0) cost = { native: lotPrice(sum.native), cdf: lotPrice(sum.cdf), usd: lotPrice(sum.usd) };
     }
-    push(r.productId, r.quantity, r.date, null, cost ? "goods received (linked purchase price)" : "goods received", cost, undefined, cost ? lotGap : undefined);
+    // RECORDING TIME (2026-12-07): when this stock first entered the books — the receipt, or the linked purchase if that was recorded (and counted) earlier. Never the approval time.
+    const recorded = r.goodsReceipt ? new Date(Math.min(r.goodsReceipt.createdAt.getTime(), ...r.goodsReceipt.purchases.map((p) => p.createdAt.getTime()))) : null;
+    push(r.productId, r.quantity, r.date, null, cost ? "goods received (linked purchase price)" : "goods received", cost, undefined, cost ? lotGap : undefined, recorded);
   }
   for (const r of committed) push(r.productId, r.quantitySent ? -r.quantitySent : 0, r.distribution.date, r.distribution.createdAt, "distribution (out)");
   for (const m of movements) push(m.productId, m.quantity, m.dispatch?.date ?? m.date, m.dispatch?.createdAt ?? null, m.dispatch ? "branch dispatch (out)" : "stock adjustment");
@@ -700,7 +703,8 @@ export async function getCentralStockCostEvents(centralBranchId: string, product
 // replaced an all-time-average-per-source blend (capped at what was left) that drifted as soon as
 // stock was dispatched between two purchases. Historical purchase/dispatch rows are only read,
 // never rewritten. Any other warehouse-type branch still values at Product.baseCost, untouched.
-export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[]): Promise<Map<string, WarehouseStockRow[]>> {
+// `movement`: leave out Set New Price records that do not apply to a movement of that business date and recording time — one made after it was recorded (however late it is approved), or dated after it (a back-dated entry).
+export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: string[], movement?: { date: Date; recordedAt: Date }): Promise<Map<string, WarehouseStockRow[]>> {
   const [stockMaps, products, centralBranch, currentRate] = await Promise.all([
     getWarehouseStockMaps(warehouseBranchIds),
     prisma.product.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, unit: true, baseCost: true, currency: true, openingQuantity: true } }),
@@ -709,7 +713,8 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
   ]);
   const rate = currentRate?.rate ?? null;
   const centralRequested = !!centralBranch && warehouseBranchIds.includes(centralBranch.id);
-  const events = centralRequested ? await getCentralStockCostEvents(centralBranch.id, products, rate) : [];
+  const allEvents = centralRequested ? await getCentralStockCostEvents(centralBranch.id, products, rate) : [];
+  const events = movement ? allEvents.filter((e) => !e.reprice || (e.order <= movement.recordedAt.getTime() && e.at <= movement.date.getTime())) : allEvents;
   const averages = centralRequested ? computeMovingAverageCosts(events) : new Map<string, MovingAverageCost>();
   const gaps = centralRequested ? computeMovingAverageGaps(events) : new Map<string, RateGap>();
   // The SAME events walked once more with only each inflow's dispatch-transport portion as its
@@ -760,11 +765,11 @@ export async function getWarehouseStockRowsForWarehouses(warehouseBranchIds: str
 // inside the dispatch approval's WAREHOUSE_STOCK-locked transaction, so no concurrent approval can
 // change Central between this read and the status flip (Central Stock itself is read from committed
 // rows; the dispatch being approved is still "submitted" and therefore not yet an outflow).
-export async function getCentralCarryingUnitCosts(productIds: string[]): Promise<Map<string, { unitCost: number; currency: string }>> {
+export async function getCentralCarryingUnitCosts(productIds: string[], movement?: { date: Date; recordedAt: Date }): Promise<Map<string, { unitCost: number; currency: string }>> {
   const out = new Map<string, { unitCost: number; currency: string }>();
   const central = await getCentralBranch();
   if (!central || productIds.length === 0) return out;
-  const rows = (await getWarehouseStockRowsForWarehouses([central.id])).get(central.id) ?? [];
+  const rows = (await getWarehouseStockRowsForWarehouses([central.id], movement)).get(central.id) ?? [];
   const wanted = new Set(productIds);
   for (const r of rows) if (wanted.has(r.productId)) out.set(r.productId, { unitCost: r.unitCost, currency: r.costCurrency });
   return out;

@@ -234,7 +234,7 @@ describe("one authoritative calculation", () => {
     // 2026-10-01: the events are loaded once into `events` and walked by the engine twice (landed,
     // and transport-portion-only — see tests/dispatchTransportLandedCost.test.ts); still ONE loader,
     // ONE engine, nothing else pricing.
-    assert.match(src, /const events = centralRequested \? await getCentralStockCostEvents\(centralBranch\.id, products, rate\) : \[\];\n\s+const averages = centralRequested \? computeMovingAverageCosts\(events\) :/);
+    assert.match(src, /const allEvents = centralRequested \? await getCentralStockCostEvents\(centralBranch\.id, products, rate\) : \[\];\n\s+const events = movement \? allEvents\.filter\(\(e\) => !e\.reprice \|\| \(e\.order <= movement\.recordedAt\.getTime\(\) && e\.at <= movement\.date\.getTime\(\)\)\) : allEvents;\n\s+const averages = centralRequested \? computeMovingAverageCosts\(events\) :/);
     assert.doesNotMatch(src, /purchaseQtyRemaining|declarerQtyRemaining|export async function getPurchaseCostByProductBothCurrencies/);
   });
   test("quantity still comes from getWarehouseStockMaps — stock movement rules are untouched", () => {

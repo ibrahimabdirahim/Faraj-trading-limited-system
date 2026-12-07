@@ -214,7 +214,7 @@ describe("reconciliation — the read-only script reports the LOCAL database's i
     const r = await reconcileTransportHistory();
     assert.match(r.database, /localhost|127\.0\.0\.1/, "this is a LOCAL check — production is never reached from here");
     for (const k of ["t1Mismatches", "t2MissingObligations", "t3UnlinkedLineAllocated", "t4Overpaid", "t6LossyPerUnitLines", "t7DriverFoldMismatches", "t8TotalsMismatches", "t9ValuationMismatches"]) assert.equal(r.counts[k], 0, k);
-    assert.equal(r.counts.t8CashFlowTransportPaymentEntries, r.counts.transportPayments + r.counts.otherDriverPayments, "one Cash Flow entry per TransportPayment (and per approved Other driver payment)");
+    assert.equal(r.counts.t8CashFlowTransportPaymentEntries, r.counts.transportPayments + r.counts.otherDriverPayments - r.counts.branchPaidTransportPayments, "one Cash Flow entry per company-paid TransportPayment (and Other driver payment); a branch-paid one moves no company cash");
     // Standalone unlinked obligations (source deleted, SetNull) are WARNINGS for review — the script
     // never deletes or reattaches them; a line-allocated one would be an error and is asserted 0 above.
     for (const f of r.findings.filter((x) => x.check === "T3")) assert.equal(f.severity, "warn");

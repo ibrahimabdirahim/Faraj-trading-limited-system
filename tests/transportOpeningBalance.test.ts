@@ -286,7 +286,8 @@ describe("15/16: cash effect and reversal", () => {
     assert.match(fn, /requirePermission\("suppliers", "delete"\)/);
     assert.match(fn, /verifyOwnPassword\(user, password\)/);
     assert.match(fn, /tx\.transportPayment\.deleteMany\(\{ where: \{ id, locked: false \} \}\)/, "2026-10-01: only an unlocked (pending) payment can be deleted (2026-12-03: inside the transaction that also removes its cancelled charge row)");
-    assert.match(fn, /tx\.companyExpense\.deleteMany\(\{ where: \{ sourceType: "transportPayment", sourceId: id, status: "cancelled" \} \}\)/, "no orphaned charge row is left behind");
+    assert.match(fn, /removeCancelledChargeExpense\(tx, "transportPayment", id\)/, "no orphaned charge row is left behind"); // the one shared helper (2026-12-07)
+    assert.match(read("lib/paymentCharges.ts"), /tx\.companyExpense\.deleteMany\(\{ where: \{ sourceType, sourceId, status: "cancelled" \} \}\)/);
     assert.match(fn, /audit\(user\.id, "delete", "TransportPayment",/);
     assert.doesNotMatch(fn, /Math\.abs\(/);
   });

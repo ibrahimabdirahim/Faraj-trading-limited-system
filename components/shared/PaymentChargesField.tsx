@@ -6,10 +6,12 @@ import { CHARGES_PLACEHOLDER, cashOutByCurrency, type ChargeCurrency } from "@/l
 // payment's own currency (a choice only when the payment itself spans both). When a charge is entered it shows, BEFORE the user confirms, what will leave
 // cash: payment + charges = total, per currency — and says the charge is booked as its own expense at approval. Presentation only: the amount is
 // validated and recorded by the server (lib/paymentCharges.ts); nothing is converted here.
-export default function PaymentChargesField({ charges, onCharges, currency, onCurrency, currencies, principal }: {
+export default function PaymentChargesField({ charges, onCharges, currency, onCurrency, currencies, principal, branchPaid }: {
   charges: string; onCharges: (v: string) => void;
   currency: ChargeCurrency; onCurrency?: (c: ChargeCurrency) => void; currencies: ChargeCurrency[];
   principal: { cdf: number; usd: number };
+  // The payment is made with a branch's own money: payment and charge both come from it, so the total is not company "cash out".
+  branchPaid?: boolean;
 }) {
   const value = Number(String(charges).replace(/[^0-9.]/g, "")) || 0;
   const out = cashOutByCurrency(principal, value, currency);
@@ -29,8 +31,8 @@ export default function PaymentChargesField({ charges, onCharges, currency, onCu
       {value > 0 && (
         <div className="review-block" style={{ margin: "8px 0 0" }} data-charges-review>
           <div className="review-line"><span className="rl">Charges</span><span className="rv num" style={{ fontWeight: 700 }}>{money(value, currency)}</span></div>
-          {out.cdf > 0 && <div className="review-line"><span className="rl">Total cash out (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{money(out.cdf, "CDF")}</span></div>}
-          {out.usd > 0 && <div className="review-line"><span className="rl">Total cash out (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{money(out.usd, "USD")}</span></div>}
+          {out.cdf > 0 && <div className="review-line"><span className="rl">{branchPaid ? "Total from branch money" : "Total cash out"} (CDF)</span><span className="rv num" style={{ fontWeight: 700 }}>{money(out.cdf, "CDF")}</span></div>}
+          {out.usd > 0 && <div className="review-line"><span className="rl">{branchPaid ? "Total from branch money" : "Total cash out"} (USD)</span><span className="rv num" style={{ fontWeight: 700 }}>{money(out.usd, "USD")}</span></div>}
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import { syncCashCollectionCharge, cancelPaymentChargeExpense } from "./paymentCharges";
 import { validRate, getActiveFinanceRate } from "./rateResolution";
 import type { Prisma } from "@prisma/client";
 import { parseBusinessDate } from "./format";
@@ -127,16 +128,15 @@ export async function recomputeLinkedDailyReportTotals(tx: Tx, dailyReportId: st
 // record is not a second user-facing approval surface (see this file's own header comment and
 // the "do not introduce a second approval permission system" requirement this satisfies).
 export async function syncApprovalToLinkedPayments(tx: Tx, dailyReportId: string, approved: boolean, userId: string): Promise<void> {
-  if (approved) {
-    await tx.branchPayment.updateMany({
-      where: { dailyReportId, status: "pending" },
-      data: { status: "approved", locked: true, approvedById: userId, approvedAt: new Date() },
+  // A payment approved or reversed through its report books or cancels its charge exactly as its own approval does (2026-12-07).
+  const rows = await tx.branchPayment.findMany({ where: { dailyReportId, status: approved ? "pending" : "approved" }, include: { branch: { select: { name: true } } } });
+  for (const row of rows) {
+    await tx.branchPayment.update({
+      where: { id: row.id },
+      data: approved ? { status: "approved", locked: true, approvedById: userId, approvedAt: new Date() } : { status: "pending", locked: false, approvedById: null, approvedAt: null },
     });
-  } else {
-    await tx.branchPayment.updateMany({
-      where: { dailyReportId, status: "approved" },
-      data: { status: "pending", locked: false, approvedById: null, approvedAt: null },
-    });
+    if (approved) await syncCashCollectionCharge(tx, row, row.branch.name, userId);
+    else await cancelPaymentChargeExpense(tx, "branchPayment", row.id, userId);
   }
 }
 

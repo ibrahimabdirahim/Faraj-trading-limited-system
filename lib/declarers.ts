@@ -424,6 +424,8 @@ export type DeclarerLayerView = {
   key: string; kind: "purchase" | "opening" | "adjustment"; date: string; supplierName: string; invoiceNumber: string; purchaseId: string | null; purchaseLineId: string | null;
   originalQuantity: number; remaining: number; consumed: number;
   unitCost: number; declarationFee: number; transportCost: number; landedUnitCost: number; currency: string; exchangeRate: number | null; costKnown: boolean; valueRemaining: number;
+  // Set New Price (2026-12-07): whether the units are now valued at a set price, and the rate saved with it (converts landedUnitCost / valueRemaining only).
+  repriced?: boolean; landedRate?: number | null;
   // The active Finance → Exchange Rate when the row was loaded (2026-11-17 owner rule): used by the View All / detail / download unit prices ONLY for a layer with no saved rate (flagged there), never written back.
   fallbackRate?: number | null;
 };
@@ -456,7 +458,8 @@ export type DeclarerStockRow = {
   layers: DeclarerLayerView[]; unknownCostQuantity: number; deficitQuantity: number;
   // Set New Price (2026-10-07): the latest StockPriceChange for this declarer+product — DISPLAY ONLY since 2026-11-16: it no longer restarts the cost pool or alters any layer's historical cost.
   // exchangeRate = the company rate saved WITH the price record (null when none was set that day); fallbackRate = the active Finance rate now (display conversion only, flagged "*").
-  priceSet: { unitCost: number; currency: string; date: string; quantity: number; exchangeRate?: number | null; fallbackRate?: number | null } | null;
+  // applied = false: saved before 2026-12-03, a reference figure the stock is NOT valued at (saving it again applies it).
+  priceSet: { unitCost: number; currency: string; date: string; quantity: number; exchangeRate?: number | null; fallbackRate?: number | null; applied?: boolean } | null;
 };
 
 // The raw, immutable facts a declarer's FIFO replay is made of — loaded once, in one batch of queries, for any number of declarers. Keyed "declarerId|productId".
@@ -525,7 +528,7 @@ export function declarerLayerViews(result: FifoResult, onlyRemaining = true, fal
   return result.layers.filter((l) => (onlyRemaining ? l.remaining > 0 : true)).map((l) => ({
     key: l.key, kind: l.kind, date: fmtDateInput(l.date), supplierName: l.refs.supplierName ?? "", invoiceNumber: l.refs.invoiceNumber ?? "", purchaseId: l.refs.purchaseId ?? null, purchaseLineId: l.refs.purchaseLineId ?? null,
     originalQuantity: l.quantity, remaining: l.remaining, consumed: l.consumed, unitCost: l.unitCost, declarationFee: l.declarationFee, transportCost: l.quantity > 0 ? l.transportCost / l.quantity : 0,
-    landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, valueRemaining: layerRemainingValue(l), fallbackRate,
+    landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, valueRemaining: layerRemainingValue(l), fallbackRate, repriced: !!l.repricedAt, landedRate: l.landedRate ?? null,
   }));
 }
 
@@ -596,7 +599,7 @@ export async function getDeclarerStockRows(declarerId: string): Promise<Declarer
     // A price saved before 2026-12-03 is a reference only. A newer one (appliesToStock) has repriced the layers, so it is still "the price set" only while EVERY unit on hand carries it — a later purchase has its
     // own cost, and then the row's own landed cost is the one honest figure.
     const stillSet = !!c && (!c.appliesToStock || replay.layers.filter((l) => l.remaining > 0).every((l) => l.repricedAt));
-    const row = declarerStockRowFromFifo(productId, productById.get(productId), replay, rate, c && stillSet ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity, exchangeRate: c.exchangeRate ?? null, fallbackRate: rate } : null);
+    const row = declarerStockRowFromFifo(productId, productById.get(productId), replay, rate, c && stillSet ? { unitCost: c.unitCost, currency: c.currency, date: fmtDateInput(c.date), quantity: c.quantity, exchangeRate: c.exchangeRate ?? null, fallbackRate: rate, applied: c.appliesToStock } : null);
     if (row) rows.push(row);
   }
   return rows.sort((a, b) => a.productName.localeCompare(b.productName));
@@ -632,7 +635,7 @@ export type DeclarerStockOption = { productId: string; productName: string; unit
 // function's normal `quantity > 0` filter) or being estimated from nothing.
 export async function getDeclarerStockOptions(declarerId: string, includeProductIds: string[] = []): Promise<DeclarerStockOption[]> {
   const rows = await getDeclarerStockRows(declarerId);
-  const drawable = (r: DeclarerStockRow): FifoDrawable[] => r.layers.filter((l) => l.remaining > 0).map((l) => ({ key: l.key, remaining: l.remaining, landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.exchangeRate, costKnown: l.costKnown, purchaseUnitCost: l.unitCost }));
+  const drawable = (r: DeclarerStockRow): FifoDrawable[] => r.layers.filter((l) => l.remaining > 0).map((l) => ({ key: l.key, remaining: l.remaining, landedUnitCost: l.landedUnitCost, currency: l.currency, exchangeRate: l.landedRate ?? l.exchangeRate, costKnown: l.costKnown, purchaseUnitCost: l.unitCost }));
   const asOption = (r: DeclarerStockRow): DeclarerStockOption => { const layers = drawable(r); const next = layers.find((l) => l.costKnown) ?? layers[0]; return { productId: r.productId, productName: r.productName, unit: r.unit, available: r.quantity, landedCost: next?.landedUnitCost ?? r.landedCost, currency: next?.currency || r.landedCurrency, layers }; };
   const options = rows.filter((r) => r.quantity > 0).map(asOption);
   const missing = includeProductIds.filter((id) => !options.some((o) => o.productId === id));

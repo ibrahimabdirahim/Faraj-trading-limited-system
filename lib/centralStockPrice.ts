@@ -42,3 +42,8 @@ export function calculateCentralStockPrice({ availableQuantity, availableStockVa
   const price = (availableStockValue + newStockValue) / totalQuantity;
   return Number.isFinite(price) ? price : currentPrice;
 }
+
+// SET NEW PRICE with later-recorded stock already in the pool (2026-12-07): `newPrice` covers the units on hand except `keptQuantity`, which stays at its own value. The same formula above, never a second one.
+export function priceAfterSetNewPrice(newPrice: number, onHand: number, keptQuantity: number, keptValue: number): number {
+  return calculateCentralStockPrice({ availableQuantity: onHand - keptQuantity, availableStockValue: (onHand - keptQuantity) * newPrice, newQuantity: keptQuantity, newStockValue: keptValue, currentPrice: newPrice });
+}
