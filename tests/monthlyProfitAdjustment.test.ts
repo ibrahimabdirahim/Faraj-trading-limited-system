@@ -534,12 +534,15 @@ describe("E. Real database — bulk/per-branch application, isolation, chain, du
         await tx.branchProfitAdjustment.createMany({ data });
         return "created";
       });
+      // Open the 12 connections first: a connection slow to OPEN would exceed Prisma's 2 s transaction start limit (P2028) and measure the machine, not the duplicate protection.
+      await Promise.all(Array.from({ length: 12 }, () => prisma.$executeRaw`SELECT pg_sleep(0.05)`));
       const results = await Promise.allSettled(Array.from({ length: 12 }, attempt));
       const created = results.filter((r) => r.status === "fulfilled" && r.value === "created").length;
       const replayed = results.filter((r) => r.status === "fulfilled" && r.value === "replayed").length;
       const p2002 = results.filter((r) => r.status === "rejected" && r.reason instanceof Prisma.PrismaClientKnownRequestError && r.reason.code === "P2002").length;
       assert.equal(created, 1, `exactly one creator (${JSON.stringify(results.map((r) => r.status === "fulfilled" ? r.value : String((r as PromiseRejectedResult).reason?.code ?? r)))})`);
-      assert.equal(created + replayed + p2002, 12);
+      const other = results.flatMap((r) => (r.status === "rejected" && !(r.reason instanceof Prisma.PrismaClientKnownRequestError && r.reason.code === "P2002") ? [`${r.reason?.code ?? r.reason?.name}: ${String(r.reason?.message).split("\n").pop()}`] : []));
+      assert.equal(created + replayed + p2002, 12, `unexpected rejections: ${JSON.stringify(other)}`);
       assert.equal(await prisma.branchProfitAdjustment.count({ where: { batchId: batch } }), 3, "one row per branch, never duplicated");
       assert.equal((await getBranchMonthlyPerformance(9, 2026, fx.branchIds)).every((r) => r.adjustmentCount === 1 && r.adjustmentCdf === -10_000_000), true);
     } finally { await cleanup(fx); }
