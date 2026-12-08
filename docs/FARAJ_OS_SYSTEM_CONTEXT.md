@@ -1313,3 +1313,12 @@ The Declarer Statement and every Declarer balance (list, detail, as-of, dashboar
 - **Read-only reports:** `scripts/auditDeclaredStockPricesReadonly.ts`, `scripts/auditBranchPaidChargesReadonly.ts`, `scripts/reconcileFinancialReportsReadonly.ts`.
 - `scripts/declarerFifoReconcile.ts` keeps its verbatim copy of the engine.
 - Tests: `tests/branchPaidPaymentCharges.test.ts`, `tests/declarerStockPriceDisplay.test.ts`, `tests/paymentFormMatrix.test.ts`.
+
+## Transport and driver payment exchange rate (2026-12-08) — supersedes the 2026-12-03 "no stored rate" text above
+
+- **Saved on the payment.** `TransportPayment.exchangeRate` and `DriverPayment.exchangeRate` (CDF per 1 USD, nullable; migration `20261208090000_transport_payment_exchange_rate`). Nothing is back-filled.
+- **Source.** The active Finance → Exchange Rate (`getActiveFinanceRate`). Forms prefill it (`components/suppliers/TransportRateField.tsx`) and, like the other payment forms, allow it to be typed over by whoever may record the payment; the audit line names a differing rate. A new payment with no rate available is refused. An edit that sends no rate keeps the saved one (or none). Approval never sets or changes it.
+- **Branch-paid.** With a saved rate the payment and its charge reduce BOTH currency views of the branch (the Supplier / Declarer / General Expense rule). Without one, only the recorded currency, as before. Company cash always moves only the recorded currency.
+- **Valuation.** Approved CDF "Other" driver payments are valued at their own rate (`valueOtherPayments`, lib/transport.ts). An obligation's outstanding is still valued at its SOURCE rate; payment rates do not revalue it.
+- **Display.** `lib/transportRate.ts` is the one formatter: "Not recorded" / "Not available" for a payment without a rate. The Transport Report stays obligations-only.
+- **Old rows.** `scripts/auditTransportPaymentRatesReadonly.ts` lists them (read only). A back-fill needs separate owner approval.
