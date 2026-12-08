@@ -64,8 +64,8 @@ export function negativeAndCompositeCellHooks(doc: jsPDF, numericCols: number[])
   };
 }
 
-// The built-in PDF font has no "→" glyph (it printed as a garbled letter-spaced character): say "to" in the PDF only.
-const pdfSafe = (t: string) => t.replace(/\s*→\s*/g, " to ");
+// The built-in PDF font has no "→" or "≈" glyph (each printed the whole line as garbled letter-spaced characters): say "to" and "~" in the PDF only.
+const pdfSafe = (t: string) => t.replace(/\s*→\s*/g, " to ").replace(/≈/g, "~");
 
 const HEADER_H = 34;
 const META_H = 26;

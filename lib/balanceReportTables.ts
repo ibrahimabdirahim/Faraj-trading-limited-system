@@ -48,6 +48,11 @@ export function unconvertedCdfNote(rows: { name: string; unconvertedCdf: number 
   return ` — CDF with no stored exchange rate (in the CDF column only, not converted to USD in this report): ${list}${estimate}`;
 }
 
+// The "Period" a printed balance report shows. Set explicitly: read off the end of the subtitle it picked up the footnote. The exports print no subtitle, so the sign legend travels with the period.
+export async function balancePeriodLabel(ranged: { from: Date; to: Date } | undefined, legend: string): Promise<string> {
+  return `${ranged ? rangeLabel(ranged.from, ranged.to) : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} (${legend})`;
+}
+
 export async function outstandingBalanceTable(filters: ReportFilters): Promise<ReportTableBase> {
   // A selected period (the General Report's View passes it): the balance AS OF the period's last day — the same getSupplierBalancesAsOf the General Report row uses. No period: the live balance.
   const ranged = filters.from && filters.to ? { from: filters.from, to: filters.to } : undefined;
@@ -59,6 +64,7 @@ export async function outstandingBalanceTable(filters: ReportFilters): Promise<R
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "outstanding-balance", title: "Outstanding Balance Report",
+    periodLabel: await balancePeriodLabel(ranged, "Negative = Faraj owes the supplier"),
     subtitle: `${ranged ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period` : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} — Negative = Faraj owes the supplier${unconvertedCdfNote(balances, financeRate)}`,
     ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
@@ -95,6 +101,7 @@ export async function customerBalanceTable(filters: ReportFilters): Promise<Repo
   const totals: (string | number)[] = ["Total", fmtUsdCell(totalUsd), fmtCdfCell(totalCdf)];
   return {
     slug: "customer-balance", title: "Customer Balance Report",
+    periodLabel: await balancePeriodLabel(ranged, "Positive = customer owes Faraj, Negative = Faraj owes the customer"),
     subtitle: `${ranged ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period` : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} — Positive = customer owes Faraj, Negative = Faraj owes the customer${unconvertedCdfNote(balances, financeRate)}`,
     ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
@@ -140,6 +147,7 @@ export async function branchSettlementTable(filters: ReportFilters): Promise<Rep
     : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Positive = branch owes Faraj, Negative = Faraj owes the branch`) + unconvertedCdfNote(balances, financeRate);
   return {
     slug: "branch-settlement", title: "Branch Settlement Report",
+    periodLabel: await balancePeriodLabel(ranged, `Positive = branch owes Faraj, Negative = Faraj owes the branch${filters.includeInactive ? "; includes inactive branches" : ""}`),
     subtitle: filters.includeInactive ? `${baseSubtitle} (includes inactive branches)` : baseSubtitle,
     ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],

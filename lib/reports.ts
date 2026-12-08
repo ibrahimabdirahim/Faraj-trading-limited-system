@@ -11,6 +11,7 @@ import { getConfiguredTimezone, formatLocalDateStamp, civilTimeInZone } from "./
 import { applyCurrencySettlementDirection, type SettlementDirection } from "./currencySettlementMath";
 import { isSupplierReceiveCash, supplierPaymentAccountSign } from "./accountSigns";
 import { outstandingBalanceTable, customerBalanceTable, branchSettlementTable, rangeLabel, unconvertedCdfNote } from "./balanceReportTables";
+import { balancePeriodLabel } from "./balanceReportTables";
 import { getManagementSummary, getGeneralReportUsd } from "./managementSummary";
 import { cashAtHandUsd, cashAtHandNote } from "./cashAtHand";
 import { describeGeneralReportScope, generalReportBasisNote, generalReportFilenamePeriod, unconvertedEntries, GENERAL_REPORT_PERIOD_ERRORS } from "./generalReportPeriod";
@@ -326,7 +327,8 @@ export type ReportTable = {
 // let a builder that defaults its own date range (e.g. "this month" when no filter is given)
 // tell getReportTable what range it actually used, so the Summary section is scoped to match
 // rather than falling back to the raw (absent) filters and reporting all-time totals instead.
-export type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod" | "summary"> & { resolvedFrom?: Date; resolvedTo?: Date };
+// periodLabel: set by a builder whose subtitle does not END with its period (explanations or footnotes follow it).
+export type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod" | "summary"> & { resolvedFrom?: Date; resolvedTo?: Date; periodLabel?: string };
 
 // A short, readable per-generation document number — not stored, these are regenerated live
 // documents rather than persisted numbered records (same "compute, don't store" philosophy as
@@ -763,6 +765,8 @@ async function centralStockTable(filters: ReportFilters): Promise<ReportTableBas
 
   return {
     slug: "central-stock", title: "Central Stock Report",
+    periodLabel: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`,
+    ...(unvaluedNote ? { notes: [unvaluedNote] } : {}),
     subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Landed valuation, at inventory cost: Goods Value (supplier price + declaration fee + purchase transport) + Declarer Dispatch Transport (FC stock converted at its own purchase's historical exchange rate where applicable)${unvaluedNote ? ` — ${unvaluedNote}` : ""}`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2, 3, 4, 5, 6, 7],
   };
@@ -817,6 +821,8 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
   ];
   return {
     slug: "declarer-stock", title: "Declarer Stock Report",
+    periodLabel: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} (live current stock position, not a period-end snapshot)`,
+    ...(notes.length ? { notes } : {}),
     subtitle: `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))} — Valuation, per declarer (${groups.length} declarer${groups.length === 1 ? "" : "s"}, ${productIds.size} product${productIds.size === 1 ? "" : "s"}) — same valuation as Inventory → Declarer Stock (live current stock position, not a period-end snapshot)${notes.length ? ` · ${notes.join(" · ")}` : ""}`,
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
   };
@@ -1666,6 +1672,7 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
   ].join("");
   return {
     slug: "company-expense", title: "Expenses Report",
+    periodLabel: reportingPeriodFromSubtitle(unboundedSubtitle(section.title, from, to, defaulted)),
     subtitle: unboundedSubtitle(section.title, from, to, defaulted) + noRateNote,
     ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
     tableCaption: section.title, generatedAt: new Date(), columns: section.columns, rows: section.rows, totals: section.totals, numericCols: section.numericCols,
@@ -1772,6 +1779,7 @@ async function cashTable(filters: ReportFilters): Promise<ReportTableBase> {
       : `${CASH_REPORT_CUSTOM_LABEL} — ${rangeLabel(labelFrom, to)} (${CASH_REPORT_CUSTOM_NOTE})`;
   return {
     slug: "cash", title: "Faraj Cash Flow", subtitle,
+    ...(isCanonical ? { periodLabel: `Cash Window ${rangeLabel(labelFrom, to)} (${CASH_REPORT_CURRENT_LABEL})` } : {}),
     // A CSV has no heading, so the balances / unconverted-CDF information also travels as a Note row (the other outputs carry it in the subtitle).
     ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, totals, numericCols: [2, 3, 4, 5, 6, 7],
@@ -1799,6 +1807,7 @@ async function declarerBalanceTable(filters: ReportFilters): Promise<ReportTable
   const totals: (string | number)[] = ["Total", rows.reduce((a, r) => a + (Number(r[1]) || 0), 0), rows.reduce((a, r) => a + (Number(r[2]) || 0), 0)];
   return {
     slug: "declarer-balance", title: "Declarer Balance Report",
+    periodLabel: await balancePeriodLabel(ranged, "Negative = Declarer owes us, Positive = We owe Declarer"),
     subtitle: `${ranged ? `${rangeLabel(ranged.from, ranged.to)} — Closing balance for the period` : `As of ${fmtDate(startOfToday(await getConfiguredTimezone()))}`} — Negative = Declarer owes us, Positive = We owe Declarer${unconvertedCdfNote(balances, financeRate)}`,
     ...(unconvertedCdfNote(balances, financeRate) ? { notes: [unconvertedCdfNote(balances, financeRate).replace(/^ — /, "")] } : {}),
     generatedAt: new Date(), columns, rows, rowIds, totals, numericCols: [1, 2],
@@ -2240,7 +2249,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
   const [documentNo, reportingPeriod, summary, statusCounts] = await Promise.all([
     getConfiguredTimezone().then((tz) => documentNumber(slug, tz)),
-    Promise.resolve(reportingPeriodFromSubtitle(table.subtitle)),
+    Promise.resolve(table.periodLabel ?? reportingPeriodFromSubtitle(table.subtitle)),
     getReportSummaryMetrics(summaryFilters),
     summaryFilters.from && summaryFilters.to ? getMissingReportsSummary(summaryFilters.from, summaryFilters.to, filters.branchId, filters.branchIds) : Promise.resolve(undefined),
   ]);
