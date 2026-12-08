@@ -70,6 +70,7 @@ import { recordStockPriceChange, type StockPriceChangeInput } from "@/lib/stockP
 import { PROFIT_ADJUSTMENT_TYPES, PROFIT_ADJUSTMENT_TYPE_LABELS, signedAdjustmentAmount, type ProfitAdjustmentType } from "@/lib/profitAdjustmentMath";
 import { MONTH_NAMES } from "@/lib/branchPerformanceReport";
 import { getCurrentExchangeRate } from "@/lib/currencySettlement";
+import { NO_FINANCE_RATE_ERROR, INVALID_RATE_ERROR } from "@/lib/transportRate";
 import { validRate, getActiveFinanceRate } from "@/lib/rateResolution";
 import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import { categoryNameError, normalizeCategoryName, findDuplicateCategory } from "@/lib/expenseCategoryName";
@@ -2116,6 +2117,8 @@ export type TransportPaymentInput = {
   branchId?: string;
   // Optional bank / transaction charges paid ON TOP of the payment (2026-10-30) — always in the obligation's own currency.
   charges?: number;
+  // CDF per 1 USD saved on the payment (2026-12-08). Omitted = the active Finance → Exchange Rate.
+  exchangeRate?: number;
 };
 
 // Saved Transport Payments follow the Supplier Payments lifecycle exactly (2026-10-01):
@@ -2137,6 +2140,15 @@ async function transportPaymentAuditText(p: { amount: number; currency: string; 
 async function transportRoomFor(tx: Prisma.TransactionClient, transportId: string, amount: number, excludePaymentId?: string) {
   const others = (await tx.transportPayment.aggregate({ where: { transportId, ...(excludePaymentId ? { id: { not: excludePaymentId } } : {}) }, _sum: { amount: true } }))._sum.amount ?? 0;
   return amount - others;
+}
+
+// The rate SAVED on a new Transport / driver payment (2026-12-08): what the form sent (prefilled from Finance, editable like the other payment forms), else the active Finance rate. Never absent.
+async function newPaymentRate(sent: number | undefined): Promise<{ ok: false; error: string } | { ok: true; rate: number; note: string }> {
+  const finance = await getActiveFinanceRate();
+  if (sent !== undefined && !validRate(sent)) return { ok: false, error: INVALID_RATE_ERROR };
+  const rate = validRate(sent) ?? finance;
+  if (!rate) return { ok: false, error: NO_FINANCE_RATE_ERROR };
+  return { ok: true, rate, note: ` · rate ${rate} FC/$${finance && rate !== finance ? ` (Finance rate ${finance}; entered on the payment)` : ""}` };
 }
 
 const PENDING_DISPATCH_TRANSPORT_ERROR = "This transport belongs to a dispatch that is not approved yet — it is not an obligation until the dispatch is approved.";
@@ -2163,6 +2175,8 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
   const branchError = await paidByBranchError(user, input.branchId || null);
   if (branchError) return branchError;
+  const rate = await newPaymentRate(input.exchangeRate);
+  if (!rate.ok) return rate;
   const date = parseBusinessDate(input.date);
   let p;
   try {
@@ -2179,7 +2193,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.transportPayment.create({
         data: {
-          transportId: input.transportId, amount: input.amount, currency: input.currency, date,
+          transportId: input.transportId, amount: input.amount, currency: input.currency, exchangeRate: rate.rate, date,
           method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", createdById: user.id,
           status: "pending", locked: false, approvedAt: null, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency,
           branchId: input.branchId || null, affectsBranchBalance: !!input.branchId,
@@ -2190,7 +2204,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "TransportPayment", `Transport payment recorded (pending approval) — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
+  await audit(user.id, "create", "TransportPayment", `Transport payment recorded (pending approval) — ${paidTo} · ${money(p.amount, p.currency as "CDF" | "USD")}${rate.note}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
   revalidateSuppliers();
   revalidatePath("/finance");
   const admins = await resolveAdminTierUserIds();
@@ -2203,7 +2217,7 @@ export async function createTransportPayment(input: TransportPaymentInput) {
   return { ok: true, id: p.id };
 }
 
-export type TransportPaymentUpdateInput = { driverId?: string; branchId?: string | null; id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type TransportPaymentUpdateInput = { exchangeRate?: number; driverId?: string; branchId?: string | null; id: string; version: number; amount: number; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 // Edits the EXISTING payment row (never creates another). Only an unlocked (pending) payment can be
 // edited — an approved one must be unapproved first, which is what returns it to pending and so
@@ -2229,6 +2243,8 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
   const branchError = await paidByBranchError(user, nextBranchId);
   if (branchError) return branchError;
   const nextAffects = editedBranchTreatment(existing, nextBranchId);
+  // Omitted = the payment keeps its saved rate (or none): an edit never picks up today's Finance rate on its own.
+  if (input.exchangeRate !== undefined && !validRate(input.exchangeRate)) return { ok: false, error: INVALID_RATE_ERROR };
   const date = parseBusinessDate(input.date);
   try {
     await withAdvisoryLock(LOCK.CREATE_DEDUP, existing.transportId, async (tx) => {
@@ -2237,7 +2253,7 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
       if (amountError) throw new RejectedError(amountError);
       const claim = await tx.transportPayment.updateMany({
         where: { id: input.id, version: input.version, locked: false, status: "pending" },
-        data: { amount: input.amount, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
+        data: { amount: input.amount, exchangeRate: validRate(input.exchangeRate) ?? existing.exchangeRate, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
       if (planned.change) await applyDriverChange(tx, planned.change);
@@ -2393,7 +2409,7 @@ async function driverOutstandingIn(tx: Prisma.TransactionClient, driverId: strin
   return openingAmount + (costs._sum.amount ?? 0) - (paid._sum.amount ?? 0) - other;
 }
 
-export type DriverPaymentInput = { branchId?: string; driverId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type DriverPaymentInput = { exchangeRate?: number; branchId?: string; driverId: string; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 function driverPaymentInputError(input: { amount: number; currency: string; notes?: string }): string | null {
   if (!Number.isFinite(input.amount) || input.amount <= 0) return "Payment amount must be greater than zero.";
@@ -2417,6 +2433,8 @@ export async function createDriverPayment(input: DriverPaymentInput) {
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
   const branchError = await paidByBranchError(user, input.branchId || null);
   if (branchError) return branchError;
+  const rate = await newPaymentRate(input.exchangeRate);
+  if (!rate.ok) return rate;
   const date = parseBusinessDate(input.date);
   let p;
   try {
@@ -2424,14 +2442,14 @@ export async function createDriverPayment(input: DriverPaymentInput) {
       const dup = await tx.driverPayment.findFirst({ where: { driverId: input.driverId, amount: input.amount, currency: input.currency, createdAt: { gte: recentSubmitWindow() } } });
       if (dup) throw new RejectedError(DUPLICATE_SUBMIT_ERROR);
       return tx.driverPayment.create({
-        data: { driverId: input.driverId, amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), createdById: user.id, status: "pending", locked: false, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: input.branchId || null, affectsBranchBalance: !!input.branchId },
+        data: { driverId: input.driverId, amount: input.amount, currency: input.currency, exchangeRate: rate.rate, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), createdById: user.id, status: "pending", locked: false, charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: input.branchId || null, affectsBranchBalance: !!input.branchId },
       });
     });
   } catch (err) {
     if (err instanceof RejectedError) return { ok: false, error: err.message };
     throw err;
   }
-  await audit(user.id, "create", "DriverPayment", `Driver payment recorded (pending approval) — ${driverPaymentAuditText(p, driver.name)}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
+  await audit(user.id, "create", "DriverPayment", `Driver payment recorded (pending approval) — ${driverPaymentAuditText(p, driver.name)}${rate.note}${await branchPaidNote(p.branchId, p.affectsBranchBalance)}`);
   revalidateSuppliers(); revalidatePath("/finance"); revalidatePath("/inventory/drivers");
   await notifyUsers(await resolveAdminTierUserIds(), {
     type: "transport-payment-pending", title: `Driver payment awaiting approval — ${driver.name}`,
@@ -2440,7 +2458,7 @@ export async function createDriverPayment(input: DriverPaymentInput) {
   return { ok: true, id: p.id };
 }
 
-export type DriverPaymentUpdateInput = { branchId?: string | null; id: string; version: number; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
+export type DriverPaymentUpdateInput = { exchangeRate?: number; branchId?: string | null; id: string; version: number; amount: number; currency: string; date: string; method?: string; referenceNumber?: string; notes?: string; charges?: number };
 
 // Edits the EXISTING pending payment (never creates another); an approved one must be unapproved first, which re-requires approval.
 export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
@@ -2460,12 +2478,13 @@ export async function updateDriverPayment(input: DriverPaymentUpdateInput) {
   const branchError = await paidByBranchError(user, nextBranchId);
   if (branchError) return branchError;
   const nextAffects = editedBranchTreatment(existing, nextBranchId);
+  if (input.exchangeRate !== undefined && !validRate(input.exchangeRate)) return { ok: false, error: INVALID_RATE_ERROR };
   const date = parseBusinessDate(input.date);
   try {
     await withAdvisoryLock(LOCK.CREATE_DEDUP, driverLockKey(existing.driverId), async (tx) => {
       const claim = await tx.driverPayment.updateMany({
         where: { id: input.id, version: input.version, locked: false, status: "pending" },
-        data: { amount: input.amount, currency: input.currency, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
+        data: { amount: input.amount, currency: input.currency, exchangeRate: validRate(input.exchangeRate) ?? existing.exchangeRate, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: (input.notes ?? "").trim(), charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
     });

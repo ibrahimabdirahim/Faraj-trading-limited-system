@@ -17,6 +17,7 @@ import PayTransportButton from "./PayTransportButton";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
 import TransportDetailModal from "./TransportDetailModal";
 import EditDriverPaymentButton from "./EditDriverPaymentButton";
+import { rateText, usdEquivalentText, transportRateCells, TRANSPORT_RATE_COLUMNS } from "@/lib/transportRate";
 import type { DriverListEntry } from "./DriversListPanel";
 
 // The Transport Transactions tab's saved-payment table (2026-10-01) — a deliberate copy of the saved
@@ -56,7 +57,7 @@ function RowActions({ p, canEdit, canApprove, canDelete, onView, tz }: { p: Save
         <RecordTransportPaymentForm
           transportId={p.transportId} transportSeq={p.transportSeq} transporterName={p.transporterName} driverName={p.driverName} transportCost={p.transportAmount}
           paidSoFar={p.transportPaid} currency={cur} outstanding={p.transportRoom + p.amount} tz={tz}
-          payment={{ id: p.id, version: p.version, amount: p.amount, date: p.date, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, charges: p.charges, branchId: p.branchId ?? null }}
+          payment={{ id: p.id, version: p.version, amount: p.amount, date: p.date, method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, charges: p.charges, branchId: p.branchId ?? null, exchangeRate: p.exchangeRate ?? null }}
         />
       )}
       {p.status === "pending" && canApprove && (
@@ -174,10 +175,10 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, otherPaymen
   const active = !!(q || from || to || status !== "all");
   const reset = () => setFilterState(PAY_FILTERS);
 
-  const exportColumns = ["Payment #", "Date", "Driver / Transporter", "Transport #", "Amount", "Currency", "Method", "Reference", "Paid From", "Status", "User"];
+  const exportColumns = ["Payment #", "Date", "Driver / Transporter", "Transport #", "Amount", "Currency", ...TRANSPORT_RATE_COLUMNS, "Method", "Reference", "Paid From", "Status", "User"];
   const exportRows = filtered.map((e) => e.kind === "dispatch"
-    ? [transportPaymentNumber(e.p.seq), fmtDate(e.p.date), e.p.transporterName, transportNumber(e.p.transportSeq), e.p.amount, e.p.transportCurrency, e.p.method, e.p.referenceNumber || "—", paidFromLabel(e.p), e.p.status === "approved" ? "Approved" : "Pending", e.p.createdByName]
-    : [driverPaymentNumber(e.p.seq), fmtDate(e.p.date), e.p.driverName, "Other", e.p.amount, e.p.currency, e.p.method, e.p.referenceNumber || "—", paidFromLabel(e.p), e.p.status === "approved" ? "Approved" : "Pending", e.p.createdByName]);
+    ? [transportPaymentNumber(e.p.seq), fmtDate(e.p.date), e.p.transporterName, transportNumber(e.p.transportSeq), e.p.amount, e.p.transportCurrency, ...transportRateCells({ amount: e.p.amount, currency: e.p.transportCurrency, exchangeRate: e.p.exchangeRate }), e.p.method, e.p.referenceNumber || "—", paidFromLabel(e.p), e.p.status === "approved" ? "Approved" : "Pending", e.p.createdByName]
+    : [driverPaymentNumber(e.p.seq), fmtDate(e.p.date), e.p.driverName, "Other", e.p.amount, e.p.currency, ...transportRateCells(e.p), e.p.method, e.p.referenceNumber || "—", paidFromLabel(e.p), e.p.status === "approved" ? "Approved" : "Pending", e.p.createdByName]);
 
   return (
     <div className="card" style={{ padding: 16, marginBottom: 16 }}>
@@ -214,7 +215,7 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, otherPaymen
           ) : (
             <div className="card table-wrap">
               <table>
-                <thead><tr><th>Payment #</th><th>Date</th><th>Driver / Transporter</th><th>Transport #</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Paid From</th><th>Status</th><th>User</th><th></th></tr></thead>
+                <thead><tr><th>Payment #</th><th>Date</th><th>Driver / Transporter</th><th>Transport #</th><th className="num">Amount</th><th className="num">Rate (FC/$)</th><th className="num">USD Equivalent</th><th>Method</th><th>Reference</th><th>Paid From</th><th>Status</th><th>User</th><th></th></tr></thead>
                 <tbody>
                   {filtered.map((e) => { const p = e.p; return (
                     <tr key={p.id}>
@@ -225,6 +226,8 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, otherPaymen
                       <td className="num">{money(p.amount, entryCurrency(e) as "CDF" | "USD")}{e.kind === "other" && e.p.status === "approved" && (e.p.excessOwed > 0 || e.p.appliedToOutstanding > 0) && (
                         <div className="t-sub">{e.p.appliedToOutstanding > 0 ? `reduced owed ${money(e.p.appliedToOutstanding, e.p.currency)}` : ""}{e.p.appliedToOutstanding > 0 && e.p.excessOwed > 0 ? " · " : ""}{e.p.excessOwed > 0 ? `beyond owed (driver credit) ${money(e.p.excessOwed, e.p.currency)}` : ""}</div>
                       )}</td>
+                      <td className="num t-sub">{rateText(p.exchangeRate)}</td>
+                      <td className="num">{usdEquivalentText({ amount: p.amount, currency: entryCurrency(e), exchangeRate: p.exchangeRate })}</td>
                       <td className="t-sub">{p.method}</td>
                       <td className="t-sub">{p.referenceNumber || "—"}</td>
                       <td className="t-sub">{paidFromLabel(p)}</td>
@@ -241,7 +244,7 @@ export default function SavedTransportPaymentsPanel({ rows, drivers, otherPaymen
                     <tr key={cur} className="report-totals-row">
                       <td colSpan={4}>{totals.length > 1 ? `TOTAL (${cur})` : "TOTAL"} — approved{t.pending > 0 ? " · pending (not yet counted)" : ""}</td>
                       <td className="num"><div>{money(t.approved, cur as "CDF" | "USD")}</div>{t.pending > 0 && <div className="t-sub">{money(t.pending, cur as "CDF" | "USD")} pending</div>}</td>
-                      <td colSpan={6}></td>
+                      <td colSpan={8}></td>
                     </tr>
                   ))}
                 </tfoot>

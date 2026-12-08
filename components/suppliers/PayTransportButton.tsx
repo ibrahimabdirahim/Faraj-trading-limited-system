@@ -11,6 +11,7 @@ import type { DriverListEntry } from "./DriversListPanel";
 import DateFieldError from "@/components/shared/DateFieldError";
 import PaymentChargesField from "@/components/shared/PaymentChargesField";
 import PaidByBranchField from "@/components/shared/PaidByBranchField";
+import TransportRateField from "./TransportRateField";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -45,6 +46,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
   const [notes, setNotes] = useState("");
   const [charges, setCharges] = useState("");
   const [branchId, setBranchId] = useState("");
+  const [rate, setRate] = useState("");
 
   // Payability is decided by real Transport obligations (a payment always belongs to exactly one
   // Transport row — see this file's own header comment); an opening balance alone with no
@@ -103,11 +105,12 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
       const validationError = transportPaymentAmountError(amountNum, transportRoom(obligation!));
       if (validationError) { setError(validationError); return; }
     }
+    const exchangeRate = rate.trim() ? parseNum(rate) : undefined; // blank = the Finance rate (applied server-side)
     setSaving(true);
     try {
       const res = isOther
-        ? await createDriverPayment({ driverId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges), branchId: branchId || undefined })
-        : await createTransportPayment({ transportId: obligation!.id, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: parseNum(charges), branchId: branchId || undefined });
+        ? await createDriverPayment({ driverId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges), exchangeRate, branchId: branchId || undefined })
+        : await createTransportPayment({ transportId: obligation!.id, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: parseNum(charges), exchangeRate, branchId: branchId || undefined });
       if (!res.ok) { setError(res.error ?? "Could not record payment."); return; }
       setOpen(false);
       reset();
@@ -124,7 +127,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
 
   return (
     <>
-      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="plus" className="ico" size={16} />Pay Transport</button>
+      <button type="button" className="btn btn-primary" onClick={() => { setRate(""); setOpen(true); }}><Icon name="plus" className="ico" size={16} />Pay Transport</button>
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
@@ -171,6 +174,7 @@ export default function PayTransportButton({ drivers, rows, otherPayments = [], 
                   ? <select className="field" value={otherCurrency} onChange={(e) => setOtherCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select>
                   : <input className="field" value={obligation ? currency : "—"} disabled title="Fixed to the obligation's own currency" />}</div>
               </div>
+              <TransportRateField value={rate} onChange={setRate} prefill amount={amountNum} currency={currency} />
               <PaymentChargesField branchPaid={!!branchId} charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>

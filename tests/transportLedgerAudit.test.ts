@@ -15,6 +15,7 @@ import { getTransportPayableRows, getTransportBalance, foldTransportByDriver, fo
 import { syncLineTransport } from "../lib/lineTransport";
 import { totalsOf, grossTotals } from "./helpers/transportReport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
+import { ensureFinanceRate } from "./testDb";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const getReportTable = (slug: string, f: object) => (require("../lib/reports") as typeof import("../lib/reports")).getReportTable(slug as never, f as never);
 
@@ -35,6 +36,7 @@ let ready = false, skip = "database not reachable";
 const tag = `[test] tla ${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 let userId = "", declarerId = "";
 const driverIds: string[] = [], dispatchIds: string[] = [], transportIds: string[] = [];
+let dropRate = async () => {};
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch (e) { skip = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
   if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { skip = "not a local test database"; return; }
@@ -44,9 +46,11 @@ before(async () => {
   token = `${tag}-tok`;
   await prisma.session.create({ data: { token, userId, expiresAt: new Date(Date.now() + 3_600_000) } });
   declarerId = (await prisma.declarer.create({ data: { name: `${tag} decl` } })).id;
+  dropRate = await ensureFinanceRate();
   ready = true;
 });
 after(async () => {
+  await dropRate();
   M._load = origLoad;
   if (driverIds.length) await prisma.driverPayment.deleteMany({ where: { driverId: { in: driverIds } } }).catch(() => {});
   await prisma.transportPayment.deleteMany({ where: { transportId: { in: transportIds } } }).catch(() => {});

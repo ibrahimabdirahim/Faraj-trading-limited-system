@@ -10,6 +10,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { allocateDriverPayment, foldTransportByDriver, foldDriverOtherPayments, applyDriverOpeningBalance, foldTransportTotals, getDriverOtherPayments, getTransportPayableRows } from "../lib/transport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
+import { ensureFinanceRate } from "./testDb";
 
 let token = "";
 const COOKIE = "faraj_session";
@@ -82,6 +83,7 @@ const tokens: Record<string, string> = {};
 const PASSWORD = "pw-test-1234";
 const driverIds: string[] = [];
 
+let dropRate = async () => {};
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch (e) { skipReason = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
   if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { skipReason = "not a local test database"; return; }
@@ -101,9 +103,11 @@ before(async () => {
   await mkUser("none", []);
   await mkUser("all", ["create", "edit", "approve", "delete"]);
   await prisma.userPermission.create({ data: { userId: userIds[1], module: "inventory", action: "edit", allowed: true } });
+  dropRate = await ensureFinanceRate();
   ready = true;
 });
 after(async () => {
+  await dropRate();
   M._load = origLoad;
   if (driverIds.length) {
     await prisma.driverPayment.deleteMany({ where: { driverId: { in: driverIds } } });

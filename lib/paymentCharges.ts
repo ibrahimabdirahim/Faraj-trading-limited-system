@@ -24,7 +24,7 @@ export function chargeFunding(payment: { branchId: string | null; affectsBranchB
 // THE funding-source rule, per payment type (owner's final rules, 2026-12-07). Every approval route asks here; no handler decides for itself.
 //   Supplier, Declarer, Transport, Driver: a selected branch's money pays amount and charge; no branch = company cash.
 //   Cash Collection and Branch to Branch: the SENDING branch pays the charge. Give Cash: the company sends, so the company pays amount and charge.
-// Transport and driver rows store no exchange rate, so their charge reduces the branch in its own currency only. A legacy "company pays the branch" collection is company cash.
+// A Transport / driver charge carries its payment's saved rate (2026-12-08); a payment saved before that has none, so its charge reduces the branch in its own currency only. A legacy "company pays the branch" collection is company cash.
 export type ChargeFundingRow = { branchId?: string | null; fromBranchId?: string | null; affectsBranchBalance?: boolean; flowDirection?: string; exchangeRate?: number | null };
 export function chargeFundingFor(sourceType: PaymentSourceType, row: ChargeFundingRow) {
   const branchId = row.branchId ?? null, exchangeRate = row.exchangeRate ?? null;
@@ -34,7 +34,7 @@ export function chargeFundingFor(sourceType: PaymentSourceType, row: ChargeFundi
       return chargeFunding({ branchId, affectsBranchBalance: !!row.affectsBranchBalance, exchangeRate });
     case "transportPayment":
     case "driverPayment":
-      return { branchId: null, paidByBranchId: row.affectsBranchBalance ? branchId : null, exchangeRate: null };
+      return { branchId: null, paidByBranchId: row.affectsBranchBalance ? branchId : null, exchangeRate };
     case "branchPayment":
       return chargeFunding({ branchId, affectsBranchBalance: row.flowDirection !== "us_to_branch", exchangeRate });
     case "branchCashGiven":

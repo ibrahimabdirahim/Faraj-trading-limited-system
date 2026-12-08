@@ -11,6 +11,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getTransportPayableRows, getTransportBalance, foldTransportByDriver, getDriverOtherPayments, foldDriverOtherPayments, applyDriverOpeningBalance } from "../lib/transport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
+import { ensureFinanceRate } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -31,6 +32,7 @@ let ready = false, skip = "database not reachable";
 const tag = `[test] trc ${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 let userId = "", declarerId = "", driverId = "", dispatchId = "", cdfId = "", usdId = "";
 
+let dropRate = async () => {};
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch (e) { skip = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
   if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { skip = "not a local test database"; return; }
@@ -42,9 +44,11 @@ before(async () => {
   declarerId = (await prisma.declarer.create({ data: { name: `${tag} decl` } })).id;
   driverId = (await prisma.driver.create({ data: { name: `${tag} drv`, driverNo: `T-${Date.now()}` } })).id;
   dispatchId = (await prisma.declarerDispatch.create({ data: { declarerId, driverId, driverName: `${tag} drv`, driverNo: "n", date: new Date("2026-08-01"), status: "approved", locked: true } })).id;
+  dropRate = await ensureFinanceRate();
   ready = true;
 });
 after(async () => {
+  await dropRate();
   M._load = origLoad;
   if (driverId) await prisma.driverPayment.deleteMany({ where: { driverId } }).catch(() => {});
   await prisma.transportPayment.deleteMany({ where: { transport: { dispatchId } } }).catch(() => {});

@@ -12,3 +12,10 @@ export async function noTestDatabase(): Promise<boolean> {
     return true;
   }
 }
+
+// A new transport / driver payment saves an exchange rate, taken from Finance; a freshly seeded database has none. Creates one only in that case and returns its cleanup.
+export async function ensureFinanceRate(): Promise<() => Promise<void>> {
+  if (await prisma.exchangeRate.findFirst({ select: { id: true } })) return async () => {};
+  const row = await prisma.exchangeRate.create({ data: { rate: 2_000, effectiveAt: new Date("2026-01-01T00:00:00.000Z"), notes: "[test] fixture" } });
+  return async () => { await prisma.exchangeRate.deleteMany({ where: { id: row.id } }); };
+}

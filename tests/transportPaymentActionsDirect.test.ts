@@ -11,6 +11,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../lib/db";
 import { getTransportPayableRows, splitSavedTransportPayments } from "../lib/transport";
 import { getTransportPaymentsTotal } from "../lib/metrics";
+import { ensureFinanceRate } from "./testDb";
 
 let token = "";
 const COOKIE = "faraj_session";
@@ -34,6 +35,7 @@ const userIds: string[] = [];
 const tokens: Record<string, string> = {};
 const PASSWORD = "pw-test-1234";
 
+let dropRate = async () => {};
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch (e) { skipReason = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
   if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { skipReason = "not a local test database"; return; }
@@ -57,9 +59,11 @@ before(async () => {
   await mkUser("approver", "viewer", ["approve"]);
   await mkUser("deleter", "viewer", ["delete"]);
   await mkUser("all", "viewer", ["create", "edit", "approve", "delete"]);
+  dropRate = await ensureFinanceRate();
   ready = true;
 });
 after(async () => {
+  await dropRate();
   M._load = origLoad;
   if (userIds.length) {
     await prisma.auditLog.deleteMany({ where: { userId: { in: userIds } } });

@@ -100,7 +100,7 @@ describe("§7: every payment is reachable from its own transaction (2026-09-25: 
   const modal = code("components/suppliers/TransportDetailModal.tsx");
 
   test("the detail shows Date / Amount / Method / Reference / Recorded By for each payment of the obligation, from the server-gated detail read — never a second query", () => {
-    assert.match(modal, /<th>Date<\/th><th className="num">Amount<\/th><th>Method<\/th><th>Reference<\/th><th>Recorded By<\/th>/);
+    assert.match(modal, /<th>Date<\/th><th className="num">Amount<\/th><th className="num">Rate \(FC\/\$\)<\/th><th className="num">USD Equivalent<\/th><th>Method<\/th><th>Reference<\/th><th>Recorded By<\/th>/);
     assert.match(modal, /getTransportDetailAction\(transportId\)/);
     assert.doesNotMatch(modal, /prisma\.|await fetch\(/, "no new query to fetch the obligation");
     assert.match(code("app/actions.ts"), /export async function getTransportDetailAction\(id: string\) \{\n\s+await requirePermission\("suppliers", "view"\);/);
@@ -266,7 +266,7 @@ describe("§13: Transporter Statement — Description is exactly 'Transport Cost
 
   test("source: the modal shows Date, Description, Obligation, Reference, Transport Cost, Payment, Balance — matching §13's exact column list", () => {
     const modal = code("components/suppliers/TransporterStatementModal.tsx");
-    assert.match(modal, /<th>Date<\/th><th>Description<\/th><th>Obligation<\/th><th>Reference<\/th><th className="num">Transport Cost<\/th><th className="num">Payment<\/th><th className="num">Balance<\/th>/);
+    assert.match(modal, /<th>Date<\/th><th>Description<\/th><th>Obligation<\/th><th>Reference<\/th><th className="num">Transport Cost<\/th><th className="num">Payment<\/th><th className="num">Rate \(FC\/\$\)<\/th><th className="num">USD Equivalent<\/th><th className="num">Balance<\/th>/);
     assert.match(modal, /\{l\.obligationNumber\}/);
   });
 });

@@ -5,6 +5,7 @@ import Icon from "@/components/shared/Icon";
 import DateFieldError from "@/components/shared/DateFieldError";
 import PaymentChargesField from "@/components/shared/PaymentChargesField";
 import PaidByBranchField from "@/components/shared/PaidByBranchField";
+import TransportRateField from "./TransportRateField";
 import { toast } from "@/lib/toast";
 import { todayInZone } from "@/lib/format";
 import { updateDriverPayment } from "@/app/actions";
@@ -29,15 +30,17 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
   const [notes, setNotes] = useState(payment.notes);
   const [charges, setCharges] = useState(payment.charges ? String(payment.charges) : "");
   const [branchId, setBranchId] = useState(payment.branchId ?? "");
+  const [rate, setRate] = useState(payment.exchangeRate ? String(payment.exchangeRate) : "");
 
   async function save() {
     setError(null);
     const amountNum = parseNum(amount);
     if (!(amountNum > 0)) { setError("Payment amount must be greater than zero."); return; }
     if (!notes.trim()) { setError("Enter the payment details (what this payment is for)."); return; }
+    const exchangeRate = rate.trim() ? parseNum(rate) : undefined; // blank keeps what was saved
     setSaving(true);
     try {
-      const res = await updateDriverPayment({ id: payment.id, version: payment.version, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges), branchId: branchId || null });
+      const res = await updateDriverPayment({ id: payment.id, version: payment.version, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes, charges: parseNum(charges), exchangeRate, branchId: branchId || null });
       if (!res.ok) { setError(res.error ?? "Could not save changes."); return; }
       setOpen(false);
       toast("Driver payment updated", payment.driverName);
@@ -53,7 +56,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
 
   // Every open starts from the saved record (2026-12-07). The component stays mounted in its row, so values abandoned with Cancel, or loaded before the record changed, must never be saved back.
   const openForm = () => {
-    setAmount(String(payment.amount)); setCurrency(payment.currency); setDate(payment.date); setMethod(payment.method); setReferenceNumber(payment.referenceNumber); setNotes(payment.notes); setCharges(payment.charges ? String(payment.charges) : ""); setBranchId(payment.branchId ?? "");
+    setAmount(String(payment.amount)); setCurrency(payment.currency); setDate(payment.date); setMethod(payment.method); setReferenceNumber(payment.referenceNumber); setNotes(payment.notes); setCharges(payment.charges ? String(payment.charges) : ""); setBranchId(payment.branchId ?? ""); setRate(payment.exchangeRate ? String(payment.exchangeRate) : "");
     setError(null); setOpen(true);
   };
   return (
@@ -71,6 +74,7 @@ export default function EditDriverPaymentButton({ payment, tz }: { payment: Driv
                 <div className="fg" style={{ maxWidth: 160 }}><label className="field-label">Currency</label>
                   <select className="field" value={currency} onChange={(e) => setCurrency(e.target.value as "CDF" | "USD")}><option>CDF</option><option>USD</option></select></div>
               </div>
+              <TransportRateField value={rate} onChange={setRate} prefill={false} amount={parseNum(amount)} currency={currency} />
               <PaymentChargesField branchPaid={!!branchId} charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? parseNum(amount) : 0, usd: currency === "USD" ? parseNum(amount) : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment Date *</label><input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>

@@ -1821,6 +1821,8 @@ model TransportPayment {
   transport       Transport @relation(fields: [transportId], references: [id], onDelete: Cascade)
   amount          Float
   currency        String    @default("CDF")
+  // CDF per 1 USD used by this payment, saved when it was recorded (2026-12-08). Null = no recorded rate; never back-filled.
+  exchangeRate    Float?
   date            DateTime
   method          String    @default("Cash")
   referenceNumber String    @default("")
@@ -1996,6 +1998,8 @@ model DriverPayment {
   driver               Driver    @relation(fields: [driverId], references: [id], onDelete: Restrict)
   amount               Float
   currency             String    @default("CDF")
+  // CDF per 1 USD used by this payment, saved when it was recorded (2026-12-08). Null = no recorded rate; never back-filled.
+  exchangeRate         Float?
   date                 DateTime
   method               String    @default("Cash")
   referenceNumber      String    @default("")

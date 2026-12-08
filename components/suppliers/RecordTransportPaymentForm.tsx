@@ -10,6 +10,7 @@ import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@
 import DateFieldError from "@/components/shared/DateFieldError";
 import PaymentChargesField from "@/components/shared/PaymentChargesField";
 import PaidByBranchField from "@/components/shared/PaidByBranchField";
+import TransportRateField from "./TransportRateField";
 
 const parseNum = (s: string) => Number(String(s).replace(/[^0-9.]/g, "")) || 0;
 const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
@@ -28,7 +29,7 @@ const METHODS = ["Cash", "Bank Transfer", "Mobile Money", "Cheque", "Other"];
 // through its dispatch (lib/transport.ts resolveTransporterName) — shown so the payment clearly
 // identifies WHO is being paid ("Pay Driver"); null/absent for a purchase's free-text transporter.
 // buttonLabel lets the Driver Profile's compact rows say "Pay" — same form, same action.
-export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string; charges?: number; branchId?: string | null };
+export type EditableTransportPayment = { id: string; version: number; amount: number; date: string; method: string; referenceNumber: string; notes: string; charges?: number; branchId?: string | null; exchangeRate?: number | null };
 
 export default function RecordTransportPaymentForm({ transportId, transportSeq, transporterName, driverName = null, driverNo = null, transportCost, paidSoFar, currency, outstanding, tz, buttonLabel = "Pay Transport", payment }: {
   transportId: string; transportSeq: number; transporterName: string; driverName?: string | null; driverNo?: string | null; transportCost: number; paidSoFar: number; currency: "CDF" | "USD";
@@ -50,12 +51,14 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   const [notes, setNotes] = useState(payment?.notes ?? "");
   const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
   const [branchId, setBranchId] = useState(payment?.branchId ?? "");
+  const [rate, setRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
   // Edit mode only: the registered drivers and whether this record's driver may be changed (decided by the server, which re-checks on save).
   const [drivers, setDrivers] = useState<Awaited<ReturnType<typeof getTransportDriverOptionsAction>> | null>(null);
   const [driverId, setDriverId] = useState("");
   function openEditor() {
     // Every open starts from the saved payment (2026-12-07): values abandoned with Cancel must never be saved back.
     if (payment) { setAmount(String(payment.amount)); setDate(payment.date); setMethod(payment.method); setReferenceNumber(payment.referenceNumber); setNotes(payment.notes); setCharges(payment.charges ? String(payment.charges) : ""); setBranchId(payment.branchId ?? ""); }
+    setRate(payment?.exchangeRate ? String(payment.exchangeRate) : ""); // a new payment is prefilled from Finance afresh each time
     setError(null);
     setOpen(true);
     if (!payment) return;
@@ -83,11 +86,12 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     setError(null);
     const validationError = transportPaymentAmountError(amountNum, outstanding);
     if (validationError) { setError(validationError); return; }
+    const exchangeRate = rate.trim() ? parseNum(rate) : undefined; // blank: a new payment takes the Finance rate, an edit keeps what was saved
     setSaving(true);
     try {
       const res = payment
-        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, branchId: branchId || null, ...(driverChanged ? { driverId } : {}) })
-        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, branchId: branchId || undefined });
+        ? await updateTransportPayment({ id: payment.id, version: payment.version, amount: amountNum, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, exchangeRate, branchId: branchId || null, ...(driverChanged ? { driverId } : {}) })
+        : await createTransportPayment({ transportId, amount: amountNum, currency, date, method, referenceNumber: referenceNumber || undefined, notes: notes || undefined, charges: chargesNum, exchangeRate, branchId: branchId || undefined });
       if (!res.ok) { setError(res.error ?? "Could not save payment."); return; }
       setOpen(false);
       reset();
@@ -106,7 +110,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     <>
       {editing
         ? <button type="button" className="icon-btn" title="Edit" aria-label="Edit" onClick={openEditor}><Icon name="edit" size={15} /></button>
-        : <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>{buttonLabel}</button>}
+        : <button type="button" className="btn btn-primary" onClick={openEditor}>{buttonLabel}</button>}
       {open && (
         <div className="overlay overlay-ws" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="modal modal-ws">
@@ -148,6 +152,7 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                   <input type="date" className="field num" value={date} max={todayInZone(tz)} onChange={(e) => setDate(e.target.value)} /><DateFieldError error={error} /></div>
               </div>
               <div className="fg" style={{ maxWidth: 140, marginBottom: 10 }}><label className="field-label">Currency</label><input className="field" value={currency} disabled /></div>
+              <TransportRateField value={rate} onChange={setRate} prefill={!editing} amount={amountNum} currency={currency} />
               <PaymentChargesField branchPaid={!!branchId} charges={charges} onCharges={setCharges} currency={currency} currencies={[currency]} principal={{ cdf: currency === "CDF" ? amountNum : 0, usd: currency === "USD" ? amountNum : 0 }} />
               <div className="field-row">
                 <div className="fg"><label className="field-label">Payment method</label>

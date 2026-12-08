@@ -14,6 +14,7 @@ import { getAvailableCash, getCashLedger, getApprovedCompanyExpensesTotal } from
 import { getExpenseCategoryTotals } from "../lib/expenses";
 import { getGeneralReportExpenses } from "../lib/managementSummary";
 import { fmtDateInput } from "../lib/format";
+import { ensureFinanceRate } from "./testDb";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 
@@ -82,6 +83,7 @@ describe("through the real actions (real database)", () => {
   const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
   const as = (who: string) => { token = tokens[who]; };
 
+  let dropRate = async () => {};
   before(async () => {
     try { await prisma.$queryRaw`SELECT 1`; } catch (e) { why = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
     if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { why = "not a local test database"; return; }
@@ -100,8 +102,10 @@ describe("through the real actions (real database)", () => {
     branch2Id = (await prisma.branch.create({ data: { name: `${tag} B2`, type: "branch" } as never })).id;
     purchaseId = (await prisma.supplierPurchase.create({ data: { supplierId, date: D("2026-08-01"), totalAmount: 1, currency: "CDF" } })).id;
     ok = true;
+    dropRate = await ensureFinanceRate();
   });
   after(async () => {
+    await dropRate();
     M._load = origLoad;
     if (ok) {
       const exp = await prisma.companyExpense.findMany({ where: { sourceType: { not: null }, sourceId: { in: (await prisma.$queryRaw<{ id: string }[]>`SELECT id FROM "SupplierPayment" WHERE "supplierId"=${supplierId} UNION SELECT id FROM "DeclarerPayment" WHERE "declarerId"=${declarerId} UNION SELECT id FROM "DriverPayment" WHERE "driverId"=${driverId} UNION SELECT tp.id FROM "TransportPayment" tp JOIN "Transport" t ON t.id=tp."transportId" WHERE t."purchaseId"=${purchaseId} UNION SELECT id FROM "BranchPayment" WHERE "branchId"=${branchId} UNION SELECT id FROM "BranchCashGiven" WHERE "branchId"=${branchId} UNION SELECT id FROM "BranchToBranchPayment" WHERE "fromBranchId"=${branchId}`).map((r) => r.id) } }, select: { id: true } });

@@ -9,6 +9,7 @@ import { formatLocalDate } from "@/lib/timezone";
 import { transportNumber, transportRoom, driverPaymentNumber, type TransportPaymentStatus } from "@/lib/transport";
 import type { DriverProfile as DriverProfileData } from "@/lib/drivers";
 import RecordTransportPaymentForm from "@/components/suppliers/RecordTransportPaymentForm";
+import { rateText, usdEquivalentText } from "@/lib/transportRate";
 import TransportDetailModal from "@/components/suppliers/TransportDetailModal";
 
 const STATUS_TONE: Record<TransportPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
@@ -140,7 +141,7 @@ export default function DriverProfile({ profile, canViewTransport, canPay, canEd
           ) : (
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Date</th><th>Transport #</th><th className="num">Amount</th><th>Currency</th><th>Method</th><th>Reference</th><th className="num">Remaining after</th><th>Recorded By</th></tr></thead>
+                <thead><tr><th>Date</th><th>Transport #</th><th className="num">Amount</th><th>Currency</th><th className="num">Rate (FC/$)</th><th className="num">USD Equivalent</th><th>Method</th><th>Reference</th><th className="num">Remaining after</th><th>Recorded By</th></tr></thead>
                 <tbody>
                   {payments.map((p) => (
                     <tr key={p.id}>
@@ -148,6 +149,8 @@ export default function DriverProfile({ profile, canViewTransport, canPay, canEd
                       <td style={{ fontFamily: "var(--mono)" }}>{transportNumber(p.transportSeq)}</td>
                       <td className="num">{money(p.amount, p.currency as "CDF" | "USD")}</td>
                       <td className="t-sub">{p.currency}</td>
+                      <td className="num t-sub">{rateText(p.exchangeRate)}</td>
+                      <td className="num">{usdEquivalentText(p)}</td>
                       <td className="t-sub">{p.method}</td>
                       <td className="t-sub">{p.referenceNumber || "—"}</td>
                       <td className="num">{money(p.outstandingAfter, p.currency as "CDF" | "USD")}</td>
@@ -167,13 +170,15 @@ export default function DriverProfile({ profile, canViewTransport, canPay, canEd
             <div className="t-sub">Payments not linked to a dispatch. Only approved ones change the balance.</div></div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Payment #</th><th>Date</th><th className="num">Amount</th><th>Details</th><th>Method</th><th>Status</th><th className="num">Reduced owed</th><th className="num">Beyond owed (credit)</th></tr></thead>
+              <thead><tr><th>Payment #</th><th>Date</th><th className="num">Amount</th><th className="num">Rate (FC/$)</th><th className="num">USD Equivalent</th><th>Details</th><th>Method</th><th>Status</th><th className="num">Reduced owed</th><th className="num">Beyond owed (credit)</th></tr></thead>
               <tbody>
                 {otherPayments.map((p) => (
                   <tr key={p.id}>
                     <td className="t-sub">{driverPaymentNumber(p.seq)}</td>
                     <td className="num">{fmtDate(p.date)}</td>
                     <td className="num">{money(p.amount, p.currency)}</td>
+                    <td className="num t-sub">{rateText(p.exchangeRate)}</td>
+                    <td className="num">{usdEquivalentText(p)}</td>
                     <td className="t-sub">{p.notes}</td>
                     <td className="t-sub">{p.method}</td>
                     <td><StatusBadge status={p.status} tone={p.status === "approved" ? "locked" : "pending"} label={p.status === "approved" ? "Approved" : "Pending"} /></td>

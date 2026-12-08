@@ -18,6 +18,7 @@ import { getCentralBranch, getWarehouseStockRowsForWarehouses } from "./distribu
 import { centralLandedValue, centralTotal } from "./centralStockDisplay";
 import { getDriversOutstandingHistorical } from "./drivers";
 import { getTransportPayableRows, transportNumber } from "./transport";
+import { rateText, usdEquivalentText } from "./transportRate";
 import { getDeclarerStockByDeclarer, getDeclarersWithBalances, getDeclarerBalancesAsOf } from "./declarers";
 import { getActiveFinanceRate } from "./rateResolution";
 import { declarerRowValueIn } from "./inventoryExport";
@@ -1982,9 +1983,11 @@ async function loadBranchOtherPaidForDay(branchId: string, day: Date) {
     prisma.companyExpense.findMany({ where: { paidByBranchId: branchId, date: day, status: "approved" }, include: { category: { select: { name: true } } }, orderBy: { seq: "asc" } }),
   ]);
   const legs = (r: { amount: number; currency: string }) => ({ amountCdf: r.currency === "CDF" ? r.amount : 0, amountUsd: r.currency === "USD" ? r.amount : 0 });
+  // The saved rate and its USD equivalent travel with the line; the branch-cash legs stay the recorded currency only.
+  const atRate = (p: { amount: number; currency: string; exchangeRate: number | null }) => (p.exchangeRate ? ` (rate ${rateText(p.exchangeRate)}, USD ${usdEquivalentText(p)})` : "");
   return [
-    ...transport.map((p) => ({ label: `Transport Payment — ${p.transport.transporterName || `Transport ${p.transport.seq}`}`, ...legs(p) })),
-    ...driver.map((p) => ({ label: `Driver Payment — ${p.driver.name}`, ...legs(p) })),
+    ...transport.map((p) => ({ label: `Transport Payment — ${p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})${atRate(p)}`, ...legs(p) })),
+    ...driver.map((p) => ({ label: `Driver Payment — ${p.driver.name}${atRate(p)}`, ...legs(p) })),
     ...expenses.map((e) => ({ label: `General Expense — ${e.category.name}`, ...legs(e) })),
   ];
 }

@@ -1751,7 +1751,7 @@ export const COMPANY_CASH_PAYMENT_WHERE = { affectsBranchBalance: false } as con
 // Expenses (CompanyExpense.paidByBranchId). An expense paid with a branch's money is left out of company cash exactly as a branch-paid payment is.
 export const COMPANY_CASH_EXPENSE_WHERE = { paidByBranchId: null } as const;
 const BRANCH_ATTRIBUTED_SELECT = { amountCdf: true, amountUsd: true, date: true, exchangeRate: true } as const;
-const BRANCH_ATTRIBUTED_SINGLE_SELECT = { amount: true, currency: true, date: true } as const; // Transport / Driver payments: one amount, one currency, no stored rate
+const BRANCH_ATTRIBUTED_SINGLE_SELECT = { amount: true, currency: true, date: true, exchangeRate: true } as const; // Transport / Driver payments: one amount, one currency, the rate saved on the payment (null on older rows)
 const BRANCH_PAID_EXPENSE_SELECT = { amount: true, currency: true, date: true, exchangeRate: true } as const;
 export const BRANCH_ATTRIBUTED_WHERE = { status: "approved", affectsBranchBalance: true } as const;
 export const BRANCH_PAID_EXPENSE_WHERE = { status: "approved", paidByBranchId: { not: null } } as const;
@@ -2031,8 +2031,8 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     attributedPayments: [
       ...b.supplierPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, exchangeRate: p.exchangeRate, description: `Supplier Payment — ${p.supplier.name}`, status: p.status })),
       ...b.declarerPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, exchangeRate: p.exchangeRate, description: `Declarer Payment — ${p.declarer.name}`, status: p.status })),
-      ...b.transportPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: null, description: `Transport Payment — ${p.transport.transporterName || `Transport ${p.transport.seq}`}`, status: p.status })),
-      ...b.driverPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: null, description: `Driver Payment — ${p.driver.name}`, status: p.status })),
+      ...b.transportPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: p.exchangeRate, description: `Transport Payment — ${p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})`, status: p.status })),
+      ...b.driverPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: p.exchangeRate, description: `Driver Payment — ${p.driver.name}`, status: p.status })),
       ...b.paidExpenses.map((e) => ({ id: e.id, reference: companyExpenseNumber(e.seq), date: fmtDateInput(e.date), ...legs(e), exchangeRate: e.exchangeRate, description: `General Expense — ${e.category.name}`, status: e.status })),
     ],
     expenses: b.companyExpenses.map((e) => ({
@@ -2935,14 +2935,14 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     // TransportPayment.currency), so exactly one of outCdf/outUsd is set.
     entries.push({
       date: tp.date, type: "Transport Payment", description: `Cash to Transporter — ${resolveTransporterName(dispatchDriverSnapshot(tp.transport.dispatch).driverName, tp.transport.transporterName)} (${transportNumber(tp.transport.seq)})`,
-      inCdf: 0, outCdf: tp.currency === "CDF" ? tp.amount : 0, inUsd: 0, outUsd: tp.currency === "USD" ? tp.amount : 0,
+      inCdf: 0, outCdf: tp.currency === "CDF" ? tp.amount : 0, inUsd: 0, outUsd: tp.currency === "USD" ? tp.amount : 0, rate: tp.exchangeRate,
     });
   }
 
   for (const dp of driverPayments) {
     entries.push({
       date: dp.date, type: "Transport Payment", description: `Cash to Driver — ${dp.driver.name} (${driverPaymentNumber(dp.seq)}) · Other payment`,
-      inCdf: 0, outCdf: dp.currency === "CDF" ? dp.amount : 0, inUsd: 0, outUsd: dp.currency === "USD" ? dp.amount : 0,
+      inCdf: 0, outCdf: dp.currency === "CDF" ? dp.amount : 0, inUsd: 0, outUsd: dp.currency === "USD" ? dp.amount : 0, rate: dp.exchangeRate,
     });
   }
 

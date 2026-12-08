@@ -7,7 +7,7 @@
 // power the Supplier one. Outstanding/paid/status are always COMPUTED live here from Transport.amount
 // minus the sum of its TransportPayments — never stored — mirroring this app's "compute, don't
 // store" convention used everywhere else (Available Cash, Outstanding Supplier Balance, etc.).
-import { resolveRate, getActiveFinanceRate, emptyRateUsage, tallyRate, type RateUsage, type ResolvedRate } from "./rateResolution";
+import { resolveRate, validRate, getActiveFinanceRate, emptyRateUsage, tallyRate, type RateUsage, type ResolvedRate } from "./rateResolution";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { transportNameEditable } from "./transportEdit";
@@ -36,6 +36,8 @@ export type TransportPaymentRow = {
   charges?: number; chargesCurrency?: string;
   // Branch-paid (2026-12-03): the branch whose own money paid it (reduces that branch's outstanding, no company cash); absent/null = company cash.
   branchId?: string | null; branchName?: string | null; affectsBranchBalance?: boolean;
+  // CDF per 1 USD saved on this payment (2026-12-08); null / absent = no recorded rate.
+  exchangeRate?: number | null;
 };
 
 // THE rule for which saved payments count toward balances, Available Cash and statements: approved
@@ -96,7 +98,7 @@ export async function getDriverOtherPayments(): Promise<DriverOtherPaymentRow[]>
   return rows.map((p) => ({
     branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance,
     id: p.id, seq: p.seq, driverId: p.driverId, driverName: p.driver.name, driverNo: p.driver.driverNo,
-    amount: p.amount, currency: p.currency === "USD" ? "USD" : "CDF", date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
+    amount: p.amount, currency: p.currency === "USD" ? "USD" : "CDF", exchangeRate: p.exchangeRate, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes,
     status: p.status, locked: p.locked, version: p.version, charges: p.charges, chargesCurrency: p.chargesCurrency, appliedToOutstanding: p.appliedToOutstanding, excessOwed: p.excessOwed, createdByName: p.createdBy?.name ?? "—",
   }));
 }
@@ -251,7 +253,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
       payments: t.payments.map((p) => ({
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
         method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
-        status: p.status, locked: p.locked, version: p.version, seq: p.seq, charges: p.charges, chargesCurrency: p.chargesCurrency,
+        status: p.status, locked: p.locked, version: p.version, seq: p.seq, charges: p.charges, chargesCurrency: p.chargesCurrency, exchangeRate: p.exchangeRate,
         branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance,
       })),
     };
@@ -384,6 +386,7 @@ export type DriverOtherPaymentRow = {
   status: string; locked: boolean; version: number;
   charges: number; chargesCurrency: string; // optional bank / transaction charges (2026-10-30)
   branchId: string | null; branchName: string | null; affectsBranchBalance: boolean; // branch-paid (2026-12-03)
+  exchangeRate?: number | null; // CDF per 1 USD saved on the payment (2026-12-08)
   // The allocation snapshot — both 0 until the payment is approved.
   appliedToOutstanding: number; excessOwed: number; createdByName: string;
 };
@@ -502,7 +505,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     sourceApproval: t.dispatch?.status ?? null,
     declarerName: t.dispatch?.declarer.name ?? null, supplierName: t.purchase?.supplier.name ?? null,
     totalQuantity, transportPerUnit, lines,
-    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance })),
+    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq, exchangeRate: p.exchangeRate, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance })),
     createdByName: t.createdBy?.name ?? "—",
   };
 }
@@ -546,6 +549,20 @@ export type TransportHistoricalBreakdown = {
 export function transportSourceRate(r: Pick<TransportPayableRow, "sourceExchangeRate">, financeRate: number | null): ResolvedRate {
   return resolveRate({ source: r.sourceExchangeRate, fallback: financeRate });
 }
+// Approved CDF "Other" driver payments in a USD valuation: each at the rate saved on it (2026-12-08); the ones saved without a rate stay together on the Finance fallback, as before.
+export function valueOtherPayments(
+  value: (kind: "other", ref: string, cdf: number, resolved: ResolvedRate, why: string) => void,
+  payments: DriverOtherPaymentRow[], otherCdf: number, financeRate: number | null,
+): void {
+  let rated = 0;
+  for (const p of payments) {
+    if (p.status !== "approved" || p.currency !== "CDF" || !validRate(p.exchangeRate)) continue;
+    rated += p.amount;
+    value("other", driverPaymentNumber(p.seq), -p.amount, resolveRate({ own: p.exchangeRate }), "");
+  }
+  if (otherCdf - rated !== 0) value("other", "Approved Other driver payments", -(otherCdf - rated), resolveRate({ fallback: financeRate }), "an Other payment saved without a rate belongs to no obligation");
+}
+
 export async function getTransportOutstandingHistorical(): Promise<TransportHistoricalBreakdown> {
   const [rows, openingBalances, otherPayments, financeRate] = await Promise.all([getTransportPayableRows(), getTransportOpeningBalances(), getDriverOtherPayments(), getActiveFinanceRate()]);
   const other = foldDriverOtherPayments(otherPayments);
@@ -567,7 +584,7 @@ export async function getTransportOutstandingHistorical(): Promise<TransportHist
   const openingCdf = openingBalances.find((o) => o.currency === "CDF")?.amount ?? 0;
   if (openingCdf !== 0) value("opening", "Company Transport Opening Balance", openingCdf, resolveRate({ fallback: financeRate }), "an opening balance stores no rate");
   const otherCdf = other.filter((o) => o.currency === "CDF").reduce((a, o) => a + o.applied + o.excess, 0);
-  if (otherCdf !== 0) value("other", "Approved Other driver payments", -otherCdf, resolveRate({ fallback: financeRate }), "an Other payment belongs to no obligation");
+  valueOtherPayments(value, otherPayments, otherCdf, financeRate);
   return { outstanding, usdEquivalent: outstanding.USD + converted, convertedCdf, unconvertedCdf: outstanding.CDF - convertedCdf, missing, fallback, financeRate, rateUsage };
 }
 
@@ -600,6 +617,7 @@ export async function getTransportBalance(): Promise<TransportBalance> {
 export type TransporterStatementLine = {
   date: string; description: "Transport Cost" | "Transport Payment"; obligationNumber: string; reference: string;
   debit: number; credit: number; balance: number; transportId: string;
+  exchangeRate?: number | null; // payment lines only: the rate saved on the payment
 };
 export type TransporterStatement = {
   transporterName: string; currency: "CDF" | "USD"; lines: TransporterStatementLine[];
@@ -615,7 +633,7 @@ export function buildTransporterStatement(transporterName: string, rows: Transpo
     const raw: RawLine[] = [];
     for (const r of currencyRows) {
       raw.push({ date: r.date, description: "Transport Cost", obligationNumber: transportNumber(r.seq), reference: r.reference, debit: r.amount, credit: 0, transportId: r.id });
-      for (const p of r.payments.filter(isApprovedTransportPayment)) raw.push({ date: p.date, description: "Transport Payment", obligationNumber: transportNumber(r.seq), reference: p.referenceNumber, debit: 0, credit: p.amount, transportId: r.id });
+      for (const p of r.payments.filter(isApprovedTransportPayment)) raw.push({ date: p.date, description: "Transport Payment", obligationNumber: transportNumber(r.seq), reference: p.referenceNumber, debit: 0, credit: p.amount, exchangeRate: p.exchangeRate ?? null, transportId: r.id });
     }
     raw.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     let running = 0;

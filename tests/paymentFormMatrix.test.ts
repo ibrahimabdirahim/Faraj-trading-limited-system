@@ -106,7 +106,6 @@ type Form = {
 const meta = { date: "2026-03-04", method: "Cash", referenceNumber: "", notes: "matrix" };
 const charge = (c: Case) => ({ charges: c.charges, chargesCurrency: c.cur });
 const paidOut = (c: Case): Fx => c.branch ? { cash: zero, A: both(c.cur, -(c.amount + c.charges)), B: zero } : { cash: own(c.cur, -(c.amount + c.charges)), A: zero, B: zero };
-const paidOutOwnCurrency = (c: Case): Fx => c.branch ? { cash: zero, A: own(c.cur, -(c.amount + c.charges)), B: zero } : { cash: own(c.cur, -(c.amount + c.charges)), A: zero, B: zero };
 const incoming = (c: Case): Fx => ({ cash: own(c.cur, c.amount), A: zero, B: zero });
 
 const forms: Form[] = [
@@ -124,14 +123,14 @@ const forms: Form[] = [
     create: (i) => A().createDeclarerPayment(i), update: (i) => A().updateDeclarerPayment(i), approve: (id) => A().approveDeclarerPayment(id), unapprove: (id) => A().unapproveDeclarerPayment(id), remove: (id) => A().deleteDeclarerPayment(id, PASSWORD), expect: paidOut },
   { name: "Pay Transport (obligation)", table: "transportPayment", branch: "optional", charges: true,
     setup: async () => ({}),
-    input: (c, x) => ({ ...x.payee, ...meta, amount: c.amount, currency: c.cur, charges: c.charges, branchId: c.branch ? x.a : null }),
+    input: (c, x) => ({ ...x.payee, ...meta, amount: c.amount, currency: c.cur, charges: c.charges, exchangeRate: RATE, branchId: c.branch ? x.a : null }),
     create: async (i: Record<string, unknown>) => A().createTransportPayment({ ...i, branchId: (i.branchId as string) ?? undefined, transportId: (await obligation(1_000_000, i.currency as string)).id } as never),
-    update: (i) => A().updateTransportPayment(i), approve: (id) => A().approveTransportPayment(id), unapprove: (id) => A().unapproveTransportPayment(id), remove: (id) => A().deleteTransportPayment(id, PASSWORD), expect: paidOutOwnCurrency },
+    update: (i) => A().updateTransportPayment(i), approve: (id) => A().approveTransportPayment(id), unapprove: (id) => A().unapproveTransportPayment(id), remove: (id) => A().deleteTransportPayment(id, PASSWORD), expect: paidOut },
   { name: "Pay Transport (Other driver payment)", table: "driverPayment", branch: "optional", charges: true,
     setup: async () => ({ driverId: (await driverFor()).id }),
-    input: (c, x) => ({ ...x.payee, ...meta, amount: c.amount, currency: c.cur, charges: c.charges, branchId: c.branch ? x.a : null }),
+    input: (c, x) => ({ ...x.payee, ...meta, amount: c.amount, currency: c.cur, charges: c.charges, exchangeRate: RATE, branchId: c.branch ? x.a : null }),
     create: (i: Record<string, unknown>) => A().createDriverPayment({ ...i, branchId: (i.branchId as string) ?? undefined } as never),
-    update: (i) => A().updateDriverPayment(i), approve: (id) => A().approveDriverPayment(id), unapprove: (id) => A().unapproveDriverPayment(id), remove: (id) => A().deleteDriverPayment(id, PASSWORD), expect: paidOutOwnCurrency },
+    update: (i) => A().updateDriverPayment(i), approve: (id) => A().approveDriverPayment(id), unapprove: (id) => A().unapproveDriverPayment(id), remove: (id) => A().deleteDriverPayment(id, PASSWORD), expect: paidOut },
   { name: "General Expense", table: "companyExpense", branch: "optional", charges: false,
     setup: async () => ({}),
     input: (c, x) => ({ type: "general", date: meta.date, categoryId, branchId: "", currency: c.cur, amount: c.amount, paymentMethod: "Cash", receiptImage: "", notes: "", exchangeRate: RATE, description: "matrix", balanceEffect: "increase", paidByBranchId: c.branch ? x.a : "" }),

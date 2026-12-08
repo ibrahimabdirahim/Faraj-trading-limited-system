@@ -12,6 +12,7 @@ import { getTransportDetailAction, deleteTransportPayment, updateTransportDetail
 import { TRANSPORT_TEXT_MAX } from "@/lib/transportEdit";
 import { isNextRedirectError } from "@/lib/nextRedirect";
 import RecordTransportPaymentForm from "./RecordTransportPaymentForm";
+import { rateText, usdEquivalentText } from "@/lib/transportRate";
 
 const STATUS_TONE: Record<TransportPaymentStatus, "approved" | "pending" | "blocked"> = { paid: "approved", partial: "pending", unpaid: "blocked" };
 const STATUS_LABEL: Record<TransportPaymentStatus, string> = { paid: "Paid", partial: "Partially Paid", unpaid: "Unpaid" };
@@ -130,10 +131,10 @@ export default function TransportDetailModal({ transportId, canPay, canDelete = 
               ) : (
                 <div className="card table-wrap">
                   <table>
-                    <thead><tr><th>Date</th><th className="num">Amount</th><th>Method</th><th>Reference</th><th>Recorded By</th><th>Status</th>{canDelete && <th></th>}</tr></thead>
+                    <thead><tr><th>Date</th><th className="num">Amount</th><th className="num">Rate (FC/$)</th><th className="num">USD Equivalent</th><th>Method</th><th>Reference</th><th>Recorded By</th><th>Status</th>{canDelete && <th></th>}</tr></thead>
                     <tbody>
                       {detail.payments.map((p) => (
-                        <tr key={p.id}><td className="num">{fmtDate(p.date)}</td><td className="num">{money(p.amount, cur)}</td><td className="t-sub">{p.method}</td><td className="t-sub">{p.referenceNumber || "—"}</td><td className="t-sub">{p.createdByName}</td>
+                        <tr key={p.id}><td className="num">{fmtDate(p.date)}</td><td className="num">{money(p.amount, cur)}</td><td className="num t-sub">{rateText(p.exchangeRate)}</td><td className="num">{usdEquivalentText({ amount: p.amount, currency: cur, exchangeRate: p.exchangeRate })}</td><td className="t-sub">{p.method}</td><td className="t-sub">{p.referenceNumber || "—"}</td><td className="t-sub">{p.createdByName}</td>
                           <td><StatusBadge status={p.status ?? "approved"} tone={(p.status ?? "approved") === "approved" ? "locked" : "pending"} label={(p.status ?? "approved") === "approved" ? "Approved" : "Pending"} /></td>
                           {canDelete && <td>{p.locked === false && <div style={{ display: "flex", justifyContent: "flex-end" }}><button type="button" className="icon-btn" title="Delete payment" aria-label="Delete payment" onClick={() => setDeleting(p)}><Icon name="trash" size={15} /></button></div>}</td>}</tr>
                       ))}

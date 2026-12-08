@@ -39,6 +39,7 @@ import { isSupplierReceiveCash, supplierPaymentAccountSign, supplierPurchaseAcco
 import { eligibleSinceOpening, openingAmountsAsOf, isOpeningEffectiveBy } from "./openingEligibility";
 import { formatBusinessDate } from "./businessDate";
 import { paymentNumber, goodsSettlementNumber, branchDispatchNumber, branchPaymentNumber, branchCashGivenNumber, branchToBranchNumber, branchGoodsSettlementNumber, companyExpenseNumber, fmtQty, fmt, money } from "./format";
+import { transportNumber } from "./transport";
 
 export { resolveDateRange, type DateRangePreset };
 
@@ -891,7 +892,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     attributed: eligibleSinceOpening([
       ...branchLedger.supplierPayments.map((p) => ({ ...p, label: `Supplier Payment — ${p.supplier.name}` })),
       ...branchLedger.declarerPayments.map((p) => ({ ...p, label: `Declarer Payment — ${p.declarer.name}` })),
-      ...branchLedger.transportPayments.map((p) => ({ id: p.id, seq: p.seq, referenceNumber: p.referenceNumber, ...singleCurrencyAttributed([p])[0], label: `Transport Payment — ${p.transport.transporterName || `Transport ${p.transport.seq}`}` })),
+      ...branchLedger.transportPayments.map((p) => ({ id: p.id, seq: p.seq, referenceNumber: p.referenceNumber, ...singleCurrencyAttributed([p])[0], label: `Transport Payment — ${p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})` })),
       ...branchLedger.driverPayments.map((p) => ({ id: p.id, seq: p.seq, referenceNumber: p.referenceNumber, ...singleCurrencyAttributed([p])[0], label: `Driver Payment — ${p.driver.name}` })),
       ...branchLedger.paidExpenses.map((e) => ({ id: e.id, seq: e.seq, referenceNumber: "", ...singleCurrencyAttributed([e])[0], label: `General Expense — ${e.category.name}` })),
     ].sort((a, b) => a.date.getTime() - b.date.getTime()), branchLedger.goodsOpeningBalance),

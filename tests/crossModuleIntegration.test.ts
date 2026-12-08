@@ -16,7 +16,7 @@ import { getTransportPayableRows, getTransportBalance, foldTransportByDriver } f
 import { getCashLedger, getAvailableCash } from "../lib/metrics";
 import { getExpenseCategoryTotals } from "../lib/expenses";
 import { getExpenseStatement } from "../lib/expensesReport";
-import { noTestDatabase } from "./testDb";
+import { noTestDatabase, ensureFinanceRate } from "./testDb";
 
 let token = "";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,6 +43,7 @@ const tokens: Record<string, string> = {};
 const num = (v: unknown) => { const t = String(v).trim(); const neg = t.startsWith("(") || t.startsWith("-"); return (Number(t.replace(/[^0-9.]/g, "")) || 0) * (neg ? -1 : 1); }; // fmtUsdCell shows a negative as ($1.00)
 const as = (who: string) => { token = tokens[who]; };
 
+let dropRate = async () => {};
 before(async () => {
   try { await prisma.$queryRaw`SELECT 1`; } catch (e) { skip = `database not reachable: ${e instanceof Error ? e.message : e}`; return; }
   if (!(/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? "") && /test/i.test(process.env.DATABASE_URL ?? ""))) { skip = "not a local test database"; return; }
@@ -69,9 +70,11 @@ before(async () => {
   // The declarer holds 100 bags (a Declarer purchase: goods land in Declarer Stock, not Central)
   const p = await prisma.supplierPurchase.create({ data: { supplierId, declarerId, date: D("2026-09-01"), totalAmount: 1000, currency: "CDF" } });
   await prisma.supplierPurchaseLine.create({ data: { purchaseId: p.id, productId, productName: `${tag} prod`, quantity: 100, unitCost: 10, lineTotal: 1000 } as never });
+  dropRate = await ensureFinanceRate();
   ready = true;
 });
 after(async () => {
+  await dropRate();
   M._load = origLoad;
   if (await noTestDatabase()) return;
   await prisma.transportPayment.deleteMany({ where: { transportId: { in: trackedTransports } } }).catch(() => {});
