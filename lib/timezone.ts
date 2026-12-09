@@ -109,11 +109,6 @@ export function formatLocalDate(date: Date | string, tz: string): string {
   return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: tz }).format(d);
 }
 
-// The business day ("YYYY-MM-DD") an instant fell on in `tz` — comparable with a stored business date.
-export function businessDayOf(date: Date, tz: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
-}
-
 // "9:26 AM", or "9:26 AM CAT" with withZone — always resolved in `tz` via Intl's own `timeZone`
 // option, regardless of which process (browser or Node server) happens to execute this.
 export function formatLocalTime(date: Date | string, tz: string, opts?: { withZone?: boolean }): string {

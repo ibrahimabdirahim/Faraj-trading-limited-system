@@ -19,7 +19,7 @@ async function main() {
   const { PrismaClient } = await import("@prisma/client");
   const prisma = new PrismaClient({ datasourceUrl: url + (url.includes("?") ? "&" : "?") + "connection_limit=1" });
   (globalThis as unknown as { prisma?: unknown }).prisma = prisma;
-  const { getConfiguredTimezone } = await import("../lib/timezone");
+  const { getConfiguredTimezone, businessDateOfInstant } = await import("../lib/timezone");
   const { parseBusinessDate, fmtDateInput } = await import("../lib/format");
   const { addDays, getBranchesWithGoodsBalances } = await import("../lib/metrics");
   const { getBranchStatement } = await import("../lib/statementBuilders");
@@ -57,7 +57,7 @@ async function main() {
   console.log(p.status !== "approved" ? "Not approved yet: it has reached no account." : `Approved, branch-funded: reached the branch ${p.currency} account only${p.exchangeRate === null ? "; with no saved rate the other currency cannot be calculated, so that statement shows the row without a deduction" : ""}.`);
 
   const day = parseBusinessDate(fmtDateInput(p.date));
-  const from = addDays(day, -45), to = addDays(parseBusinessDate(fmtDateInput(new Date())), 1);
+  const from = addDays(day, -45), to = addDays(parseBusinessDate(businessDateOfInstant(new Date(), tz)), 1);
   const st = await getBranchStatement({ branchId: p.branch.id, from, to });
   // The payment's own branch-paid charge (same currency, no rate yet) follows it into the other currency at the same rate.
   const chargeEq = rate && rate > 0 && p.exchangeRate === null && expense?.paidByBranchId && expense.exchangeRate === null && expense.status === "approved" ? otherCurrencyEquivalent(expense.amount, expense.currency, rate) : null;
