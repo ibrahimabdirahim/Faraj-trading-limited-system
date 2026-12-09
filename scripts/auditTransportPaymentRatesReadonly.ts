@@ -11,7 +11,8 @@
 //   --csv=<file>  also writes the proposal (every payment id and the rate it would receive; reverting = setting those ids' rate back to empty).
 import { prisma } from "../lib/db";
 import { fmtDateInput } from "../lib/format";
-import { getConfiguredTimezone, businessDayOf } from "../lib/timezone";
+import { getConfiguredTimezone } from "../lib/timezone";
+import { rateEvidence, otherCurrencyEquivalent } from "../lib/transportRateEvidence";
 import { transportNumber, transportPaymentNumber, driverPaymentNumber } from "../lib/transport";
 
 const select = { id: true, seq: true, amount: true, currency: true, date: true, createdAt: true, status: true, affectsBranchBalance: true, branch: { select: { name: true } } } as const;
@@ -32,14 +33,10 @@ async function main() {
       ...transport.map((p) => ({ ...p, ref: `${transportPaymentNumber(p.seq)} (${transportNumber(p.transport.seq)})` })),
       ...driver.map((p) => ({ ...p, ref: driverPaymentNumber(p.seq) })),
     ].filter((p) => !rated.has(p.id)).map((p) => {
-      const day = fmtDateInput(p.date), recorded = businessDayOf(p.createdAt, tz);
-      const inEffect = rates.filter((r) => r.effectiveAt <= p.createdAt && r.createdAt <= p.createdAt).at(-1);
-      const changedThatDay = rates.some((r) => businessDayOf(r.effectiveAt, tz) === day);
-      const finding = !inEffect ? "NONE" : recorded === day && !changedThatDay ? "CANDIDATE" : "REVIEW";
-      const why = !inEffect ? "no Finance rate existed yet" : recorded !== day ? `recorded ${recorded}, not on its date` : changedThatDay ? "the Finance rate changed that day" : "recorded on its date, one rate in effect";
+      const day = fmtDateInput(p.date);
+      const { finding, inEffect, why, rate: proposedRate } = rateEvidence(p, rates, tz);
       const other = p.currency === "USD" ? "CDF" : "USD";
-      const proposedRate = finding === "CANDIDATE" ? inEffect!.rate : null;
-      const equivalent = proposedRate === null ? null : p.currency === "USD" ? Math.round(p.amount * proposedRate) : Math.round((p.amount / proposedRate) * 100) / 100;
+      const equivalent = proposedRate === null ? null : otherCurrencyEquivalent(p.amount, p.currency, proposedRate).amount;
       const reached = p.status !== "approved" ? "not yet (pending)" : p.affectsBranchBalance ? `branch ${p.currency} only` : `company cash ${p.currency} only`;
       return { id: p.id, payment: p.ref, date: day, branch: p.affectsBranchBalance ? p.branch?.name ?? "—" : "—", amount: p.amount, currency: p.currency, status: p.status, paidFrom: p.affectsBranchBalance ? "branch" : "company", reachedToday: reached, finding, financeRateWhenRecorded: inEffect?.rate ?? "—", why, proposedRate, [`proposed ${other} equivalent`]: equivalent, branchAccountEffect: finding === "CANDIDATE" && p.affectsBranchBalance && p.status === "approved" ? `${other} account would also fall by ${equivalent}` : "—" };
     });
