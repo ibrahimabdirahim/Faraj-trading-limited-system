@@ -7,12 +7,14 @@
 //   REVIEW    — back-dated, or the rate changed that day: more than one rate is arguable.
 //   NONE      — no Finance rate existed when it was recorded.
 // Any back-fill is a separate, reversible change that the owner approves first.
+// For each payment it also says which account(s) the payment reached today and, for a CANDIDATE, the PROPOSED rate and the other-currency equivalent it would add to the branch account. These are proposals only.
+//   --csv=<file>  also writes the proposal (every payment id and the rate it would receive; reverting = setting those ids' rate back to empty).
 import { prisma } from "../lib/db";
 import { fmtDateInput } from "../lib/format";
 import { getConfiguredTimezone, businessDayOf } from "../lib/timezone";
 import { transportNumber, transportPaymentNumber, driverPaymentNumber } from "../lib/transport";
 
-const select = { id: true, seq: true, amount: true, currency: true, date: true, createdAt: true, status: true, affectsBranchBalance: true } as const;
+const select = { id: true, seq: true, amount: true, currency: true, date: true, createdAt: true, status: true, affectsBranchBalance: true, branch: { select: { name: true } } } as const;
 
 async function main() {
   const tz = await getConfiguredTimezone();
@@ -35,13 +37,25 @@ async function main() {
       const changedThatDay = rates.some((r) => businessDayOf(r.effectiveAt, tz) === day);
       const finding = !inEffect ? "NONE" : recorded === day && !changedThatDay ? "CANDIDATE" : "REVIEW";
       const why = !inEffect ? "no Finance rate existed yet" : recorded !== day ? `recorded ${recorded}, not on its date` : changedThatDay ? "the Finance rate changed that day" : "recorded on its date, one rate in effect";
-      return { payment: p.ref, date: day, amount: p.amount, currency: p.currency, status: p.status, paidFrom: p.affectsBranchBalance ? "branch" : "company", finding, financeRateWhenRecorded: inEffect?.rate ?? "—", why };
+      const other = p.currency === "USD" ? "CDF" : "USD";
+      const proposedRate = finding === "CANDIDATE" ? inEffect!.rate : null;
+      const equivalent = proposedRate === null ? null : p.currency === "USD" ? Math.round(p.amount * proposedRate) : Math.round((p.amount / proposedRate) * 100) / 100;
+      const reached = p.status !== "approved" ? "not yet (pending)" : p.affectsBranchBalance ? `branch ${p.currency} only` : `company cash ${p.currency} only`;
+      return { id: p.id, payment: p.ref, date: day, branch: p.affectsBranchBalance ? p.branch?.name ?? "—" : "—", amount: p.amount, currency: p.currency, status: p.status, paidFrom: p.affectsBranchBalance ? "branch" : "company", reachedToday: reached, finding, financeRateWhenRecorded: inEffect?.rate ?? "—", why, proposedRate, [`proposed ${other} equivalent`]: equivalent, branchAccountEffect: finding === "CANDIDATE" && p.affectsBranchBalance && p.status === "approved" ? `${other} account would also fall by ${equivalent}` : "—" };
     });
+    const show = rows.map((r) => { const { id, ...rest } = r; void id; return rest; });
 
     console.log(`Transport / driver payments: ${transport.length + driver.length}. With a saved rate: ${rated.size}. Without: ${rows.length}.`);
     if (!rows.length) return;
-    console.table(rows);
+    console.table(show);
     for (const f of ["CANDIDATE", "REVIEW", "NONE"]) console.log(`${f}: ${rows.filter((r) => r.finding === f).length}`);
+    const csvArg = process.argv.find((a) => a.startsWith("--csv="));
+    if (csvArg) {
+      const { writeFileSync } = await import("node:fs");
+      const head = ["id", "payment", "date", "branch", "amount", "currency", "status", "paidFrom", "finding", "proposedRate"];
+      writeFileSync(csvArg.slice(6), [head.join(","), ...rows.map((r) => head.map((h) => JSON.stringify((r as Record<string, unknown>)[h] ?? "")).join(","))].join("\n") + "\n");
+      console.log(`Proposal written to ${csvArg.slice(6)} (a local file; nothing was changed in the database).`);
+    }
     console.log("Nothing was changed. These payments keep no rate until a back-fill is separately approved.");
   }, { timeout: 60_000 });
 }
