@@ -1988,7 +1988,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
       companyExpenses: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { category: { select: { name: true } } } },
       supplierPayments: { where: { affectsBranchBalance: true, kind: "payment" }, orderBy: { date: "desc" }, include: { supplier: { select: { name: true } } } },
       declarerPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { declarer: { select: { name: true } } } },
-      transportPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { transport: { select: { seq: true, transporterName: true } } } },
+      transportPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { driver: { select: { name: true } }, transport: { select: { seq: true, transporterName: true } } } },
       driverPayments: { where: { affectsBranchBalance: true }, orderBy: { date: "desc" }, include: { driver: { select: { name: true } } } },
       paidExpenses: { orderBy: { date: "desc" }, include: { category: { select: { name: true } } } },
       goodsOpeningBalance: true,
@@ -2031,7 +2031,7 @@ export async function getBranchGoodsDetail(branchId: string): Promise<BranchGood
     attributedPayments: [
       ...b.supplierPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, exchangeRate: p.exchangeRate, description: `Supplier Payment — ${p.supplier.name}`, status: p.status })),
       ...b.declarerPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), amountCdf: p.amountCdf, amountUsd: p.amountUsd, exchangeRate: p.exchangeRate, description: `Declarer Payment — ${p.declarer.name}`, status: p.status })),
-      ...b.transportPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: p.exchangeRate, description: `Transport Payment — ${p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})`, status: p.status })),
+      ...b.transportPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: p.exchangeRate, description: `Transport Payment — ${p.driver?.name || p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})`, status: p.status })),
       ...b.driverPayments.map((p) => ({ id: p.id, reference: p.referenceNumber || paymentNumber(p.seq), date: fmtDateInput(p.date), ...legs(p), exchangeRate: p.exchangeRate, description: `Driver Payment — ${p.driver.name}`, status: p.status })),
       ...b.paidExpenses.map((e) => ({ id: e.id, reference: companyExpenseNumber(e.seq), date: fmtDateInput(e.date), ...legs(e), exchangeRate: e.exchangeRate, description: `General Expense — ${e.category.name}`, status: e.status })),
     ],
@@ -2806,7 +2806,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
   // itself (the obligation) is never a row here — it moves no cash.
   const transportPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.transportPayment.findMany({
     where: { status: "approved", ...COMPANY_CASH_PAYMENT_WHERE, ...dateWhere },
-    include: { transport: { select: { seq: true, transporterName: true, dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } } },
+    include: { driver: { select: { name: true } }, transport: { select: { seq: true, transporterName: true, dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } } },
   });
   // "Other" driver payments (2026-10-29) — the SAME approved rows getTransportPaymentsTotal adds, so the ledger keeps telescoping to Available Cash.
   const driverPayments = (filters.branchId || filters.supplierId) ? [] : await prisma.driverPayment.findMany({
@@ -2934,7 +2934,7 @@ export async function getCashLedger(filtersIn: { from?: Date; to?: Date; branchI
     // Outflow — same direction as Supplier/Declarer Payment. Single-currency row (see
     // TransportPayment.currency), so exactly one of outCdf/outUsd is set.
     entries.push({
-      date: tp.date, type: "Transport Payment", description: `Cash to Transporter — ${resolveTransporterName(dispatchDriverSnapshot(tp.transport.dispatch).driverName, tp.transport.transporterName)} (${transportNumber(tp.transport.seq)})`,
+      date: tp.date, type: "Transport Payment", description: `Cash to Transporter — ${tp.driver?.name || resolveTransporterName(dispatchDriverSnapshot(tp.transport.dispatch).driverName, tp.transport.transporterName)} (${transportNumber(tp.transport.seq)})`,
       inCdf: 0, outCdf: tp.currency === "CDF" ? tp.amount : 0, inUsd: 0, outUsd: tp.currency === "USD" ? tp.amount : 0, rate: tp.exchangeRate,
     });
   }

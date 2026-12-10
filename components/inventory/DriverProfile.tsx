@@ -6,7 +6,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import EmptyState from "@/components/shared/EmptyState";
 import { fmt, fmtDate, money, declarerDispatchNumber } from "@/lib/format";
 import { formatLocalDate } from "@/lib/timezone";
-import { transportNumber, transportRoom, driverPaymentNumber, type TransportPaymentStatus } from "@/lib/transport";
+import { transportNumber, transportRoom, driverPaymentNumber, isApprovedTransportPayment, type TransportPaymentStatus } from "@/lib/transport";
 import type { DriverProfile as DriverProfileData } from "@/lib/drivers";
 import RecordTransportPaymentForm from "@/components/suppliers/RecordTransportPaymentForm";
 import { rateText, usdEquivalentText } from "@/lib/transportRate";
@@ -113,7 +113,12 @@ export default function DriverProfile({ profile, canViewTransport, canPay, canEd
                       <td style={{ fontFamily: "var(--mono)" }}>{transportNumber(r.seq)}</td>
                       <td className="t-sub" title={r.sourceLabel}>{r.sourceLabel}</td>
                       <td className="num">{money(r.amount, r.currency as "CDF" | "USD")}</td>
-                      <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}</td>
+                      <td className="num">{money(r.paid, r.currency as "CDF" | "USD")}
+                        {/* A payment reassigned to another driver still pays this job, but no longer counts on this driver's account. */}
+                        {r.payments.filter((p) => isApprovedTransportPayment(p) && p.payeeDriverId && p.payeeDriverId !== driver.id).map((p) => (
+                          <div key={p.id} className="t-sub" data-testid="paid-to-other-driver">{money(p.amount, r.currency as "CDF" | "USD")} paid to {p.payeeDriverName}</div>
+                        ))}
+                      </td>
                       <td className="num" style={{ color: r.outstanding > 0 ? "var(--crit)" : undefined, fontWeight: r.outstanding > 0 ? 650 : undefined }}>{money(r.outstanding, r.currency as "CDF" | "USD")}</td>
                       <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status]} label={STATUS_LABEL[r.status]} /></td>
                       <td>

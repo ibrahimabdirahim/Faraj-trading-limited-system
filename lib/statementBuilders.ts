@@ -868,7 +868,7 @@ const BRANCH_INCLUDE = {
   supplierPayments: { where: { status: "approved", affectsBranchBalance: true, kind: "payment" }, orderBy: { date: "asc" as const }, include: { supplier: { select: { name: true } } } },
   declarerPayments: { where: { status: "approved", affectsBranchBalance: true }, orderBy: { date: "asc" as const }, include: { declarer: { select: { name: true } } } },
   // Transport / driver payments and General Expenses paid with this branch's money (2026-12-03) — the same rule.
-  transportPayments: { where: { status: "approved", affectsBranchBalance: true }, orderBy: { date: "asc" as const }, include: { transport: { select: { seq: true, transporterName: true } } } },
+  transportPayments: { where: { status: "approved", affectsBranchBalance: true }, orderBy: { date: "asc" as const }, include: { driver: { select: { name: true } }, transport: { select: { seq: true, transporterName: true } } } },
   driverPayments: { where: { status: "approved", affectsBranchBalance: true }, orderBy: { date: "asc" as const }, include: { driver: { select: { name: true } } } },
   paidExpenses: { where: { status: "approved" }, orderBy: { date: "asc" as const }, include: { category: { select: { name: true } } } },
   goodsOpeningBalance: true,
@@ -892,7 +892,7 @@ function buildBranchStatement(branchLedger: BranchWithLedger, from: Date, to: Da
     attributed: eligibleSinceOpening([
       ...branchLedger.supplierPayments.map((p) => ({ ...p, label: `Supplier Payment — ${p.supplier.name}` })),
       ...branchLedger.declarerPayments.map((p) => ({ ...p, label: `Declarer Payment — ${p.declarer.name}` })),
-      ...branchLedger.transportPayments.map((p) => ({ id: p.id, seq: p.seq, referenceNumber: p.referenceNumber, ...singleCurrencyAttributed([p])[0], label: `Transport Payment — ${p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})` })),
+      ...branchLedger.transportPayments.map((p) => ({ id: p.id, seq: p.seq, referenceNumber: p.referenceNumber, ...singleCurrencyAttributed([p])[0], label: `Transport Payment — ${p.driver?.name || p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})` })),
       ...branchLedger.driverPayments.map((p) => ({ id: p.id, seq: p.seq, referenceNumber: p.referenceNumber, ...singleCurrencyAttributed([p])[0], label: `Driver Payment — ${p.driver.name}` })),
       ...branchLedger.paidExpenses.map((e) => ({ id: e.id, seq: e.seq, referenceNumber: "", ...singleCurrencyAttributed([e])[0], label: `General Expense — ${e.category.name}` })),
     ].sort((a, b) => a.date.getTime() - b.date.getTime()), branchLedger.goodsOpeningBalance),

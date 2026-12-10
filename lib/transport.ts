@@ -38,7 +38,11 @@ export type TransportPaymentRow = {
   branchId?: string | null; branchName?: string | null; affectsBranchBalance?: boolean;
   // CDF per 1 USD saved on this payment (2026-12-08); null / absent = no recorded rate.
   exchangeRate?: number | null;
+  // Set only when this payment was reassigned to a driver other than its obligation's (2026-12-10). Absent / null = the obligation's driver.
+  payeeDriverId?: string | null; payeeDriverName?: string | null; payeeDriverNo?: string | null;
 };
+const payeeOf = (p: { driver?: { id: string; name: string; driverNo: string } | null }) => ({ payeeDriverId: p.driver?.id ?? null, payeeDriverName: p.driver?.name ?? null, payeeDriverNo: p.driver?.driverNo ?? null });
+const PAYEE_SELECT = { select: { id: true, name: true, driverNo: true } } as const;
 
 // THE rule for which saved payments count toward balances, Available Cash and statements: approved
 // ones only — the same policy Supplier Payments follow (a pending payment moves nothing).
@@ -69,7 +73,8 @@ export function splitSavedTransportPayments(rows: TransportPayableRow[]): { all:
       const approved = isApprovedTransportPayment(p);
       all.push({
         ...p, status: approved ? "approved" : "pending", locked: p.locked ?? approved, version: p.version ?? 1, seq: p.seq ?? 0,
-        transportId: t.id, transportSeq: t.seq, transporterName: t.transporterName, driverName: t.driverName, sourceLabel: t.sourceLabel,
+        // A reassigned payment is listed (and exported, searched) under the driver it now belongs to.
+        transportId: t.id, transportSeq: t.seq, transporterName: p.payeeDriverName ?? t.transporterName, driverName: p.payeeDriverName ?? t.driverName, sourceLabel: t.sourceLabel,
         transportAmount: t.amount, transportPaid: t.paid, transportRoom: transportRoom(t), transportCurrency: t.currency,
       });
     }
@@ -218,7 +223,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
     where: range ? { AND: [APPROVED_SOURCE_WHERE, { date: { gte: range.from, lt: range.to } }] } : APPROVED_SOURCE_WHERE,
     orderBy: { date: "desc" },
     include: {
-      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } }, branch: { select: { name: true } } } },
+      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } }, branch: { select: { name: true } }, driver: PAYEE_SELECT } },
       purchase: { select: { id: true, invoiceNumber: true, supplierId: true, goodsReceiptId: true, exchangeRate: true, supplier: { select: { name: true } } } },
       dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, declarerId: true, exchangeRate: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true } } } },
       createdBy: { select: { name: true } },
@@ -254,7 +259,7 @@ export async function getTransportPayableRows(range?: { from: Date; to: Date }):
         id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date),
         method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—",
         status: p.status, locked: p.locked, version: p.version, seq: p.seq, charges: p.charges, chargesCurrency: p.chargesCurrency, exchangeRate: p.exchangeRate,
-        branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance,
+        branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance, ...payeeOf(p),
       })),
     };
   });
@@ -278,7 +283,7 @@ export function flattenTransportPaymentHistory(rows: TransportPayableRow[]): Tra
     let remaining = t.amount;
     for (const p of chronological) {
       remaining -= p.amount;
-      out.push({ ...p, transportId: t.id, transportSeq: t.seq, transporterName: t.transporterName, sourceLabel: t.sourceLabel, originalAmount: t.amount, outstandingAfter: remaining });
+      out.push({ ...p, transportId: t.id, transportSeq: t.seq, transporterName: p.payeeDriverName ?? t.transporterName, sourceLabel: t.sourceLabel, originalAmount: t.amount, outstandingAfter: remaining });
     }
   }
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
@@ -339,15 +344,31 @@ export type DriverTransportTotals = {
   jobs: number; transportCost: number; paid: number; outstanding: number;
 };
 
+// THE driver a payment belongs to: the one it was reassigned to, else its obligation's.
+export const transportPaymentDriverId = (r: { driverId: string | null }, p: { payeeDriverId?: string | null }): string | null => p.payeeDriverId ?? r.driverId;
+
+// The transport COST stays with the obligation's driver; each approved PAYMENT counts for its own driver (they differ only after a reassignment),
+// exactly once — so the sum over all drivers is the same either way.
 export function foldTransportByDriver(rows: TransportPayableRow[]): DriverTransportTotals[] {
   const byKey = new Map<string, DriverTransportTotals>();
-  for (const r of rows) {
-    if (!r.driverId) continue;
-    const currency: "CDF" | "USD" = r.currency === "USD" ? "USD" : "CDF";
-    const key = `${r.driverId}:${currency}`;
-    const t = byKey.get(key) ?? { driverId: r.driverId, driverName: r.driverName ?? "", driverNo: r.driverNo ?? "", currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0 };
-    t.jobs += 1; t.transportCost += r.amount; t.paid += r.paid; t.outstanding += r.outstanding;
+  const bucket = (driverId: string, driverName: string, driverNo: string, currency: "CDF" | "USD") => {
+    const key = `${driverId}:${currency}`;
+    const t = byKey.get(key) ?? { driverId, driverName, driverNo, currency, jobs: 0, transportCost: 0, paid: 0, outstanding: 0 };
     byKey.set(key, t);
+    return t;
+  };
+  for (const r of rows) {
+    const currency: "CDF" | "USD" = r.currency === "USD" ? "USD" : "CDF";
+    const moved = (r.payments ?? []).filter((p) => isApprovedTransportPayment(p) && !!p.payeeDriverId && p.payeeDriverId !== r.driverId);
+    if (r.driverId) {
+      const t = bucket(r.driverId, r.driverName ?? "", r.driverNo ?? "", currency);
+      const movedAway = moved.reduce((a, p) => a + p.amount, 0);
+      t.jobs += 1; t.transportCost += r.amount; t.paid += r.paid - movedAway; t.outstanding += r.outstanding + movedAway;
+    }
+    for (const p of moved) {
+      const t = bucket(p.payeeDriverId!, p.payeeDriverName ?? "", p.payeeDriverNo ?? "", currency);
+      t.paid += p.amount; t.outstanding -= p.amount;
+    }
   }
   return [...byKey.values()].sort((a, b) => a.driverName.localeCompare(b.driverName) || a.currency.localeCompare(b.currency));
 }
@@ -474,7 +495,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
   const t = await prisma.transport.findUnique({
     where: { id },
     include: {
-      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } }, branch: { select: { name: true } } } },
+      payments: { orderBy: { date: "desc" }, include: { createdBy: { select: { name: true } }, branch: { select: { name: true } }, driver: PAYEE_SELECT } },
       purchase: { select: { id: true, invoiceNumber: true, date: true, goodsReceiptId: true, supplier: { select: { name: true } }, lines: { select: { productName: true, quantity: true, unitCost: true, transportCost: true }, orderBy: { id: "asc" } } , currency: true } },
       dispatch: { select: { id: true, seq: true, date: true, status: true, reference: true, driverName: true, driverNo: true, declarer: { select: { name: true } }, driver: { select: { id: true, name: true, driverNo: true, status: true } }, lines: { select: { quantity: true, unitCost: true, currency: true, transportCost: true, product: { select: { name: true } } } } } },
       createdBy: { select: { name: true } },
@@ -505,7 +526,7 @@ export async function getTransportDetail(id: string): Promise<TransportDetail | 
     sourceApproval: t.dispatch?.status ?? null,
     declarerName: t.dispatch?.declarer.name ?? null, supplierName: t.purchase?.supplier.name ?? null,
     totalQuantity, transportPerUnit, lines,
-    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq, exchangeRate: p.exchangeRate, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance })),
+    payments: t.payments.map((p) => ({ id: p.id, amount: p.amount, currency: p.currency, date: fmtDateInput(p.date), method: p.method, referenceNumber: p.referenceNumber, notes: p.notes, createdByName: p.createdBy?.name ?? "—", status: p.status, locked: p.locked, version: p.version, seq: p.seq, exchangeRate: p.exchangeRate, branchId: p.branchId, branchName: p.branch?.name ?? null, affectsBranchBalance: p.affectsBranchBalance, ...payeeOf(p) })),
     createdByName: t.createdBy?.name ?? "—",
   };
 }
@@ -625,15 +646,19 @@ export type TransporterStatement = {
 };
 
 export function buildTransporterStatement(transporterName: string, rows: TransportPayableRow[]): TransporterStatement[] {
-  const own = rows.filter((r) => r.transporterName.trim().toLowerCase() === transporterName.trim().toLowerCase());
+  const wanted = transporterName.trim().toLowerCase();
+  const isWanted = (name: string) => name.trim().toLowerCase() === wanted;
+  // A reassigned payment is on its new driver's statement, not on the obligation's.
+  const paidHere = (r: TransportPayableRow) => r.payments.filter((p) => isApprovedTransportPayment(p) && isWanted(p.payeeDriverName ?? r.transporterName));
+  const own = rows.filter((r) => isWanted(r.transporterName) || paidHere(r).length > 0);
   const byCurrency = new Map<string, TransportPayableRow[]>();
   for (const r of own) byCurrency.set(r.currency, [...(byCurrency.get(r.currency) ?? []), r]);
   return [...byCurrency.entries()].map(([currency, currencyRows]) => {
     type RawLine = Omit<TransporterStatementLine, "balance">;
     const raw: RawLine[] = [];
     for (const r of currencyRows) {
-      raw.push({ date: r.date, description: "Transport Cost", obligationNumber: transportNumber(r.seq), reference: r.reference, debit: r.amount, credit: 0, transportId: r.id });
-      for (const p of r.payments.filter(isApprovedTransportPayment)) raw.push({ date: p.date, description: "Transport Payment", obligationNumber: transportNumber(r.seq), reference: p.referenceNumber, debit: 0, credit: p.amount, exchangeRate: p.exchangeRate ?? null, transportId: r.id });
+      if (isWanted(r.transporterName)) raw.push({ date: r.date, description: "Transport Cost", obligationNumber: transportNumber(r.seq), reference: r.reference, debit: r.amount, credit: 0, transportId: r.id });
+      for (const p of paidHere(r)) raw.push({ date: p.date, description: "Transport Payment", obligationNumber: transportNumber(r.seq), reference: p.referenceNumber, debit: 0, credit: p.amount, exchangeRate: p.exchangeRate ?? null, transportId: r.id });
     }
     raw.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     let running = 0;
@@ -641,12 +666,8 @@ export function buildTransporterStatement(transporterName: string, rows: Transpo
       running += l.debit - l.credit;
       return { ...l, balance: running };
     });
-    return {
-      transporterName, currency: currency as "CDF" | "USD", lines,
-      totalCost: currencyRows.reduce((a, r) => a + r.amount, 0),
-      totalPaid: currencyRows.reduce((a, r) => a + r.paid, 0),
-      closingBalance: currencyRows.reduce((a, r) => a + r.outstanding, 0),
-    };
+    const totalCost = lines.reduce((a, l) => a + l.debit, 0), totalPaid = lines.reduce((a, l) => a + l.credit, 0);
+    return { transporterName, currency: currency as "CDF" | "USD", lines, totalCost, totalPaid, closingBalance: totalCost - totalPaid };
   });
 }
 

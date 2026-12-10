@@ -53,7 +53,7 @@ import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type Opera
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData, getExpenseCategoryTotals } from "@/lib/expenses";
-import { audit, auditChange } from "@/lib/audit";
+import { audit, auditChange, requestMeta, actorRole } from "@/lib/audit";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { futureTransactionDateError } from "@/lib/futureDatePolicy";
 import { normalizeBranchCategoryName, branchCategoryNameKey } from "@/lib/branchExpenseRecords";
@@ -2043,6 +2043,19 @@ export async function getTransportDriverOptionsAction(transportId: string): Prom
   return { blocked: null, drivers, ...info };
 }
 
+// PAYMENT DRIVER (2026-12-10, replaces the 2026-11-28 rule for the Edit Transport Payment form only): choosing another driver there moves THAT PAYMENT.
+// The Declarer Dispatch, its transport cost and every other payment stay exactly as they are. Stored on the payment; null = the dispatch's driver.
+export async function getTransportPaymentDriverOptionsAction(paymentId: string): Promise<{ blocked: string | null; drivers: { id: string; name: string; driverNo: string }[]; currentDriverId: string | null; obligationDriverName: string | null }> {
+  await requirePermission("suppliers", "edit");
+  const p = await prisma.transportPayment.findUnique({ where: { id: paymentId }, select: { driverId: true, transport: { select: { dispatch: { select: DRIVER_SOURCE_SELECT } } } } });
+  const dispatch = p?.transport.dispatch ?? null;
+  const currentDriverId = p?.driverId ?? dispatch?.driverId ?? null;
+  const obligationDriverName = dispatchDriverSnapshot(dispatch).driverName;
+  if (!dispatch?.driverId) return { blocked: "This transport has no driver, so its payment cannot be assigned to one.", drivers: [], currentDriverId, obligationDriverName };
+  const drivers = await prisma.driver.findMany({ where: { OR: [{ status: "Active" }, { id: { in: [dispatch.driverId, ...(currentDriverId ? [currentDriverId] : [])] } }] }, orderBy: { name: "asc" }, select: { id: true, name: true, driverNo: true } });
+  return { blocked: null, drivers, currentDriverId, obligationDriverName };
+}
+
 // THE one way a Transport screen changes a driver: authorise and validate (plan), write the DISPATCH's driver inside the caller's transaction (apply), then audit old → new.
 const DRIVER_SOURCE_SELECT = { id: true, seq: true, status: true, locked: true, driverId: true, driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } as const;
 type DriverSource = Prisma.DeclarerDispatchGetPayload<{ select: typeof DRIVER_SOURCE_SELECT }>;
@@ -2129,8 +2142,9 @@ export type TransportPaymentInput = {
 // a double click or two concurrent users can never apply a payment twice or skip a state.
 // Who the payment is for = the same name every Transport screen shows: the dispatch's current driver, else the recorded transporter (a driver change must not leave the old name in new audit entries).
 const TRANSPORT_AUDIT_SELECT = { seq: true, transporterName: true, dispatch: { select: { driverName: true, driverNo: true, driver: { select: { id: true, name: true, driverNo: true } } } } } as const;
-async function transportPaymentAuditText(p: { amount: number; currency: string; date: Date; transport: Prisma.TransportGetPayload<{ select: typeof TRANSPORT_AUDIT_SELECT }> }) {
-  const who = dispatchDriverSnapshot(p.transport.dispatch).driverName || p.transport.transporterName || "no transporter";
+async function transportPaymentAuditText(p: { amount: number; currency: string; date: Date; driverId?: string | null; transport: Prisma.TransportGetPayload<{ select: typeof TRANSPORT_AUDIT_SELECT }> }) {
+  const payee = p.driverId ? (await prisma.driver.findUnique({ where: { id: p.driverId }, select: { name: true } }))?.name : undefined; // a reassigned payment names its own driver
+  const who = payee || dispatchDriverSnapshot(p.transport.dispatch).driverName || p.transport.transporterName || "no transporter";
   return `${who} (${transportNumber(p.transport.seq)}) · ${money(p.amount, p.currency as "CDF" | "USD")} · ${fmtDate(p.date)}`;
 }
 
@@ -2233,9 +2247,21 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
   const payCur: ChargeCurrency = existing.currency === "USD" ? "USD" : "CDF";
   const chargesCheck = normalizePaymentCharges({ charges: input.charges, chargesCurrency: payCur }, [payCur], payCur);
   if (!chargesCheck.ok) return { ok: false, error: chargesCheck.error };
-  // The driver is not a payment field: choosing one here changes the linked dispatch's driver (same rules as the Transport screen), saved together with the payment or not at all.
-  const planned = await planDriverChange(user.id, existing.transport.dispatch, input.driverId);
-  if (!planned.ok) return planned;
+  // Reassigning the driver changes only this payment (see getTransportPaymentDriverOptionsAction). Omitted / unchanged = leave it as it is.
+  const obligationDriverId = existing.transport.dispatch?.driverId ?? null;
+  const previousDriverId = existing.driverId ?? obligationDriverId;
+  let reassign: { driverId: string | null; fromId: string | null; fromName: string; toId: string; toName: string } | null = null;
+  if (input.driverId && input.driverId !== previousDriverId) {
+    if (!obligationDriverId) return { ok: false, error: "This transport has no driver, so its payment cannot be assigned to one." };
+    const [to, from] = await Promise.all([
+      prisma.driver.findUnique({ where: { id: input.driverId }, select: { id: true, name: true, status: true } }),
+      previousDriverId ? prisma.driver.findUnique({ where: { id: previousDriverId }, select: { name: true } }) : null,
+    ]);
+    if (!to) return { ok: false, error: "Selected driver not found." };
+    if (to.status !== "Active" && to.id !== obligationDriverId) return { ok: false, error: "That driver is inactive — choose an active driver." };
+    reassign = { driverId: to.id === obligationDriverId ? null : to.id, fromId: previousDriverId, fromName: from?.name ?? "none", toId: to.id, toName: to.name };
+  }
+  const [meta, role] = await Promise.all([requestMeta(), actorRole(user.id)]);
   // Branch: omitted = keep exactly what was saved; the same branch keeps its stored treatment; a different one follows the new-payment rule (lib/paymentTreatment.ts).
   const nextBranchId = input.branchId === undefined ? existing.branchId : input.branchId || null;
   const existingBranchError = await checkBranchAccess(user.id, user.roleRef?.key, existing.branchId);
@@ -2253,10 +2279,16 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
       if (amountError) throw new RejectedError(amountError);
       const claim = await tx.transportPayment.updateMany({
         where: { id: input.id, version: input.version, locked: false, status: "pending" },
-        data: { amount: input.amount, exchangeRate: validRate(input.exchangeRate) ?? existing.exchangeRate, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, version: { increment: 1 } },
+        data: { amount: input.amount, exchangeRate: validRate(input.exchangeRate) ?? existing.exchangeRate, date, method: input.method || "Cash", referenceNumber: input.referenceNumber || "", notes: input.notes || "", charges: chargesCheck.charges, chargesCurrency: chargesCheck.chargesCurrency, branchId: nextBranchId, affectsBranchBalance: nextAffects, ...(reassign ? { driverId: reassign.driverId } : {}), version: { increment: 1 } },
       });
       if (claim.count === 0) throw new RejectedError(STALE_VERSION_ERROR);
-      if (planned.change) await applyDriverChange(tx, planned.change);
+      // Written in the SAME transaction: the reassignment and its audit record are saved together or not at all.
+      if (reassign) await tx.auditLog.create({ data: {
+        userId: user.id, role, ipAddress: meta.ip, userAgent: meta.ua, action: "update", entity: "TransportPayment",
+        detail: `Transport Payment Driver Reassigned — ${transportPaymentNumber(existing.seq)} (${transportNumber(existing.transport.seq)}): ${reassign.fromName} → ${reassign.toName} · ${money(existing.amount, existing.currency as "CDF" | "USD")}`,
+        previousValues: JSON.stringify({ paymentId: existing.id, transportId: existing.transportId, driverId: reassign.fromId, driverName: reassign.fromName, amount: existing.amount, currency: existing.currency }),
+        newValues: JSON.stringify({ paymentId: existing.id, transportId: existing.transportId, driverId: reassign.toId, driverName: reassign.toName, amount: input.amount, currency: existing.currency }),
+      } });
     });
   } catch (err) {
     if (err instanceof RejectedError || err instanceof LineTransportError) return { ok: false, error: err.message };
@@ -2265,7 +2297,6 @@ export async function updateTransportPayment(input: TransportPaymentUpdateInput)
   const p = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id }, include: { transport: { select: TRANSPORT_AUDIT_SELECT } } });
   const savedRow = await prisma.transportPayment.findUniqueOrThrow({ where: { id: input.id } });
   await auditChange(user.id, "update", "TransportPayment", `Transport payment updated — ${await transportPaymentAuditText(p)}${await treatmentNote(existing, savedRow)}`, paymentSnapshot(existing), paymentSnapshot(savedRow));
-  if (planned.change) await auditDriverChange(user.id, planned.change, `Edit Transport Payment screen (${transportNumber(existing.transport.seq)})`);
   revalidateSuppliers();
   revalidatePath("/finance");
   return { ok: true, id: p.id };
@@ -2307,7 +2338,7 @@ export async function approveTransportPayment(id: string) {
   if (existing.transport.dispatch && existing.transport.dispatch.status !== "approved") return { ok: false, error: PENDING_DISPATCH_TRANSPORT_ERROR };
   // DOUBLE-DEDUCTION GUARD (2026-10-29 "Other" driver payments): the driver's own lock FIRST (the one approveDriverPayment takes), then the
   // obligation's — one fixed order, so the two approvals can never deadlock and can never both read a stale driver balance.
-  const driverId = existing.transport.dispatch?.driverId ?? null;
+  const driverId = existing.driverId ?? existing.transport.dispatch?.driverId ?? null;
   const locks: [number, string][] = driverId ? [[LOCK.CREATE_DEDUP, driverLockKey(driverId)], [LOCK.CREATE_DEDUP, existing.transportId]] : [[LOCK.CREATE_DEDUP, existing.transportId]];
   let chargeSync: ChargeSync = { action: "none", expenseId: null, seq: null };
   try {
@@ -2402,7 +2433,8 @@ async function driverOutstandingIn(tx: Prisma.TransactionClient, driverId: strin
   const [opening, costs, paid, other] = await Promise.all([
     tx.driverOpeningBalance.findUnique({ where: { driverId }, select: { amountCdf: true, amountUsd: true } }),
     tx.transport.aggregate({ where: { currency, dispatch: { driverId, status: "approved" } }, _sum: { amount: true } }),
-    tx.transportPayment.aggregate({ where: { currency, status: "approved", transport: { dispatch: { driverId, status: "approved" } } }, _sum: { amount: true } }),
+    // A payment counts for the driver it was reassigned to, else for its dispatch's driver (the same rule as foldTransportByDriver).
+    tx.transportPayment.aggregate({ where: { currency, status: "approved", OR: [{ driverId, transport: { dispatch: { status: "approved" } } }, { driverId: null, transport: { dispatch: { driverId, status: "approved" } } }] }, _sum: { amount: true } }),
     driverOtherPaid(tx, driverId, currency),
   ]);
   const openingAmount = currency === "USD" ? (opening?.amountUsd ?? 0) : (opening?.amountCdf ?? 0);
@@ -3557,10 +3589,10 @@ export async function updateDriver(input: DriverUpdateInput): Promise<{ ok: true
 export async function deleteDriver(id: string, password: string) {
   const user = await requirePermission("inventory", "edit");
   if (!(await verifyOwnPassword(user, password))) return { ok: false, error: WRONG_PASSWORD_ERROR };
-  const d = await prisma.driver.findUnique({ where: { id }, include: { _count: { select: { payments: true } } } });
+  const d = await prisma.driver.findUnique({ where: { id }, include: { _count: { select: { payments: true, transportPayments: true } } } });
   if (!d) return { ok: false, error: "Driver not found." };
   // "Other" payments (DriverPayment, 2026-10-29) are financial history that must never be cascade-deleted — mark the driver Inactive instead.
-  if (d._count.payments > 0) return { ok: false, error: `${d.name} has payment history — mark the driver Inactive instead of deleting.` };
+  if (d._count.payments + d._count.transportPayments > 0) return { ok: false, error: `${d.name} has payment history — mark the driver Inactive instead of deleting.` };
   await prisma.driver.delete({ where: { id } });
   await audit(user.id, "delete", "Driver", d.name);
   revalidatePath("/inventory/drivers");

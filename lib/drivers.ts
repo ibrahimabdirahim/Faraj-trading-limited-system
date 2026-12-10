@@ -126,14 +126,15 @@ export async function getDriverProfile(driverId: string, opts: { withTransport?:
     dispatchCount: driver.dispatches.length,
     transportJobs: transports.length,
     openingBalance,
-    totals: opts.withTransport ? applyDriverOpeningBalance(foldTransportByDriver(transports), openingBalance, driver, foldDriverOtherPayments(otherPayments)) : [],
+    // Folded over ALL rows, then narrowed: a payment reassigned to this driver sits on another driver's obligation.
+    totals: opts.withTransport ? applyDriverOpeningBalance(foldTransportByDriver(transportRows).filter((t) => t.driverId === driver.id), openingBalance, driver, foldDriverOtherPayments(otherPayments)) : [],
     dispatches: driver.dispatches.map((d) => ({
       id: d.id, seq: d.seq, date: fmtDateInput(d.date), arrivalDate: d.arrivalDate ? fmtDateInput(d.arrivalDate) : null,
       declarerName: d.declarer.name, reference: d.reference, status: d.status, locked: d.locked,
       totalQuantity: d.lines.reduce((a, l) => a + l.quantity, 0), lineCount: d.lines.length,
     })),
     transports,
-    payments: flattenTransportPaymentHistory(transports),
+    payments: flattenTransportPaymentHistory(transportRows).filter((p) => (p.payeeDriverId ?? transportRows.find((r) => r.id === p.transportId)?.driverId) === driver.id),
     otherPayments,
   };
 }

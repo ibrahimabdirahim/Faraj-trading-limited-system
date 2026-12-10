@@ -36,7 +36,7 @@ describe("form (source)", () => {
     assert.match(fnBody(actions, "createDeclarerDispatch"), /advanceAmount: Number\(input\.advanceAmount\) \|\| 0, advanceCurrency: input\.advanceCurrency \|\| "CDF"/);
     assert.match(fnBody(actions, "updateDeclarerDispatch"), /\.\.\.\(input\.advanceAmount !== undefined \? \{ advanceAmount: Number\(input\.advanceAmount\) \|\| 0, advanceCurrency: input\.advanceCurrency \|\| "CDF" \} : \{\}\)/);
     assert.match(read("database/prisma/schema.prisma"), /advanceAmount\s+Float\s+@default\(0\)/, "no schema change — the columns stay");
-    assert.equal(fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /advance|driver/i.test(d) && d > "20261008" && !/driver_other_payment/.test(d)).length, 0, "no migration (the later, explicitly-required Pay Transport \"Other\" DriverPayment migration, 2026-10-29, is unrelated to the dispatch advance)");
+    assert.equal(fs.readdirSync(path.join(__dirname, "../database/prisma/migrations")).filter((d) => /advance|driver/i.test(d) && d > "20261008" && !/driver_other_payment|transport_payment_driver/.test(d)).length, 0, "no migration (the later, explicitly-required Pay Transport \"Other\" DriverPayment migration, 2026-10-29, is unrelated to the dispatch advance)");
   });
 });
 

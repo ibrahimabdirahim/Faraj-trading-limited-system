@@ -1843,12 +1843,17 @@ model TransportPayment {
   branchId             String?
   branch               Branch?   @relation("TransportPaymentBranch", fields: [branchId], references: [id], onDelete: SetNull)
   affectsBranchBalance Boolean   @default(false)
+  // PAYEE DRIVER (2026-12-10): set only when THIS payment was reassigned to a driver other than the one on the obligation's Declarer Dispatch.
+  // Null (every earlier row, and the normal case) = the dispatch's driver. Reassigning never touches the dispatch, its transport cost or other payments.
+  driverId        String?
+  driver          Driver?   @relation("TransportPaymentDriver", fields: [driverId], references: [id], onDelete: Restrict)
   createdAt       DateTime  @default(now())
 
   @@index([transportId])
   @@index([date])
   @@index([status, date])
   @@index([branchId])
+  @@index([driverId])
 }
 
 // A company-wide starting Transport balance (2026-09-22 "Transport Opening Balance") — amount
@@ -1969,6 +1974,7 @@ model Driver {
   dispatches     DeclarerDispatch[]
   openingBalance DriverOpeningBalance?
   payments       DriverPayment[]
+  transportPayments TransportPayment[] @relation("TransportPaymentDriver")
 }
 
 // An "OTHER" payment to a driver (2026-10-29 Pay Transport → Transport Obligation: Other) — cash paid to a managed Driver that is NOT

@@ -1978,7 +1978,7 @@ async function buildSupplierSection(from: Date, to: Date, filters: ReportFilters
 // Transport / driver payments and General Expenses paid with this branch's own money on one business day (2026-12-03), as two-leg rows with a label.
 async function loadBranchOtherPaidForDay(branchId: string, day: Date) {
   const [transport, driver, expenses] = await Promise.all([
-    prisma.transportPayment.findMany({ where: { branchId, date: day, status: "approved", affectsBranchBalance: true }, include: { transport: { select: { seq: true, transporterName: true } } }, orderBy: { seq: "asc" } }),
+    prisma.transportPayment.findMany({ where: { branchId, date: day, status: "approved", affectsBranchBalance: true }, include: { driver: { select: { name: true } }, transport: { select: { seq: true, transporterName: true } } }, orderBy: { seq: "asc" } }),
     prisma.driverPayment.findMany({ where: { branchId, date: day, status: "approved", affectsBranchBalance: true }, include: { driver: { select: { name: true } } }, orderBy: { seq: "asc" } }),
     prisma.companyExpense.findMany({ where: { paidByBranchId: branchId, date: day, status: "approved" }, include: { category: { select: { name: true } } }, orderBy: { seq: "asc" } }),
   ]);
@@ -1986,7 +1986,7 @@ async function loadBranchOtherPaidForDay(branchId: string, day: Date) {
   // The saved rate and its USD equivalent travel with the line; the branch-cash legs stay the recorded currency only.
   const atRate = (p: { amount: number; currency: string; exchangeRate: number | null }) => (p.exchangeRate ? ` (rate ${rateText(p.exchangeRate)}, USD ${usdEquivalentText(p)})` : "");
   return [
-    ...transport.map((p) => ({ label: `Transport Payment — ${p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})${atRate(p)}`, ...legs(p) })),
+    ...transport.map((p) => ({ label: `Transport Payment — ${p.driver?.name || p.transport.transporterName || "Transport"} (${transportNumber(p.transport.seq)})${atRate(p)}`, ...legs(p) })),
     ...driver.map((p) => ({ label: `Driver Payment — ${p.driver.name}${atRate(p)}`, ...legs(p) })),
     ...expenses.map((e) => ({ label: `General Expense — ${e.category.name}`, ...legs(e) })),
   ];

@@ -472,7 +472,7 @@ describe("UI: the page shows the opening balance card, the totals bar, and the p
 
   test("the payment form shows Transporter, Transport cost, Already paid, Remaining outstanding, and disables Confirm while the amount is invalid", () => {
     const form = read("components/suppliers/RecordTransportPaymentForm.tsx");
-    assert.match(form, /<span className="rl">Transporter<\/span><span className="rv">\{transporterName\}<\/span>/);
+    assert.match(form, /<span className="rl">Transporter<\/span><span className="rv">\{drivers\?\.obligationDriverName \?\? transporterName\}<\/span>/);
     assert.match(form, /<span className="rl">Transport cost<\/span><span className="rv num">\{money\(transportCost, currency\)\}<\/span>/);
     assert.match(form, /<span className="rl">Already paid<\/span><span className="rv num">\{money\(paidSoFar, currency\)\}<\/span>/);
     assert.match(form, /Remaining outstanding/);

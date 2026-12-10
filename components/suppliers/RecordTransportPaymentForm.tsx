@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
-import { createTransportPayment, updateTransportPayment, getTransportDriverOptionsAction } from "@/app/actions";
+import { createTransportPayment, updateTransportPayment, getTransportPaymentDriverOptionsAction } from "@/app/actions";
 import { todayInZone, money } from "@/lib/format";
 import { transportPaymentAmountError, transportNumber } from "@/lib/transport";
 import { isNextRedirectError, isStaleActionError, reloadForStaleAction } from "@/lib/nextRedirect";
@@ -52,8 +52,8 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
   const [charges, setCharges] = useState(payment?.charges ? String(payment.charges) : "");
   const [branchId, setBranchId] = useState(payment?.branchId ?? "");
   const [rate, setRate] = useState(payment?.exchangeRate ? String(payment.exchangeRate) : "");
-  // Edit mode only: the registered drivers and whether this record's driver may be changed (decided by the server, which re-checks on save).
-  const [drivers, setDrivers] = useState<Awaited<ReturnType<typeof getTransportDriverOptionsAction>> | null>(null);
+  // Edit mode only: the driver THIS payment belongs to and the drivers it can be moved to (decided by the server, which re-checks on save).
+  const [drivers, setDrivers] = useState<Awaited<ReturnType<typeof getTransportPaymentDriverOptionsAction>> | null>(null);
   const [driverId, setDriverId] = useState("");
   function openEditor() {
     // Every open starts from the saved payment (2026-12-07): values abandoned with Cancel must never be saved back.
@@ -63,13 +63,12 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
     setOpen(true);
     if (!payment) return;
     setDrivers(null); setDriverId("");
-    getTransportDriverOptionsAction(transportId)
+    getTransportPaymentDriverOptionsAction(payment.id)
       .then((d) => { setDrivers(d); setDriverId(d.currentDriverId ?? ""); })
-      .catch(() => setDrivers({ blocked: "Drivers could not be loaded. Close and open the form again to change the driver.", drivers: [], currentDriverId: null, dispatchNumber: null, transportNumbers: [] }));
+      .catch(() => setDrivers({ blocked: "Drivers could not be loaded. Close and open the form again to change the driver.", drivers: [], currentDriverId: null, obligationDriverName: null }));
   }
   const canPickDriver = !!drivers && !drivers.blocked;
   const driverChanged = canPickDriver && !!driverId && driverId !== (drivers.currentDriverId ?? "");
-  const pickedName = driverChanged ? drivers.drivers.find((d) => d.id === driverId)?.name : undefined;
 
   function reset() {
     if (payment) return;
@@ -126,11 +125,9 @@ export default function RecordTransportPaymentForm({ transportId, transportSeq, 
                       {drivers.drivers.map((d) => <option key={d.id} value={d.id}>{d.name}{d.driverNo ? ` (${d.driverNo})` : ""}</option>)}
                     </select>
                   : drivers ? (driverName || "—") : "Loading…"}</span></div>}
-                {editing && canPickDriver && <div className="t-sub" style={{ fontSize: 12, padding: "4px 0" }} data-testid="payment-driver-note">This changes the driver on dispatch {drivers.dispatchNumber}, so it applies to all of its transport ({drivers.transportNumbers.join(", ")}) and their payments, including approved ones. Amounts and company totals do not change. “Other” driver payments and driver opening balances stay where they are.</div>}
+                {editing && canPickDriver && <div className="t-sub" style={{ fontSize: 12, padding: "4px 0" }} data-testid="payment-driver-note">Changing the driver moves only this payment to the new driver’s account. The Declarer Dispatch and the transport cost stay with {drivers.obligationDriverName ?? "the original driver"}. It counts once the payment is approved again.</div>}
                 {editing && drivers?.blocked && <div className="t-sub" style={{ fontSize: 12, padding: "4px 0" }} data-testid="payment-driver-locked">{drivers.blocked}</div>}
-                {pickedName
-                  ? <div className="review-line"><span className="rl">Transporter</span><span className="rv">{pickedName}</span></div>
-                  : <div className="review-line"><span className="rl">Transporter</span><span className="rv">{transporterName}</span></div>}
+                <div className="review-line"><span className="rl">Transporter</span><span className="rv">{drivers?.obligationDriverName ?? transporterName}</span></div>
                 <div className="review-line"><span className="rl">Transport cost</span><span className="rv num">{money(transportCost, currency)}</span></div>
                 <div className="review-line"><span className="rl">Already paid</span><span className="rv num">{money(paidSoFar, currency)}</span></div>
                 <div className="review-line" style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
