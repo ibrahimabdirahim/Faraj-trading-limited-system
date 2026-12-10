@@ -5,6 +5,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { getCurrentUser, destroySession, isDatabaseConnectionError } from "@/lib/session";
+import { endUserSessionLogs } from "@/lib/sessionLog";
 import { setSetting } from "@/lib/settings";
 import { requirePermission, hasPermission, ADMIN_TIER_ROLE_KEYS, canManageOpeningBalance, canManageMonthlyProfit, canApproveDailyReports, MODULES, ACTIONS, roleDefaultMap, type Module, type Action, type RoleKey } from "@/lib/permissions";
 import { canExportReports } from "@/lib/permissionTypes";
@@ -173,7 +174,7 @@ export async function logout() {
 // user landed there (see app/os/page.tsx's reason= handling).
 export async function logoutWithReason(reason: string) {
   const user = await getCurrentUser();
-  await destroySession();
+  await destroySession(reason === "idle" || reason === "expired" ? reason : "logout");
   if (user) await audit(user.id, "logout", "User", `${user.name} signed out (${reason})`, user.id);
   revalidatePath("/dashboard", "layout");
   redirect(`/os?reason=${encodeURIComponent(reason)}`);
@@ -1142,8 +1143,11 @@ export async function updateUser(input: UserUpdateInput) {
     if (taken) { const holder = await findUserByIdentity(taken, taken === "email" ? email : username); return { ok: false, error: holder ? identityTakenMessage(taken, holder) : (taken === "email" ? "A user with that email already exists." : "That username is already taken.") }; }
     throw err;
   }
-  if (!input.active) await prisma.session.deleteMany({ where: { userId: input.id } });
-  await audit(admin.id, "update", "User", `${u.name} (${role.name})`, u.id);
+  if (!input.active) {
+    await prisma.session.deleteMany({ where: { userId: input.id } });
+    await endUserSessionLogs(input.id);
+  }
+  await audit(admin.id, "update", "User", `${u.name} (${role.name})${roleIsChanging ? ` — role changed from ${target.roleRef?.name ?? "none"} to ${role.name}` : ""}`, u.id);
   revalidatePath("/users");
   revalidatePath("/settings");
   return { ok: true, id: u.id };
@@ -1178,7 +1182,10 @@ export async function setUserLocked(id: string, locked: boolean, reason?: string
     }
   }
   const u = await prisma.user.update({ where: { id }, data: { locked, lockedAt: locked ? new Date() : null, lockReason: locked ? (reason ?? "") : "", failedLoginAttempts: locked ? undefined : 0 } });
-  if (locked) await prisma.session.deleteMany({ where: { userId: id } });
+  if (locked) {
+    await prisma.session.deleteMany({ where: { userId: id } });
+    await endUserSessionLogs(id);
+  }
   await audit(admin.id, locked ? "lock" : "unlock", "User", u.name, u.id);
   revalidatePath("/users");
   return { ok: true };
@@ -1195,7 +1202,10 @@ export async function setUserActive(id: string, active: boolean) {
     }
   }
   const u = await prisma.user.update({ where: { id }, data: { active } });
-  if (!active) await prisma.session.deleteMany({ where: { userId: id } });
+  if (!active) {
+    await prisma.session.deleteMany({ where: { userId: id } });
+    await endUserSessionLogs(id);
+  }
   await audit(admin.id, active ? "activate" : "deactivate", "User", u.name, u.id);
   revalidatePath("/users");
   return { ok: true };
@@ -1211,6 +1221,7 @@ export async function resetUserPassword(id: string) {
   const passwordHash = await bcrypt.hash(tempPassword, 10);
   const u = await prisma.user.update({ where: { id }, data: { passwordHash, failedLoginAttempts: 0 } });
   await prisma.session.deleteMany({ where: { userId: id } });
+  await endUserSessionLogs(id);
   await audit(admin.id, "reset-password", "User", u.name, u.id);
   revalidatePath("/users");
   return { ok: true, tempPassword };
@@ -1222,6 +1233,7 @@ export async function setUserPassword(id: string, newPassword: string) {
   const passwordHash = await bcrypt.hash(newPassword, 10);
   const u = await prisma.user.update({ where: { id }, data: { passwordHash, failedLoginAttempts: 0 } });
   await prisma.session.deleteMany({ where: { userId: id } });
+  await endUserSessionLogs(id);
   await audit(admin.id, "set-password", "User", u.name, u.id);
   revalidatePath("/users");
   return { ok: true };

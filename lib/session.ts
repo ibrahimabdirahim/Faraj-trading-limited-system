@@ -5,6 +5,7 @@ import { randomBytes } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { IDLE_LOGOUT_MS } from "./idleTimeout";
+import { startSessionLog, endSessionLog } from "./sessionLog";
 
 const COOKIE = "faraj_session";
 const REMEMBER_MAX_AGE = 60 * 60 * 24 * 30; // 30 days, when "remember me" is checked
@@ -38,6 +39,7 @@ export async function createSession(userId: string, remember = true) {
   const token = randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + HARD_EXPIRY * 1000);
   await prisma.session.create({ data: { token, userId, expiresAt } });
+  await startSessionLog(token, userId, (await headers()).get("user-agent") ?? "");
   const jar = await cookies();
   // NODE_ENV alone is NOT a reliable signal for this — this app is also run in production mode
   // (`next start`) directly on a LAN/local box over plain HTTP for testing, not only behind
@@ -113,6 +115,7 @@ export const getCurrentUser = cache(async () => {
   // call sites previously didn't re-check active/locked themselves (e.g. /api/products,
   // /api/search, touchSession), which meant a locked-out user could keep using those until their
   // session separately expired — checking it here, once, covers every caller for free.
+  if (!validity.ok) await endSessionLog(token, validity.reason); // usage history only; never blocks the rejection below
   if (!validity.ok) {
     await prisma.session.delete({ where: { token } });
     await clearSessionCookie(jar);
@@ -126,7 +129,7 @@ export const getCurrentUser = cache(async () => {
   return session.user;
 });
 
-export async function destroySession() {
+export async function destroySession(reason: "logout" | "idle" | "expired" = "logout") {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
   // Clear the cookie first — that's what actually logs the browser out, and doesn't depend on
@@ -137,6 +140,7 @@ export async function destroySession() {
   if (token) {
     try {
       await prisma.session.deleteMany({ where: { token } });
+      await endSessionLog(token, reason);
     } catch {
       // See above — swallow, the cookie is already gone.
     }

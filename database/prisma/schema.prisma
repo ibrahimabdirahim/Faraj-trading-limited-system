@@ -22,6 +22,7 @@ model User {
   active       Boolean    @default(true)
   createdAt    DateTime   @default(now())
   sessions     Session[]
+  sessionLogs  UserSessionLog[]
   auditLogs    AuditLog[] @relation("AuditActor")
   targetOfLogs AuditLog[] @relation("AuditTarget")
 
@@ -152,6 +153,26 @@ model Session {
 
   // Looked up whenever a user is deactivated/deleted (session.deleteMany({where:{userId}})).
   @@index([userId])
+}
+
+// Session HISTORY for usage reporting (2026-12-10). `Session` above stays the one and only authentication record and is still deleted on
+// logout/expiry; this row outlives it. It never holds the token — `sessionRef` is its SHA-256. Writes are best-effort (lib/sessionLog.ts):
+// a failure here can never block a sign-in. History starts when this table is created; nothing earlier is reconstructed.
+model UserSessionLog {
+  id             String    @id @default(cuid())
+  sessionRef     String    @unique
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  loginAt        DateTime  @default(now())
+  lastSeenAt     DateTime  @default(now()) // last heartbeat from an open, visible tab — drives "Online"
+  lastActivityAt DateTime  @default(now()) // last real user input (sign-in, mouse, keyboard) — never moved by a page refresh or a heartbeat alone
+  endedAt        DateTime?
+  endReason      String    @default("") // logout | idle | expired | locked | revoked
+  userAgent      String    @default("")
+
+  @@index([userId, loginAt])
+  @@index([loginAt])
+  @@index([endedAt, lastSeenAt])
 }
 
 // ---- RBAC (Phase 1: User Management & Security) ----
@@ -2835,6 +2856,7 @@ model AuditLog {
   @@index([userId])
   @@index([targetUserId])
   @@index([branchName])
+  @@index([userId, createdAt])
 }
 
 // Faraj AI — Phase 7 (Feedback and Learning). One row per 👍/👎 a user gives on a Faraj AI

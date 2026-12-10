@@ -11,6 +11,7 @@ import Topbar from "@/components/layout/Topbar";
 import MobileBottomNav from "@/components/layout/MobileBottomNav";
 import ToastHost from "@/components/shared/ToastHost";
 import IdleTimeoutMonitor from "@/components/shared/IdleTimeoutMonitor";
+import SessionHeartbeat from "@/components/shared/SessionHeartbeat";
 import WorkspaceEscape from "@/components/shared/WorkspaceEscape";
 
 // Already true implicitly — getCurrentUser() calls cookies(), which opts this whole subtree
@@ -93,6 +94,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <MobileBottomNav permissions={permissions} roleKey={user.roleRef?.key} />
         <ToastHost />
         {/* The global "New Daily Report" wizard launcher was removed (2026-10-01 "Branch Manager screen redesign"). */}
+        <SessionHeartbeat />
         <IdleTimeoutMonitor />
         <WorkspaceEscape />
       </div>

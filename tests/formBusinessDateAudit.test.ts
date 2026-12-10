@@ -81,6 +81,7 @@ const FORM_AUDIT: Record<string, { fields: string; source: Source }> = {
   "app/(app)/branch-manager/expense/report/page.tsx": { fields: "From; To", source: "server" },
   "app/(app)/finance/expenses/report/page.tsx": { fields: "Date", source: "server" },
   "components/audit/AuditLogTable.tsx": { fields: "From; To", source: "url" },
+  "components/audit/UsageDashboard.tsx": { fields: "From; To (usage period)", source: "url" },
   "components/branch-manager/BranchTransactionsTable.tsx": { fields: "From; To", source: "url" },
   "components/branches/accounts/BranchCashGivenTable.tsx": { fields: "From; To", source: "url" },
   "components/branches/accounts/BranchDispatchesTable.tsx": { fields: "From; To", source: "url" },

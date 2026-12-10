@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { checkPageAccess, mergeEffectivePermissions, roleDefaultMap, hasPermission, type RoleKey } from "@/lib/permissions";
 import UsersTable, { type UserRow } from "@/components/users/UsersTable";
 import { getConfiguredTimezone } from "@/lib/timezone";
+import { getPresence } from "@/lib/usageAnalytics";
 import AccessDenied from "@/components/shared/AccessDenied";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,10 @@ export default async function UsersPage() {
     getConfiguredTimezone(),
   ]);
 
+  // Online status and activity are usage information: shown only to whoever may read the Audit Log.
+  const canViewActivity = await hasPermission(currentUser.id, "audit-log", "view");
+  const presence = canViewActivity ? await getPresence().catch(() => null) : null;
+
   // Each user's roleRef + permission overrides came back in the query above, so the effective
   // map is computed in memory here instead of firing one extra query per user (was M+1).
   const rows: UserRow[] = users.map((u) => ({
@@ -31,6 +36,7 @@ export default async function UsersPage() {
     roleId: u.roleId, roleKey: u.roleRef.key, roleName: u.roleRef.name,
     allBranches: u.allBranches, branchIds: u.branches.map((b) => b.branchId), branchNames: u.branches.map((b) => b.branch.name),
     createdAt: u.createdAt, lastLoginAt: u.lastLoginAt,
+    presence: presence?.get(u.id)?.presence ?? null, lastActivityAt: presence?.get(u.id)?.lastActivityAt ?? null,
     effective: mergeEffectivePermissions(u.roleRef.key as RoleKey, u.permissions),
     roleDefaults: roleDefaultMap(u.roleRef.key as RoleKey),
   }));
@@ -45,6 +51,7 @@ export default async function UsersPage() {
       canEdit={canEdit}
       canDelete={canDelete}
       canExport={canExport}
+      showActivity={!!presence}
       tz={tz}
     />
   );
