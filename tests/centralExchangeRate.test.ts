@@ -1,6 +1,8 @@
 // 2026-11-04 — Central exchange rate management. Finance → Exchange Rate (FC per $1) is the ONE active rate; forms prefill it; each saved record keeps the rate it was recorded with;
 // reports resolve a CDF amount's rate in this order: the transaction's own rate → its source transaction's rate → the active Finance rate (a labelled FALLBACK) → none (unconverted).
 // Real server actions on the local test DB (mocked session); every figure compared against the live valuation functions. [test] fixtures removed after.
+import { todayInZone } from "../lib/format";
+import { getConfiguredTimezone } from "../lib/timezone";
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import Module from "node:module";
@@ -91,10 +93,11 @@ describe("Finance → Exchange Rate, expenses, dispatches, transport", () => {
     assert.match(audit[1].detail, /2,450/); assert.match(audit[1].detail, /previous: 2,300/);
   });
 
-  test("2 expenses capture the rate at creation; later Finance changes never touch them; USD stays native", async (t) => {
+  test("2 expenses capture the rate in force on their date; later Finance changes never touch them; USD stays native", async (t) => {
     if (!ready) return t.skip(skip);
-    const mk = (o: object) => A().createCompanyExpense({ type: "general", date: day(), categoryId: catId, branchId: "", currency: "CDF", amount: 230_000, paymentMethod: "Cash", receiptImage: "", notes: "", ...o } as never) as Promise<{ ok: boolean; id: string; error?: string }>;
-    const g1 = await mk({ amount: 230_001 });                                            // no rate sent → active Finance rate (2,450) captured
+    const today = todayInZone(await getConfiguredTimezone());
+    const mk = (o: object) => A().createCompanyExpense({ type: "general", date: today, categoryId: catId, branchId: "", currency: "CDF", amount: 230_000, paymentMethod: "Cash", receiptImage: "", notes: "", ...o } as never) as Promise<{ ok: boolean; id: string; error?: string }>;
+    const g1 = await mk({ amount: 230_001 });                                            // no rate sent → the Finance rate in force today (2,450) captured
     const st = await mk({ type: "settlement", branchId, amount: 240_000, exchangeRate: 2_400 }); // settlement keeps the rate it was given
     const usd = await mk({ currency: "USD", amount: 50 });                               // USD: native, no rate invented
     for (const r of [g1, st, usd]) assert.equal(r.ok, true, r.error);
@@ -104,26 +107,31 @@ describe("Finance → Exchange Rate, expenses, dispatches, transport", () => {
     assert.equal((await row(g1.id)).exchangeRate, 2_450, "the saved rate survives a Finance update"); assert.equal((await row(st.id)).exchangeRate, 2_400);
     const g2 = await mk({ amount: 230_002 });
     assert.equal((await row(g2.id)).exchangeRate, 2_600, "a new expense captures the NEW active rate");
+    const old = await mk({ amount: 230_004, date: "1990-01-02" });
+    assert.equal(old.ok, true, old.error); assert.equal((await row(old.id)).exchangeRate, null, "Finance had no rate on that date: none is invented, and today's is not substituted");
     assert.equal((await mk({ amount: 230_003, exchangeRate: -4 })).ok, false, "an invalid rate is refused");
   });
 
-  test("5/9/12 expense valuation: each CDF expense at its OWN rate; USD native; an expense with no rate falls back to the active Finance rate and is labelled — never silent", async (t) => {
+  test("5/9/12 expense valuation: each CDF expense at its OWN rate; USD native; an expense with no rate uses the Finance rate in force on ITS date and is labelled — a later rate never moves it", async (t) => {
     if (!ready) return t.skip(skip);
-    const asOf = day();
-    const b0 = await getExpenseEndingBalanceBreakdown(asOf);
-    await prisma.companyExpense.create({ data: { description: `${tag} legacy`, categoryId: catId, status: "approved", currency: "CDF", amount: 260_000, date: new Date(`${asOf}T00:00:00Z`), exchangeRate: null, affectsBranchBalance: false } as never });
-    await prisma.companyExpense.create({ data: { description: `${tag} own`, categoryId: catId, status: "approved", currency: "CDF", amount: 245_000, date: new Date(`${asOf}T00:00:00Z`), exchangeRate: 2_450, affectsBranchBalance: false } as never });
-    const b1 = await getExpenseEndingBalanceBreakdown(asOf), fin = (await getActiveFinanceRate())!;
-    near(b1.usdEquivalent - b0.usdEquivalent, 260_000 / fin + 245_000 / 2_450, "legacy at the active rate + own at 2,450");
-    const fb = b1.fallback.filter((f) => f.cdf === 260_000); assert.equal(fb.length, 1, "the rate-less expense is identified as a fallback"); near(fb[0].usd, 260_000 / fin);
-    assert.ok(!b1.fallback.some((f) => f.cdf === 245_000), "an expense with its own rate is never a fallback");
-    near(b1.convertedCdf + b1.unconvertedCdf, b1.balance.CDF, "converted + unconverted = the CDF balance"); assert.equal(b1.unconvertedCdf, b0.unconvertedCdf);
-    // changing the Finance rate moves ONLY the fallback part
-    const fbUsd = (b: typeof b1) => b.fallback.reduce((a, f) => a + f.usd, 0);
-    assert.equal((await A().setExchangeRate(2_000, "fourth")).ok, true);
-    const b2 = await getExpenseEndingBalanceBreakdown(asOf);
-    near(b2.usdEquivalent - fbUsd(b2), b1.usdEquivalent - fbUsd(b1), "everything with a saved rate is unchanged");
-    near(b2.fallback.filter((f) => f.cdf === 260_000)[0].usd, 260_000 / 2_000);
+    const asOf = "1992-01-31";
+    const historical = await prisma.exchangeRate.create({ data: { rate: 2_060, effectiveAt: new Date("1992-01-01T12:00:00Z"), createdById: userId } });
+    try {
+      const b0 = await getExpenseEndingBalanceBreakdown(asOf);
+      await prisma.companyExpense.create({ data: { description: `${tag} legacy`, categoryId: catId, status: "approved", currency: "CDF", amount: 260_000, date: new Date("1992-01-15T00:00:00Z"), exchangeRate: null, affectsBranchBalance: false } as never });
+      await prisma.companyExpense.create({ data: { description: `${tag} own`, categoryId: catId, status: "approved", currency: "CDF", amount: 245_000, date: new Date("1992-01-15T00:00:00Z"), exchangeRate: 2_450, affectsBranchBalance: false } as never });
+      const b1 = await getExpenseEndingBalanceBreakdown(asOf);
+      near(b1.usdEquivalent - b0.usdEquivalent, 260_000 / 2_060 + 245_000 / 2_450, "legacy at the 1992 rate + own at 2,450");
+      const fb = b1.fallback.filter((f) => f.cdf === 260_000); assert.equal(fb.length, 1, "the rate-less expense is identified"); near(fb[0].usd, 260_000 / 2_060); assert.equal(fb[0].rate, 2_060);
+      assert.ok(!b1.fallback.some((f) => f.cdf === 245_000), "an expense with its own rate is never a fallback");
+      near(b1.convertedCdf + b1.unconvertedCdf, b1.balance.CDF, "converted + unconverted = the CDF balance"); assert.equal(b1.unconvertedCdf, b0.unconvertedCdf);
+      // changing the Finance rate TODAY moves nothing that is dated in the past
+      assert.equal((await A().setExchangeRate(2_000, "fourth")).ok, true);
+      assert.deepEqual(await getExpenseEndingBalanceBreakdown(asOf), b1);
+    } finally {
+      await prisma.companyExpense.deleteMany({ where: { categoryId: catId, date: new Date("1992-01-15T00:00:00Z") } });
+      await prisma.exchangeRate.delete({ where: { id: historical.id } });
+    }
   });
 
   test("3/4 a Declarer Dispatch saves its own rate; transport is valued at it, not at today's rate", async (t) => {
@@ -163,8 +171,8 @@ describe("Finance → Exchange Rate, expenses, dispatches, transport", () => {
 describe("source pins", () => {
   const src = (p: string) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
   test("forms prefill from the one active rate; reports resolve through the shared service; no second rate setting", () => {
-    assert.match(src("components/expenses/NewExpenseForm.tsx"), /getActiveExchangeRateAction\(\)/); assert.match(src("components/suppliers/DeclarerDispatchForm.tsx"), /Exchange Rate \(FC per \$1\)/);
-    assert.match(src("lib/expenses.ts"), /resolveRate\(\{ own, fallback: financeRate \}\)/); assert.match(src("lib/transport.ts"), /resolveRate\(\{ source: r\.sourceExchangeRate, fallback: financeRate \}\)/);
+    assert.match(src("components/expenses/NewExpenseForm.tsx"), /getExpenseRateForDateAction\(date\)/); assert.match(src("components/suppliers/DeclarerDispatchForm.tsx"), /Exchange Rate \(FC per \$1\)/);
+    assert.match(src("lib/expenses.ts"), /convertExpenseAmount\(\{ amount: cdf, currency: "CDF", date, savedRate \}, "USD", history\)/); assert.match(src("lib/transport.ts"), /resolveRate\(\{ source: r\.sourceExchangeRate, fallback: financeRate \}\)/);
     assert.equal((src("database/prisma/schema.prisma").match(/^model ExchangeRate\b/gm) ?? []).length, 1, "ONE exchange-rate table");
   });
 });

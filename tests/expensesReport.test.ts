@@ -16,6 +16,7 @@ import { getBranchGoodsBalanceOnly, getAvailableCash, getCashLedger } from "../l
 import { getBranchStatement } from "../lib/statementBuilders";
 import { parseBusinessDate, formatBusinessDateInput } from "../lib/businessDate";
 import { todayInZone } from "../lib/format";
+import { getConfiguredTimezone, businessDateOfInstant } from "../lib/timezone";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const code = (f: string) => read(f).split("\n").filter((l) => !/^\s*(\/\/|\*|\{\/\*|\/\*)/.test(l)).join("\n");
@@ -184,10 +185,9 @@ describe("1. statement (pure) — BBF, running balance, current balance; one sta
     assert.match(lib, /getExpenseCategoryBalances\(start, start, scope\),\s*getCompanyExpenses\(\{ from: start, to: untilExclusive, status: "approved", \.\.\.scope \}\),/, "BBF reads the stored openings (empty period) and every earlier approved expense");
     assert.match(lib, /openings\[o\.currency\] \+= o\.openingBalance;/, "only the canonical reader's OPENING figure is used — never its ending balance");
     assert.doesNotMatch(lib, /\.endingBalance \+|\+ r\.endingBalance|periodActivity/, "the canonical ending balance is not what the statement is measured by");
-    // Conversion: the expense's OWN stored rate, through the system's one helper — nothing else.
-    assert.match(lib, /return r\.currency === target \? r\.amount : convertOneWay\(r\.amount, r\.currency as Cur, r\.exchangeRate\);/, "own currency = as recorded; other currency = convertOneWay at the row's stored rate");
-    assert.equal((lib.match(/convertOneWay\(/g) ?? []).length, 1, "one conversion call in the whole report");
-    assert.match(lib, /if \(amount !== null\) running \+= statementEffect\(\{ \.\.\.r, amount \}\);/, "a converted amount keeps the direction its own type gives it; a rate-less one moves nothing");
+    // Conversion: the ONE expense rule (lib/expenseCurrency.ts: saved rate → Finance rate on the date → missing) — nothing else.
+    assert.match(lib, /convertExpenseAmount\(/); assert.doesNotMatch(lib, /convertOneWay\(|\* rate\b|\/ rate\b/, "no second conversion rule in the report");
+    assert.match(lib, /if \(c\.value !== null\) running = addMoney\(running, statementEffect\(\{ \.\.\.r, amount: c\.value \}\)\);/, "a converted amount keeps the direction its own type gives it; a rate-less one moves nothing");
     assert.match(lib, /running\[currency\] \+= statementEffect\(r\);/, "CDF & USD: each row moves only its own currency's balance");
     assert.match(lib, /const approved = periodRows\.filter\(\(r\) => r\.status === "approved"\);/, "only approved expenses are statement lines");
     assert.equal((lib.match(/-r\.amount/g) ?? []).length, 1, "exactly one place in the report decides a sign: statementEffect");
@@ -405,28 +405,31 @@ describe("3c. accounting statement workflow — a true balance brought forward, 
     // USD selected: EVERY approved expense is listed. The 100,000 CDF settlement carries its own stored rate (2,800)
     // → 35.71 USD, subtracted; the two general expenses store no rate, so they are listed but cannot move the USD balance.
     assert.equal(usd.broughtForward, 15); assert.equal(usd.lines.length, 3, "nothing disappears because it was recorded in CDF");
-    assert.deepEqual(usd.lines.map((l) => [l.expense, l.original]), [[100_000 / 2800, { amount: 100_000, currency: "CDF", rate: 2800 }], [null, { amount: 20_000, currency: "CDF", rate: null }], [null, { amount: 777, currency: "CDF", rate: null }]]);
-    assert.equal(usd.currentBalance, 15 - 100_000 / 2800); assert.equal(usd.lines.at(-1)!.balance, usd.currentBalance);
+    assert.deepEqual(usd.lines.map((l) => [l.expense, l.original]), [[35.71, { amount: 100_000, currency: "CDF", rate: 2800 }], [null, { amount: 20_000, currency: "CDF", rate: null }], [null, { amount: 777, currency: "CDF", rate: null }]]);
+    assert.equal(usd.currentBalance, -20.71); assert.equal(usd.lines.at(-1)!.balance, usd.currentBalance);
   });
   test("…and the report says what it could not include and why: not approved, or no stored exchange rate — the Currency control hides nothing", async (t) => {
     if (!dbAvailable || !fx) return t.skip(skipReason);
     const { getExpenseStatementWithNotes } = await import("../lib/expensesReport");
     const cdf = await getExpenseStatementWithNotes({ from: "2026-09-01", to: "2026-09-30", categoryId: fx.cat, currency: "CDF" });
-    assert.deepEqual(cdf.exclusions, { notApproved: [{ status: "submitted", count: 1 }], unconverted: { lines: 0, broughtForward: 0, opening: { amount: 15, currency: "USD" } } }, "an opening balance stores no rate: the 15 USD opening is reported, not converted");
+    const counts = (x: typeof cdf.exclusions) => ({ notApproved: x.notApproved, unconverted: x.unconverted && { lines: x.unconverted.lines, broughtForward: x.unconverted.broughtForward, opening: x.unconverted.opening } });
+    assert.deepEqual(counts(cdf.exclusions), { notApproved: [{ status: "submitted", count: 1 }], unconverted: { lines: 0, broughtForward: 0, opening: { amount: 15, currency: "USD" } } }, "Finance had no rate on the opening's date: the 15 USD opening is reported, not converted");
+    assert.deepEqual(cdf.exclusions.unconverted!.items.map((i) => [i.kind, i.amount, i.currency]), [["opening", 15, "USD"]], "named with its own amount and currency");
     assert.equal(cdf.unified, null);
     const usd = await getExpenseStatementWithNotes({ from: "2026-09-01", to: "2026-09-30", categoryId: fx.cat, currency: "USD" });
-    assert.deepEqual(usd.exclusions, { notApproved: [{ status: "submitted", count: 1 }], unconverted: { lines: 1, broughtForward: 0, opening: { amount: 227_000, currency: "CDF" } } });
+    assert.deepEqual(counts(usd.exclusions), { notApproved: [{ status: "submitted", count: 1 }], unconverted: { lines: 1, broughtForward: 0, opening: { amount: 227_000, currency: "CDF" } } });
+    assert.deepEqual(usd.exclusions.unconverted!.items.map((i) => [i.kind, i.date, i.amount, i.currency]).filter((i) => i[0] === "expense"), [["expense", "2026-09-20", 20_000, "CDF"]], "date, original amount and currency");
     assert.equal(usd.sections.length, 1); assert.equal(usd.sections[0].lines.length, 2, "both approved CDF expenses are listed in the USD statement");
     // A later start: the rate-less general expense of 20 Sep moves from the lines into "not in BBF".
     const later = await getExpenseStatementWithNotes({ from: "2026-09-25", to: "2026-09-30", categoryId: fx.cat, currency: "USD" });
-    assert.deepEqual([later.sections[0].broughtForward, later.exclusions.unconverted?.broughtForward, later.exclusions.unconverted?.lines], [15 - 100_000 / 2800, 1, 0]);
+    assert.deepEqual([later.sections[0].broughtForward, later.exclusions.unconverted?.broughtForward, later.exclusions.unconverted?.lines], [-20.71, 1, 0]);
     const both = await getExpenseStatementWithNotes({ from: "2026-09-01", to: "2026-09-30", categoryId: fx.cat });
     assert.equal(both.exclusions.unconverted, null, "CDF & USD converts nothing, so nothing can be unconvertible");
     assert.deepEqual(both.sections.map((x) => [x.currency, x.lines.length]), [["CDF", 2], ["USD", 0]]);
     assert.deepEqual([both.unified!.broughtForward, both.unified!.lines.map((l) => [l.currency, l.expense, l.balance.CDF, l.balance.USD]), both.unified!.currentBalance],
       [{ CDF: 227_000, USD: 15 }, [["CDF", 100_000, 127_000, 15], ["CDF", 20_000, 147_000, 15]], { CDF: 147_000, USD: 15 }], "ONE table: each transaction once, the USD balance carried untouched");
     const view = code("components/expenses/ExpensesReportView.tsx");
-    assert.match(view, /only approved expenses move the balance/); assert.match(view, /no rate is assumed/);
+    assert.match(view, /only approved expenses move the balance/); assert.match(view, /no rate is assumed|never assumed|Missing exchange rate/i);
     assert.match(view, /<p className="exr-note no-print" role="note">/, "guidance on screen, not part of the printed document");
   });
   test("unrelated categories never enter a selected category's statement; All categories is the same statement over every category", async (t) => {
@@ -449,7 +452,7 @@ describe("3c. accounting statement workflow — a true balance brought forward, 
     assert.deepEqual(pdf.rows.map((r) => [r[0], r[1]]), plain.rows.map((r) => [r[0], r[1]]), "same rows in the same order");
     assert.equal(plain.rows[0][2], "", "BBF is a balance line, never an expense amount");
     const page = code("app/(app)/finance/expenses/report/page.tsx");
-    assert.match(page, /const exp = expenseStatementExport\(sections, filters\.from, false, unified\), pdf = expenseStatementExport\(sections, filters\.from, true, unified\);/, "the exports are built from the statement on screen");
+    assert.match(page, /const exp = expenseStatementExport\(sections, filters\.from, false, unified, exclusions\), pdf = expenseStatementExport\(sections, filters\.from, true, unified, exclusions\);/, "the exports are built from the statement on screen, missing-rate rows included");
     assert.match(page, /<ExpensesReportView sections=\{sections\} unified=\{unified\} exclusions=\{exclusions\}/, "…and so is the paper that Print uses");
     const { unified } = await (await import("../lib/expensesReport")).getExpenseStatementWithNotes({ from: "2026-09-20", to: "2026-10-01", categoryId: fx.cat });
     const two = expenseStatementExport(sections, "2026-09-20", false, unified);
@@ -562,13 +565,21 @@ describe("3e. category switch, date switch and the business-date boundary (real 
 async function independentStatement(categoryId: string | null, currency: "CDF" | "USD", from: string, to: string) {
   const start = parseBusinessDate(from), endExclusive = new Date(parseBusinessDate(to).getTime() + 86_400_000);
   const scope = categoryId ? { categoryId } : {};
-  // The row's amount in the statement's currency: its own amount, or the amount at ITS OWN stored rate (CDF per 1 USD); null = no stored rate.
-  const inCur = (e: { amount: number; currency: string; exchangeRate: number | null }) => (e.currency === currency ? e.amount : e.exchangeRate && e.exchangeRate > 0 ? (currency === "CDF" ? e.amount * e.exchangeRate : e.amount / e.exchangeRate) : null);
-  const signed = (e: { amount: number; currency: string; exchangeRate: number | null; affectsBranchBalance: boolean; balanceEffect: string }) => { const a = inCur(e); return a === null ? 0 : e.affectsBranchBalance || e.balanceEffect === "decrease" ? -a : a; };
-  const openings = await prisma.expenseOpeningBalance.findMany({ where: { ...scope, currency } });
+  // The row's amount in the statement's currency, to cents: its own amount, else at ITS OWN stored rate, else at the latest Finance rate entered on or before its date; null = neither.
+  const rates = await prisma.exchangeRate.findMany({ orderBy: [{ effectiveAt: "asc" }, { createdAt: "asc" }] });
+  const tz = await getConfiguredTimezone();
+  const rateOn = (day: string) => rates.filter((r) => r.rate > 0 && businessDateOfInstant(r.effectiveAt, tz) <= day).at(-1)?.rate ?? null;
+  const convert = (amount: number, own: string, day: string, saved: number | null) => {
+    if (own === currency) return amount;
+    const rate = saved && saved > 0 ? saved : rateOn(day);
+    return rate ? Math.round((currency === "CDF" ? amount * rate : amount / rate) * 100 + 1e-7) / 100 : null;
+  };
+  const inCur = (e: { amount: number; currency: string; exchangeRate: number | null; date: Date }) => convert(e.amount, e.currency, formatBusinessDateInput(e.date), e.exchangeRate);
+  const signed = (e: { amount: number; currency: string; exchangeRate: number | null; date: Date; affectsBranchBalance: boolean; balanceEffect: string }) => { const a = inCur(e); return a === null ? 0 : e.affectsBranchBalance || e.balanceEffect === "decrease" ? -a : a; };
+  const openings = await prisma.expenseOpeningBalance.findMany({ where: scope });
   const earlier = await prisma.companyExpense.findMany({ where: { ...scope, status: "approved", date: { lt: start } } });
   const inPeriod = await prisma.companyExpense.findMany({ where: { ...scope, status: "approved", date: { gte: start, lt: endExclusive } }, include: { category: true, branch: true }, orderBy: [{ date: "asc" }, { seq: "asc" }] });
-  const bbf = openings.reduce((a, o) => a + o.amount, 0) + earlier.reduce((a, e) => a + signed(e), 0);
+  const bbf = openings.reduce((a, o) => a + (convert(o.amount, o.currency, formatBusinessDateInput(o.effectiveDate), null) ?? 0), 0) + earlier.reduce((a, e) => a + signed(e), 0);
   let running = bbf;
   const rows = inPeriod.map((e) => {
     running += signed(e);
@@ -597,7 +608,7 @@ describe("3f. reconciliation — DATABASE = statement rows = running balance = C
           assert.equal(new Set(s.lines.map((l) => l.id)).size, s.lines.length, `${where}: no record twice`);
           // every field of every row
           assert.deepEqual(s.lines.map((l) => [l.date, l.description]), db.rows.map((r) => [r.date, r.description]), `${where}: date, description`);
-          s.lines.forEach((l, k) => { const e = db.rows[k].expense; assert.ok(l.expense === null ? e === null : e !== null && Math.abs(l.expense - e) < 1e-6, `${where}: amount of row ${k + 1} (own amount, or at its own stored rate)`); });
+          s.lines.forEach((l, k) => { const e = db.rows[k].expense; assert.ok(l.expense === null ? e === null : e !== null && Math.abs(l.expense - e) < 1e-6, `${where}: amount of row ${k + 1} (own amount, saved rate, or the Finance rate on its date)`); });
           const close = (a: number, b: number) => Math.abs(a - b) < 1e-6; // float tolerance only — never a sign
           assert.ok(close(s.broughtForward, db.bbf), `${where}: BBF ${s.broughtForward} vs database ${db.bbf}`);
           s.lines.forEach((l, k) => assert.ok(close(l.balance, db.rows[k].balance), `${where}: running balance after row ${k + 1}`));
@@ -693,6 +704,6 @@ describe("3g. the Reports Center's expense balances use the SAME direction as th
     const range: [Date, Date] = [parseBusinessDate("2026-09-01"), parseBusinessDate("2026-10-01")];
     assert.equal(sum(await getExpenseCategoryBalances(...range, { categoryId: fx.cat, settlementSubtracts: true })), s.currentBalance, "reports = statement (227,000 − 100,000 + 20,000)");
     assert.equal(sum(await getExpenseCategoryBalances(...range, { categoryId: fx.cat })), 347_000, "the default fold still adds the settlement");
-    assert.match(code("lib/reports.ts"), /getExpenseCategoryBalances\(from, to, \{ branchId: filters\.branchId, branchIds: filters\.branchIds, settlementSubtracts: true, rollForward: true \}\)/);
+    assert.match(code("lib/reports.ts"), /getExpenseCategoryBalances\(from, to, \{ \.\.\.scope, settlementSubtracts: true, rollForward: true \}\)/);
   });
 });

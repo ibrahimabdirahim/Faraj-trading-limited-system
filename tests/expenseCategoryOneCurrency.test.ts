@@ -1,5 +1,5 @@
 // 2026-11-18 — Expenses → Manage Categories: the Balance column shows ONE amount per category, in the selected display currency (CDF or USD) — never both. PURE presentation of the same canonical balances:
-// an amount already in the chosen currency is exact; the other currency is converted at the rate saved on ITS OWN expense, else the active Finance → Exchange Rate (marked ≈), else it is reported as NOT CONVERTED
+// an amount already in the chosen currency is exact; the other currency is converted at the rate saved on ITS OWN expense, else the Finance → Exchange Rate in force on its date (marked ≈, 2026-12-11), else it is reported as NOT CONVERTED
 // (never invented, never a silent 0). Category balances, transactions, rates and records are untouched.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { prisma } from "../lib/db";
 import { convertCategoryLines, getExpenseCategoryDisplayBalances, getExpenseCategoryTotals } from "../lib/expenses";
-import { getActiveFinanceRate } from "../lib/rateResolution";
+import { financeRateOn, getFinanceRateHistory } from "../lib/expenseCurrency";
 import { noTestDatabase } from "./testDb";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -26,33 +26,38 @@ const CategoriesTable = require("../components/expenses/CategoriesTable").defaul
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} vs ${b}`);
 
-describe("convertCategoryLines (pure): saved rate → Finance fallback → not converted", () => {
-  const L = (categoryId: string, currency: "CDF" | "USD", amount: number, rate: number | null) => ({ categoryId, currency, amount, rate });
+describe("convertCategoryLines (pure): saved rate → Finance rate on the date → not converted", () => {
+  const L = (categoryId: string, currency: "CDF" | "USD", amount: number, rate: number | null) => ({ categoryId, currency, amount, rate, date: "2026-09-10" });
+  const finance = (rate: number, day = "2026-01-01") => [{ day, rate }];
   test("CDF-only category: CDF exact; in USD each expense at ITS OWN saved rate (never today's), so two rates do not blend", () => {
-    const m = convertCategoryLines([L("a", "CDF", 2_800_000, 2_800), L("a", "CDF", 2_900_000, 2_900)], 2_350).get("a")!;
+    const m = convertCategoryLines([L("a", "CDF", 2_800_000, 2_800), L("a", "CDF", 2_900_000, 2_900)], finance(2_350)).get("a")!;
     assert.equal(m.CDF.amount, 5_700_000); near(m.USD.amount, 1_000 + 1_000); assert.equal(m.USD.estimated, false); assert.equal(m.USD.notConverted, 0);
   });
   test("USD-only category: USD exact; in CDF at the saved rate of each expense", () => {
-    const m = convertCategoryLines([L("b", "USD", 100, 2_800), L("b", "USD", 50, 2_900)], 2_350).get("b")!;
+    const m = convertCategoryLines([L("b", "USD", 100, 2_800), L("b", "USD", 50, 2_900)], finance(2_350)).get("b")!;
     assert.equal(m.USD.amount, 150); near(m.CDF.amount, 280_000 + 145_000);
   });
   test("mixed-currency category: native parts exact, the other currency converted; the two are summed only AFTER conversion; negatives (settlements / decreases) keep their sign", () => {
-    const m = convertCategoryLines([L("c", "CDF", 560_000, 2_800), L("c", "USD", 40, 2_800), L("c", "CDF", -280_000, 2_800)], null).get("c")!;
+    const m = convertCategoryLines([L("c", "CDF", 560_000, 2_800), L("c", "USD", 40, 2_800), L("c", "CDF", -280_000, 2_800)], []).get("c")!;
     near(m.USD.amount, 200 + 40 - 100); near(m.CDF.amount, 560_000 - 280_000 + 40 * 2_800); assert.deepEqual([m.native.CDF, m.native.USD], [280_000, 40]);
   });
-  test("an amount with no saved rate uses the ACTIVE Finance rate and is flagged ≈ (estimated); a saved rate always wins", () => {
-    const m = convertCategoryLines([L("d", "CDF", 235_000, null), L("d", "CDF", 280_000, 2_800)], 2_350).get("d")!;
+  test("an amount with no saved rate uses the Finance rate in force on its date and is flagged ≈ (estimated); a saved rate always wins", () => {
+    const m = convertCategoryLines([L("d", "CDF", 235_000, null), L("d", "CDF", 280_000, 2_800)], finance(2_350)).get("d")!;
     near(m.USD.amount, 100 + 100); assert.equal(m.USD.estimated, true);
-    assert.equal(convertCategoryLines([L("e", "CDF", 280_000, 2_800)], 9_999).get("e")!.USD.estimated, false, "a saved rate is never replaced by the Finance rate");
+    assert.equal(convertCategoryLines([L("e", "CDF", 280_000, 2_800)], finance(9_999)).get("e")!.USD.estimated, false, "a saved rate is never replaced by the Finance rate");
+  });
+  test("a Finance rate entered AFTER the expense's date is never applied to it", () => {
+    const m = convertCategoryLines([L("l", "CDF", 500_000, null)], finance(2_350, "2026-09-11")).get("l")!;
+    assert.deepEqual([m.USD.amount, m.USD.notConverted, m.USD.estimated], [0, 500_000, false]);
   });
   test("no saved rate AND no Finance rate: the amount is NOT converted — kept out of the figure and reported (native, signed), never 0-as-value", () => {
-    const m = convertCategoryLines([L("f", "CDF", 500_000, null), L("f", "USD", 10, null)], null).get("f")!;
+    const m = convertCategoryLines([L("f", "CDF", 500_000, null), L("f", "USD", 10, null)], []).get("f")!;
     assert.deepEqual([m.USD.amount, m.USD.notConverted, m.USD.notConvertedCurrency], [10, 500_000, "CDF"]); assert.deepEqual([m.CDF.amount, m.CDF.notConverted, m.CDF.notConvertedCurrency], [500_000, 10, "USD"]);
-    const only = convertCategoryLines([L("g", "CDF", 500_000, null)], null).get("g")!; assert.deepEqual([only.USD.amount, only.USD.notConverted], [0, 500_000]);
+    const only = convertCategoryLines([L("g", "CDF", 500_000, null)], []).get("g")!; assert.deepEqual([only.USD.amount, only.USD.notConverted], [0, 500_000]);
   });
   test("zero balances: a category with nothing (or amounts that net to zero) has no converted part and nothing flagged", () => {
-    assert.equal(convertCategoryLines([], 2_350).get("z"), undefined);
-    const m = convertCategoryLines([L("h", "CDF", 1_000, 2_000), L("h", "CDF", -1_000, 2_000)], 2_350).get("h")!; assert.deepEqual([m.USD.amount, m.USD.notConverted, m.CDF.amount], [0, 0, 0]);
+    assert.equal(convertCategoryLines([], finance(2_350)).get("z"), undefined);
+    const m = convertCategoryLines([L("h", "CDF", 1_000, 2_000), L("h", "CDF", -1_000, 2_000)], finance(2_350)).get("h")!; assert.deepEqual([m.USD.amount, m.USD.notConverted, m.CDF.amount], [0, 0, 0]);
   });
 });
 
@@ -76,7 +81,7 @@ describe("the table shows ONE currency in the Balance column", () => {
     const usd = render("USD"), cdf = render("CDF");
     assert.equal(cell(usd, "Zero"), "$0"); assert.equal(cell(cdf, "Zero"), "0 FC");
     assert.match(cell(usd, "Estimated"), /^\$46,014 ≈$/); assert.equal(cell(usd, "No Rate"), "Not converted"); assert.equal(cell(cdf, "No Rate"), "Not converted");
-    assert.match(cell(usd, "Partial"), /^\$20 ⚠$/); assert.match(usd, /title="700,000 FC not converted \(no saved rate and no Finance rate\)/);
+    assert.match(cell(usd, "Partial"), /^\$20 ⚠$/); assert.match(usd, /title="700,000 FC not converted \(missing exchange rate\)/);
   });
   test("the default selection is the Primary currency and the selector is the shared CurrencySelect (no new control)", () => {
     const src = read("components/expenses/CategoriesTable.tsx"); assert.match(src, /import CurrencySelect from "@\/components\/shared\/CurrencySelect"/); assert.match(src, /useState<CurrencyCode>\(defaultCurrency\)/);
@@ -104,13 +109,13 @@ describe("real data: the displayed balances are derived from the canonical categ
   after(async () => { if (await noTestDatabase()) return; await prisma.companyExpense.deleteMany({ where: { description: { startsWith: tag } } }); await prisma.expenseCategory.deleteMany({ where: { name: { startsWith: tag } } }); await prisma.$disconnect(); M._load = origLoad; });
   test("CDF-only, USD-only, mixed, no-rate, zero and non-approved categories convert as specified; the native balance behind every figure equals getExpenseCategoryTotals", async (t) => {
     if (!ok) return t.skip(skip);
-    const display = await getExpenseCategoryDisplayBalances(), totals = await getExpenseCategoryTotals(), fb = await getActiveFinanceRate();
+    const display = await getExpenseCategoryDisplayBalances(), totals = await getExpenseCategoryTotals(), fb = financeRateOn(await getFinanceRateHistory(), "2026-09-10")?.rate;
     const d = (k: string) => display.get(ids[k])!;
     assert.equal(d("cdf").CDF.amount, 309_000); near(d("cdf").USD.amount, 100 + 10); assert.equal(d("cdf").USD.estimated, false);
     assert.equal(d("usd").USD.amount, 100); near(d("usd").CDF.amount, 280_000);
     near(d("mixed").USD.amount, 200 + 40 - 5); near(d("mixed").CDF.amount, 546_000 + 40 * 2_800); assert.ok(!(ids.void in {}) && display.get(ids.void) === undefined, "a rejected expense is not a balance");
     assert.equal(display.get(ids.zero), undefined, "a category with nothing reads 0 (no entry)");
-    if (fb) { near(d("norate").USD.amount, 235_000 / fb); assert.equal(d("norate").USD.estimated, true, "no saved rate → Finance rate, flagged"); } else { assert.deepEqual([d("norate").USD.amount, d("norate").USD.notConverted], [0, 235_000]); }
+    if (fb) { near(d("norate").USD.amount, 235_000 / fb); assert.equal(d("norate").USD.estimated, true, "no saved rate → the Finance rate on its date, flagged"); } else { assert.deepEqual([d("norate").USD.amount, d("norate").USD.notConverted], [0, 235_000]); }
     // the native balances behind the display ARE the canonical category balances
     for (const k of ["cdf", "usd", "mixed", "norate"]) { const lines = totals.get(ids[k]) ?? []; for (const cur of ["CDF", "USD"] as const) near(d(k).native[cur], lines.find((l) => l.currency === cur)?.amount ?? 0, 1e-9); }
   });

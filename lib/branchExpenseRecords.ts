@@ -3,6 +3,7 @@
 // reader of that table, and nothing in lib/metrics.ts, lib/managementSummary.ts, the cash ledger,
 // the balance folds, the statement builders or the reports module imports it. A branch manager's
 // expense here is information for the branch, never a transaction.
+import { convertExpenseAmount, type FinanceRatePoint } from "./expenseCurrency";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { fmtDateInput } from "./format";
@@ -82,6 +83,20 @@ export async function getBranchExpenseRecords(branchId: string, range?: { from?:
 // category it points at — never a fabricated name.
 function recordCategoryName(r: { categoryName: string; branchCategory?: { name: string } | null; category?: { name: string } | null }): string {
   return r.categoryName || r.branchCategory?.name || r.category?.name || "—";
+}
+
+// The records wholly in ONE reporting currency (2026-12-11) — a branch record stores no rate, so the Finance rate in force on its date applies
+// (lib/expenseCurrency.ts). A record with no rate is left out of `rows` and returned in `missing`. Display only: nothing stored changes.
+export function branchExpenseRecordsIn(records: BranchExpenseRecordRow[], target: "CDF" | "USD", history: FinanceRatePoint[]): { rows: BranchExpenseRecordRow[]; missing: BranchExpenseRecordRow[]; financeRated: number } {
+  const rows: BranchExpenseRecordRow[] = [], missing: BranchExpenseRecordRow[] = [];
+  let financeRated = 0;
+  for (const r of records) {
+    const c = convertExpenseAmount({ amount: r.amount, currency: r.currency, date: r.date }, target, history);
+    if (c.value === null) { missing.push(r); continue; }
+    if (c.source === "finance-historical") financeRated++;
+    rows.push({ ...r, amount: c.value, currency: target });
+  }
+  return { rows, missing, financeRated };
 }
 
 // Per-currency totals of a list — display only (the list page's footer), never a balance.

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "../lib/db";
 import { getReportTable } from "../lib/reports";
-import { getExpenseCategoryBalances } from "../lib/expenses";
+import { getExpenseCategoryBalances, getExpenseCategoryBalancesIn } from "../lib/expenses";
 import { noTestDatabase } from "./testDb";
 
 const read = (f: string) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
@@ -84,9 +84,12 @@ describe("the table (real database)", () => {
     // date filter: a window that includes the May expense changes only the period activity
     const may = await getReportTable("company-expense", { from: D("2031-03-01"), to: D("2031-06-01") });
     assert.equal(mine(may).find((r) => r[0] === `${tag} A` && r[1] === "Head Office" && r[2] === "CDF")![5], 16_000, "11,000 + 5,000");
-    // currency filter narrows rows (and the totals row) to that currency; branch filter to that branch
+    // a chosen currency puts every row (and the totals row) in that currency; branch filter narrows to that branch
     const usd = await getReportTable("company-expense", { ...window, currency: "USD" });
-    assert.ok(mine(usd).length === 1 && mine(usd)[0][2] === "USD"); assert.match(String(usd.totals![5]), /^USD /); assert.ok(!String(usd.totals![5]).includes("CDF"));
+    assert.deepEqual(mine(usd).map((r) => `${r[0]}|${r[1]}|${r[2]}`).sort(), [`${tag} A|${tag} Br|USD`, `${tag} A|Head Office|USD`, `${tag} B|Head Office|USD`].sort(), "one row per category and branch, all USD");
+    const inUsd = (await getExpenseCategoryBalancesIn(window.from, window.to, "USD")).rows.filter((b) => b.categoryName.startsWith(tag));
+    for (const b of inUsd) assert.deepEqual(mine(usd).find((r) => r[0] === b.categoryName && r[1] === b.branchName)!.slice(3, 6), [b.openingBalance, b.periodActivity, b.endingBalance]);
+    assert.match(String(usd.totals![5]), /^USD /); assert.ok(!String(usd.totals![5]).includes("CDF"));
     const br = await getReportTable("company-expense", { ...window, branchId });
     assert.deepEqual(mine(br).map((r) => [r[1], r[2]]), [[`${tag} Br`, "CDF"]]);
     assert.match(String(table.totals![5]), /CDF/); assert.match(String(table.totals![5]), /USD/);

@@ -174,17 +174,17 @@ const SORTERS: Record<CurrencyCode, typeof BASE_SORTERS & { balance: (c: Categor
   USD: { ...BASE_SORTERS, balance: (c) => c.display?.USD.amount ?? 0 },
 };
 
-// ONE amount per category in the selected currency. Converted amounts use the saved rate of each expense, else the active Finance rate (≈, tooltip); a part that has neither is NEVER invented — a category whose
+// ONE amount per category in the selected currency. Converted amounts use the saved rate of each expense, else the Finance rate in force on its date (≈, tooltip); a part that has neither is NEVER invented — a category whose
 // whole balance could not be converted reads "Not converted", a partly converted one keeps its figure with a ⚠ naming the native amount left out.
 function BalanceCell({ c, currency }: { c: CategoryRow; currency: CurrencyCode }) {
   const d = c.display?.[currency];
   if (!d) return <>{money(0, currency)}</>;
-  if (d.notConverted !== 0 && d.amount === 0) return <span style={{ color: "var(--muted)" }} title={`${money(d.notConverted, d.notConvertedCurrency)} has no saved exchange rate and no Finance rate is set`}>Not converted</span>;
+  if (d.notConverted !== 0 && d.amount === 0) return <span style={{ color: "var(--muted)" }} title={`${money(d.notConverted, d.notConvertedCurrency)} has no saved exchange rate and Finance had no rate on its date`}>Not converted</span>;
   return (
     <>
       {money(d.amount, currency)}
-      {d.estimated && <span className="fp-approx" title="Includes an amount converted at the active Finance exchange rate (no saved rate)"> ≈</span>}
-      {d.notConverted !== 0 && <span className="fp-warn" title={`${money(d.notConverted, d.notConvertedCurrency)} not converted (no saved rate and no Finance rate) — not in this figure`}> ⚠</span>}
+      {d.estimated && <span className="fp-approx" title="Includes an amount with no saved rate, converted at the Finance exchange rate in force on its date"> ≈</span>}
+      {d.notConverted !== 0 && <span className="fp-warn" title={`${money(d.notConverted, d.notConvertedCurrency)} not converted (missing exchange rate) — not in this figure`}> ⚠</span>}
     </>
   );
 }

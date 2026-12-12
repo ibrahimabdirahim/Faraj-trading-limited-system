@@ -46,7 +46,7 @@ export default async function ExpensesReportPage({ searchParams }: { searchParam
   ]);
   const categoryName = filters.categoryId ? categories.find((c) => c.id === filters.categoryId)?.name ?? "—" : "All categories";
   const dateLabel = filters.to === today ? fmtDate(filters.from) : `${fmtDate(filters.from)} – ${fmtDate(filters.to)}`;
-  const exp = expenseStatementExport(sections, filters.from, false, unified), pdf = expenseStatementExport(sections, filters.from, true, unified);
+  const exp = expenseStatementExport(sections, filters.from, false, unified, exclusions), pdf = expenseStatementExport(sections, filters.from, true, unified, exclusions);
   const filename = `expenses-report-${filters.from}-${filters.to}`;
   const pdfLayout = { subtitle: `Expense category: ${categoryName} · Date: ${dateLabel} · Currency: ${filters.currency ?? "CDF & USD"}`, orientation: "portrait" as const, columnAlign: exp.columnAlign, boldLastRow: true };
 

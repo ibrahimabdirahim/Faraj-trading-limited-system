@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getCompanyExpenses, getExpenseCategories } from "@/lib/expenses";
+import { getCompanyExpenses, getExpenseCategories, withReportingAmounts } from "@/lib/expenses";
 import { getExpenseOpeningBalances } from "@/app/actions";
 import { getBranchAccess, branchIdWhere } from "@/lib/branchAccess";
 import AccessDenied from "@/components/shared/AccessDenied";
@@ -46,7 +46,7 @@ export default async function ExpensesPage() {
     getBranchAccess(user.id, user.roleRef?.key),
   ]);
   const [rows, categories, branches, openingBalances] = await Promise.all([
-    getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }),
+    getCompanyExpenses(access.allBranches ? {} : { branchIds: access.branchIds }).then(withReportingAmounts),
     getExpenseCategories(false),
     // Real branches only, scoped to the caller's own branch access — the same "select a branch to
     // attribute this record to" pattern every other branch-owned-record page uses. Warehouses are

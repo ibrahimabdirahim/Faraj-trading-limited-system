@@ -177,7 +177,9 @@ describe("the full lifecycle of a branch expense — CDF and USD — through eve
       const { t: table, col } = await reportRows(branchId);
       assert.deepEqual(table.rows.map((x) => [x[col("Currency")], Number(x[col("Period Expenses")])]), [["USD", -100]], "USD stays USD — never converted");
       const usdOnly = await reportRows(branchId, { currency: "USD" });
-      assert.equal(usdOnly.t.rows.length, 1); assert.equal((await reportRows(branchId, { currency: "CDF" })).t.rows.length, 0, "the currency filter narrows the balances to that currency");
+      assert.equal(usdOnly.t.rows.length, 1);
+      const inCdf = await reportRows(branchId, { currency: "CDF" });
+      assert.deepEqual(inCdf.t.rows.map((x) => [x[inCdf.col("Currency")], Number(x[inCdf.col("Period Expenses")])]), [["CDF", -250_000]], "a chosen currency converts, at the expense's saved rate — it hides nothing");
       const check = applyCurrencySettlementDirection(0, 100, "both", 2500);
       assert.ok(near(check.cdf, 250_000));
     });

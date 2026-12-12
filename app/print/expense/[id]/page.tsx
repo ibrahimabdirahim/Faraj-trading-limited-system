@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/session";
 import { getSettings } from "@/lib/settings";
-import { getCompanyExpenseDetail } from "@/lib/expenses";
+import { getCompanyExpenseDetail, withReportingAmounts } from "@/lib/expenses";
+import ExpenseRateSummary from "@/components/expenses/ExpenseRateSummary";
 import { hasPermission } from "@/lib/permissions";
 import { getBranchAccess, canAccessBranch } from "@/lib/branchAccess";
 import { companyExpenseNumber, fmtDate, fmt, money } from "@/lib/format";
@@ -42,6 +43,7 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
   const impact = e.affectsBranchBalance ? await getCompanyExpenseBalanceContext(e.id) : null;
 
   const now = new Date();
+  const [{ reporting }] = await withReportingAmounts([e]);
 
   return (
     <div data-theme="light" style={{ maxWidth: 900, margin: "0 auto", padding: "0 0 40px" }}>
@@ -85,6 +87,7 @@ export default async function PrintExpensePage({ params }: { params: Promise<{ i
           <div><div style={{ fontSize: 9.5, fontWeight: 700, textTransform: "uppercase", color: DOC_THEME.muted }}>Recorded By</div><div style={{ fontSize: 13, fontWeight: 650, marginTop: 2 }}>{e.createdByName}</div></div>
         </div>
 
+        <div style={{ marginBottom: 12 }}><ExpenseRateSummary conversion={reporting[e.currency === "USD" ? "CDF" : "USD"]} savedRate={e.exchangeRate} print /></div>
         <div style={{ fontSize: 12 }}><b>Description: </b>{e.description}</div>
         {e.notes && <div style={{ marginTop: 10, fontSize: 12 }}><b>Notes: </b>{e.notes}</div>}
         {impact && (

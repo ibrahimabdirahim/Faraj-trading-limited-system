@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { fmtDate } from "@/lib/format";
 import type { ExpenseStatementSection, ExpenseStatementExclusions, ExpenseStatementUnified } from "@/lib/expensesReport";
 import StatementPaper, { statementAmount, statementClosing, type StatementPaperSection } from "@/components/shared/StatementPaper";
@@ -6,9 +7,10 @@ type Section = ExpenseStatementSection;
 type Line = Section["lines"][number];
 
 // An amount the statement cannot express in its own currency (recorded in the other one, with no
-// stored exchange rate): shown as recorded, with its currency, so it is never mistaken for a
-// figure of this statement.
-const noRateText = (l: Line) => (l.original ? `${statementAmount(l.original.amount, l.original.currency)} ${l.original.currency} — no rate` : "—");
+// saved rate and no Finance rate on its date): the Expense cell says so — an amount of the other
+// currency is never shown as a figure here. The original is listed under the statement.
+const noRateText = (l: Line) => (l.original ? "Missing exchange rate" : "—");
+const originalText = (amount: number, currency: "CDF" | "USD") => `${statementAmount(amount, currency)} ${currency}`;
 
 // The company statement in the shared paper's shape: BBF opens it, the running figure is the
 // balance, the closing figure the current balance. A relabelling — no arithmetic.
@@ -27,7 +29,7 @@ const closingText = (n: number, currency: "CDF" | "USD") => statementClosing({ c
 // transaction once, with an Expense and a Balance column per currency — never a combined figure.
 // `formatted` (the PDF) writes the figures exactly as the paper shows them ("23,000",
 // "24,500.00 FC"); CSV / Excel keep plain numbers so the cells stay usable in a spreadsheet.
-export function expenseStatementExport(sections: Section[], from: string, formatted = false, unified: ExpenseStatementUnified | null = null) {
+export function expenseStatementExport(sections: Section[], from: string, formatted = false, unified: ExpenseStatementUnified | null = null, exclusions?: ExpenseStatementExclusions) {
   if (unified) {
     const n = (v: number, cur: "CDF" | "USD") => (formatted ? statementAmount(v, cur) : v);
     const rows: (string | number)[][] = [
@@ -38,9 +40,12 @@ export function expenseStatementExport(sections: Section[], from: string, format
     return { columns: ["Date", "Description", "Expense (CDF)", "Expense (USD)", "Balance (CDF)", "Balance (USD)"], rows, columnAlign: ["left", "left", "right", "right", "right", "right"] as ("left" | "right")[] };
   }
   const s = sections[0];
+  // Everything left out for want of a rate is listed in the file too, in the Description column, so no export can read as complete when it is not.
+  const missing = (exclusions?.unconverted?.items ?? []).map((m) => [fmtDate(m.date), `NOT INCLUDED — missing exchange rate: ${m.ref}, ${originalText(m.amount, m.currency)}`, "", ""]);
   const rows: (string | number)[][] = [
     [fmtDate(from), "BBF", "", formatted ? statementAmount(s.broughtForward, s.currency) : s.broughtForward],
     ...s.lines.map((l) => [fmtDate(l.date), l.description, l.expense === null ? noRateText(l) : formatted ? statementAmount(l.expense, s.currency) : l.expense, formatted ? statementAmount(l.balance, s.currency) : l.balance]),
+    ...missing,
     ["", "Current bal", "", formatted ? closingText(s.currentBalance, s.currency) : s.currentBalance],
   ];
   return { columns: ["Date", "Description", "Expense", "Balance"], rows, columnAlign: ["left", "left", "right", "right"] as ("left" | "right")[] };
@@ -48,21 +53,30 @@ export function expenseStatementExport(sections: Section[], from: string, format
 
 const STATUS_WORDS: Record<string, string> = { draft: "draft", submitted: "awaiting approval", rejected: "rejected", cancelled: "cancelled" };
 
-// What the statement could not include, and why — so a missing figure explains itself. Screen
-// only (.no-print): it is guidance about the data, not part of the accounting document.
+// What the statement could not include, and why — so a missing figure explains itself. The status
+// note is screen guidance (.no-print); the missing-rate list is part of the document and prints with
+// it, because the balance above is incomplete without it.
 function ExclusionNote({ x, currency }: { x: ExpenseStatementExclusions; currency?: string }) {
-  const parts: string[] = [];
-  if (x.notApproved.length > 0) parts.push(`Recorded in this period but not listed: ${x.notApproved.map((n) => `${n.count} ${STATUS_WORDS[n.status] ?? n.status}`).join(", ")} — only approved expenses move the balance`);
   const u = x.unconverted;
-  if (u) {
-    const why: string[] = [];
-    if (u.lines > 0) why.push(`${u.lines} listed ${u.lines === 1 ? "expense has" : "expenses have"} no stored exchange rate`);
-    if (u.broughtForward > 0) why.push(`${u.broughtForward} earlier ${u.broughtForward === 1 ? "expense" : "expenses"} without a stored rate ${u.broughtForward === 1 ? "is" : "are"} not in BBF`);
-    if (u.opening) why.push(`the ${u.opening.currency} opening balance of ${statementAmount(u.opening.amount, u.opening.currency)} has no exchange rate`);
-    parts.push(`Not included in the ${currency ?? ""} balance: ${why.join("; ")} — no rate is assumed. Choose "CDF & USD" to see every amount in its own currency`);
-  }
-  if (parts.length === 0) return null;
-  return <p className="exr-note no-print" role="note">{parts.join(". ")}.</p>;
+  return (
+    <>
+      {u && (
+        <div className="exr-note" role="note" data-testid="missing-rates">
+          <p><b>Missing exchange rate — {u.items.length} {u.items.length === 1 ? "amount is" : "amounts are"} NOT included in the {currency ?? ""} figures above.</b> No rate is saved on {u.items.length === 1 ? "it" : "them"} and Finance had no exchange rate on the date. No rate is assumed.</p>
+          <div className="table-wrap">
+            <table className="exr-statement">
+              <thead><tr><th>Date</th><th>Record</th><th className="num">Original amount</th></tr></thead>
+              <tbody>{u.items.map((m) => <tr key={`${m.kind}-${m.ref}-${m.date}`}><td>{fmtDate(m.date)}</td><td>{m.ref}</td><td className="num">{originalText(m.amount, m.currency)}</td></tr>)}</tbody>
+              <tfoot>{(["CDF", "USD"] as const).filter((c) => u.items.some((m) => m.currency === c)).map((c) => <tr key={c}><td colSpan={2}>Total not included ({c})</td><td className="num">{originalText(u.items.filter((m) => m.currency === c).reduce((a, m) => a + m.amount, 0), c)}</td></tr>)}</tfoot>
+            </table>
+          </div>
+          <p className="no-print"><Link href="/finance">Check the Finance exchange-rate history →</Link></p>
+        </div>
+      )}
+      {!!x.financeRated && <p className="exr-note">{x.financeRated} {x.financeRated === 1 ? "amount has" : "amounts have"} no saved rate and {x.financeRated === 1 ? "is" : "are"} converted at the Finance exchange rate in force on {x.financeRated === 1 ? "its" : "their"} date.</p>}
+      {x.notApproved.length > 0 && <p className="exr-note no-print" role="note">Recorded in this period but not listed: {x.notApproved.map((n) => `${n.count} ${STATUS_WORDS[n.status] ?? n.status}`).join(", ")} — only approved expenses move the balance.</p>}
+    </>
+  );
 }
 
 // "CDF & USD": ONE table, each transaction once. An expense fills the Expense cell of the

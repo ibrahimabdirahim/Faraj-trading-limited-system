@@ -351,6 +351,13 @@ export default function ReportPreview({ data, filterLabel }: { data: ReportPrevi
             {table.missingReportsPanel && <SectionBlock section={table.missingReportsPanel} />}
             {table.branchGoodsSection && <SectionBlock section={table.branchGoodsSection} />}
             {table.expenseBalanceSection && <SectionBlock section={table.expenseBalanceSection} />}
+            {/* Expense reports (2026-12-11): which amounts used a historical Finance rate and which have NO rate and are not in the figures — the same lines Print, PDF, Excel and CSV carry. */}
+            {(table.slug === "company-expense" || table.slug === "expense") && table.notes?.length ? (
+              <div data-testid="report-notes" role="note" style={{ marginTop: 10, fontSize: 12, lineHeight: 1.5, color: "var(--muted)" }}>
+                {table.notes.map((n, i) => <div key={i}>{n.replace(/^ — /, "")}</div>)}
+                <a href="/finance">Check the Finance exchange-rate history →</a>
+              </div>
+            ) : null}
           </>
         )}
 

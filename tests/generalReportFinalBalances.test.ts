@@ -17,6 +17,7 @@ import { getReportTable } from "../lib/reports";
 import { fmtUsdCell } from "../lib/format";
 import { parseReportMoney } from "../lib/reportCellSort";
 import { getActiveFinanceRate } from "../lib/rateResolution";
+import { financeRateOn, getFinanceRateHistory } from "../lib/expenseCurrency";
 import { unconvertedCdfNote } from "../lib/balanceReportTables";
 import { noTestDatabase } from "./testDb";
 
@@ -75,7 +76,7 @@ describe("General Report → Expenses at each expense's OWN recorded rate", () =
     for (const status of ["draft", "submitted", "rejected", "cancelled"]) await mk(status, { status, currency: "CDF", amount: 9_999_999, date: "2031-03-10", rate: 2_300 });
     await mk("after-asof", { currency: "CDF", amount: 5_000_000, date: "2031-04-01", rate: 2_300 });
     const g = await getGeneralReportExpenses({ range: RANGE });
-    const fr = await getActiveFinanceRate();   // an opening balance stores no rate: it is valued at the ACTIVE Finance rate (fallback) when one exists, else left unconverted
+    const fr = financeRateOn(await getFinanceRateHistory(), "2031-01-01")?.rate;   // an opening balance stores no rate: it is valued at the Finance rate in force on its effective date, else left unconverted
     near(g.usd - base.usd, 1_000 + 100 + 100 + 100 - 20 - 30 + (fr ? 560_000 / fr : 0), "USD equivalent: each CDF at its own rate; openings USD once; the CDF opening via the fallback only");
     assert.equal(g.unconvertedCdf - base.unconvertedCdf, fr ? 0 : 560_000, "no Finance rate → the CDF opening is unconverted and listed");
     assert.equal(g.balance.CDF - base.balance.CDF, 560_000 + 230_000 + 245_000 - 46_000, "the CDF ending balance is still the report's");
@@ -96,22 +97,24 @@ describe("General Report → Expenses at each expense's OWN recorded rate", () =
     near(own(await getGeneralReportExpenses({ range: RANGE })) - own(a), 230_000 / 2_000 - 230_000 / 2_300, "only the expense's own rate counts");
   });
 
-  test("5/7 a CDF expense with no saved rate: valued at the active Finance rate and LABELLED as a fallback (or, with no Finance rate at all, left unconverted and listed)", async (t) => {
+  test("5/7 a CDF expense with no saved rate: valued at the Finance rate in force on ITS date and LABELLED (or, with none on that date, left unconverted and listed); a later rate never moves it", async (t) => {
     if (!ready) return t.skip(skip);
-    if (!(await getActiveFinanceRate())) {   // runs only while the database has no Finance rate yet (the earlier tests add theirs)
+    if (!financeRateOn(await getFinanceRateHistory(), "2031-03-13")) {   // runs only while the database has no Finance rate on or before that day
       const before = await getGeneralReportExpenses({ range: RANGE });
       await mk("no-rate-none", { currency: "CDF", amount: 3_300, date: "2031-03-13", rate: null });
       const after = await getGeneralReportExpenses({ range: RANGE });
-      near(after.usd, before.usd, "no rate anywhere → excluded from USD"); assert.equal(after.unconvertedCdf - before.unconvertedCdf, 3_300);
+      near(after.usd, before.usd, "no rate on its date → excluded from USD"); assert.equal(after.unconvertedCdf - before.unconvertedCdf, 3_300);
       assert.ok(after.missing.some((m) => m.kind === "expense" && m.cdf === 3_300 && /no Finance exchange rate/.test(m.reason)));
     }
-    await setCurrentRate(2_800);
+    await prisma.exchangeRate.create({ data: { rate: 2_800, effectiveAt: new Date("2031-03-14T08:00:00Z"), notes: tag } });
     const before = await getGeneralReportExpenses({ range: RANGE });
     await mk("no-rate", { currency: "CDF", amount: 70_000, date: "2031-03-14", rate: null });
     const after = await getGeneralReportExpenses({ range: RANGE });
-    near(after.usd - before.usd, 70_000 / 2_800, "valued at the active rate 2,800");
+    near(after.usd - before.usd, 70_000 / 2_800, "valued at the rate in force on 14 Mar 2031");
     const f = after.fallback.find((x) => x.cdf === 70_000 && x.kind === "expense"); assert.ok(f, "identified as a fallback, by expense number"); near(f.usd, 25);
-    assert.equal(after.unconvertedCdf, before.unconvertedCdf, "nothing unconverted while a rate exists");
+    assert.equal(after.unconvertedCdf, before.unconvertedCdf, "nothing unconverted while a rate applies");
+    await setCurrentRate(1_234); // dated 2099 — after the expense
+    near((await getGeneralReportExpenses({ range: RANGE })).usd, after.usd, "a later rate changes nothing");
   });
 
   test("8/9 the rendered General Report row, its cell and every export are the same figure; branch scope and zero-USD hold", async (t) => {
@@ -268,7 +271,7 @@ describe("2026-11-04 — no banner; every row is its detailed report's total; Va
     assert.ok(tr.rows.some((r) => r[3] === tag && cellAmounts(r[4]).CDF >= 9_100), "the full CDF stays in the report row");
     await mk("note-no-rate", { currency: "CDF", amount: 4_200, date: "2031-03-20", rate: null });
     const ex = await getReportTable("company-expense", { from: RANGE.from, to: RANGE.to });
-    assert.match(ex.subtitle!, /FALLBACK — no saved rate|No exchange rate at all \(kept in CDF, excluded from USD\)/);
+    assert.match(ex.subtitle!, /Valued at the Finance rate in force on their date \(no saved rate\)|Missing exchange rate \(kept in CDF, excluded from USD\)/);
   });
 
   test("9 screen, PDF, Excel, CSV and print read the SAME General Report table (one builder, one set of strings)", () => {

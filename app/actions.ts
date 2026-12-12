@@ -53,6 +53,8 @@ import { getPerfEntries, getOperationStats, withPerf, type PerfEntry, type Opera
 export type { PerfEntry, OperationStat };
 import { calculateLineTotal } from "@/lib/calc";
 import { getCompanyExpenseDetail as getCompanyExpenseDetailData, getExpenseCategoryTotals } from "@/lib/expenses";
+import { financeRateOn, getFinanceRateHistory } from "@/lib/expenseCurrency";
+import { getFinanceRateForDate } from "@/lib/expenses";
 import { audit, auditChange, requestMeta, actorRole } from "@/lib/audit";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { futureTransactionDateError } from "@/lib/futureDatePolicy";
@@ -7124,8 +7126,8 @@ export async function createCompanyExpense(input: CompanyExpenseInput) {
             date: v.date, categoryId: input.categoryId, description: v.description, vendorName: "",
             branchId: v.branchId, currency: input.currency, amount: input.amount, paymentMethod: input.paymentMethod || "Cash",
             receiptImage: input.receiptImage || null, notes: input.notes || "", createdById: user.id,
-            // The rate is captured AT CREATION: what the form sent, else (a CDF expense saved without one) the active Finance rate right now — saved on the record, never recomputed later.
-            exchangeRate: v.exchangeRate ?? (input.currency === "CDF" ? await getActiveFinanceRate(tx) : null), affectsBranchBalance: v.affectsBranchBalance, paidByBranchId: v.paidByBranchId, balanceEffect: v.balanceEffect,
+            // The rate is captured AT CREATION: what the form sent, else (a CDF expense saved without one) the Finance rate in force ON THE EXPENSE'S DATE — saved on the record, never recomputed later. None on that date = none saved.
+            exchangeRate: v.exchangeRate ?? (input.currency === "CDF" ? financeRateOn(await getFinanceRateHistory(tx), fmtDateInput(v.date))?.rate ?? null : null), affectsBranchBalance: v.affectsBranchBalance, paidByBranchId: v.paidByBranchId, balanceEffect: v.balanceEffect,
           },
         });
       });
@@ -9769,6 +9771,13 @@ export async function setExchangeRate(rate: number, notes: string) {
 export async function getActiveExchangeRateAction(): Promise<{ rate: number | null }> {
   await requireUser();
   return { rate: await getActiveFinanceRate() };
+}
+
+// The Finance rate in force on one business date — what the expense form offers for the date being entered. Read-only.
+export async function getExpenseRateForDateAction(date: string): Promise<{ rate: number | null; day: string | null }> {
+  await requireUser();
+  const hit = isValidBusinessDate(date) ? await getFinanceRateForDate(date) : null;
+  return { rate: hit?.rate ?? null, day: hit?.day ?? null };
 }
 
 // ---- Audit Log ----

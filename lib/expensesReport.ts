@@ -28,15 +28,14 @@
 //   • USD          → the mirror image
 //   • CDF & USD    → still one table, each expense once, with an Expense and a Balance column per
 //                    currency; nothing is converted and the two balances are never added together
-// Rate source: CompanyExpense.exchangeRate — the rate snapshotted on that expense when it was
-// recorded (required for a settlement, optional for a general expense) — through the system's
-// one conversion helper, convertOneWay (lib/currencySettlementMath.ts). Never today's rate, never
-// a looked-up or invented one: an expense (or an opening balance, which stores no rate at all)
-// that has no stored rate cannot be expressed in the other currency; it is still listed, shown in
-// its own currency, leaves the balance untouched and is called out under the statement.
+// Rate (2026-12-11): the ONE expense conversion, lib/expenseCurrency.ts — the rate saved on that
+// expense; otherwise the Finance rate that was in force on the expense's own date (an opening
+// balance: on its effective date). Never today's rate. With neither, the expense is still listed as
+// "Missing exchange rate", leaves the balance untouched, and its original amount is listed
+// separately under the statement — no amount of the other currency is ever shown as a figure here.
 import { getCompanyExpenses, getExpenseCategoryBalances, expenseBalanceEffect, type CompanyExpenseListRow, type ExpenseCategoryBalanceRow } from "./expenses";
 import { parseBusinessDate } from "./businessDate";
-import { convertOneWay } from "./currencySettlementMath";
+import { convertExpenseAmount, getFinanceRateHistory, addMoney, type FinanceRatePoint, type ExpenseRateSource, type MissingRateItem } from "./expenseCurrency";
 import { companyExpenseNumber } from "./format";
 
 export type ExpenseReportType = "all" | "settlement" | "general";
@@ -82,12 +81,13 @@ type Cur = "CDF" | "USD";
 export type ExpenseStatementLine = {
   id: string; date: string; description: string;
   // The transaction's amount in the statement's currency. null = recorded in the other currency
-  // with no stored exchange rate, so it cannot be expressed here (see `original`).
+  // with no applicable exchange rate, so it cannot be expressed here (see `original`).
   expense: number | null;
   balance: number;
-  // Present when the expense was recorded in the OTHER currency: what was recorded, and the
-  // stored rate (CDF per 1 USD) it was expressed at — null when it has none.
+  // Present when the expense was recorded in the OTHER currency: what was recorded, the rate
+  // (CDF per 1 USD) it was expressed at — null when there is none — and where that rate came from.
   original?: { amount: number; currency: Cur; rate: number | null };
+  rateSource?: ExpenseRateSource;
 };
 export type ExpenseStatementSection = {
   currency: "CDF" | "USD";
@@ -146,11 +146,13 @@ export function buildExpenseStatement(
   return sections;
 }
 
-// A transaction's amount expressed in `target`: as recorded when that is its own currency,
-// otherwise converted at the expense's OWN stored rate by the system's one conversion helper.
-// null = no usable stored rate — nothing is guessed.
-export function statementAmountIn(r: Pick<CompanyExpenseListRow, "amount" | "currency" | "exchangeRate">, target: Cur): number | null {
-  return r.currency === target ? r.amount : convertOneWay(r.amount, r.currency as Cur, r.exchangeRate);
+type Convertible = Pick<CompanyExpenseListRow, "amount" | "currency" | "exchangeRate"> & { date?: string };
+const converted = (r: Convertible, target: Cur, history: FinanceRatePoint[]) =>
+  convertExpenseAmount({ amount: r.amount, currency: r.currency, date: r.date ?? "", savedRate: r.exchangeRate }, target, history);
+
+// A transaction's amount expressed in `target` (lib/expenseCurrency.ts). null = no applicable rate — nothing is guessed.
+export function statementAmountIn(r: Convertible, target: Cur, history: FinanceRatePoint[] = []): number | null {
+  return converted(r, target, history).value;
 }
 
 const byDateThenSeq = (a: CompanyExpenseListRow, b: CompanyExpenseListRow) => a.date.localeCompare(b.date) || a.seq - b.seq;
@@ -158,13 +160,13 @@ const byDateThenSeq = (a: CompanyExpenseListRow, b: CompanyExpenseListRow) => a.
 // Pure. ONE statement in ONE currency over EVERY approved row, whatever currency it was recorded
 // in. The direction is statementEffect applied to the expressed amount, so a converted row keeps
 // the sign its own type gives it.
-export function buildConvertedStatement(rows: CompanyExpenseListRow[], broughtForward: number, currency: Cur): ExpenseStatementSection {
+export function buildConvertedStatement(rows: CompanyExpenseListRow[], broughtForward: number, currency: Cur, history: FinanceRatePoint[] = []): ExpenseStatementSection {
   let running = broughtForward;
   const lines = [...rows].sort(byDateThenSeq).map((r): ExpenseStatementLine => {
-    const amount = statementAmountIn(r, currency);
-    const original = r.currency === currency ? {} : { original: { amount: r.amount, currency: r.currency as Cur, rate: r.exchangeRate } };
-    if (amount !== null) running += statementEffect({ ...r, amount });
-    return { id: r.id, date: r.date, description: expenseStatementDescription(r), expense: amount, balance: running, ...original };
+    const c = converted(r, currency, history);
+    const original = r.currency === currency ? {} : { original: { amount: r.amount, currency: r.currency as Cur, rate: c.rate }, rateSource: c.source };
+    if (c.value !== null) running = addMoney(running, statementEffect({ ...r, amount: c.value }));
+    return { id: r.id, date: r.date, description: expenseStatementDescription(r), expense: c.value, balance: running, ...original };
   });
   return { currency, broughtForward, lines, currentBalance: running };
 }
@@ -193,7 +195,7 @@ const START_OF_RECORDS = "1970-01-01";
 // What stood before `untilExclusive`: the stored opening balances per currency (read through the
 // canonical reader over an EMPTY period, so only its openingBalance figures are used) and every
 // approved expense dated earlier.
-async function statementHistoryBefore(untilExclusive: Date, scope: Parameters<typeof getExpenseCategoryBalances>[2]): Promise<{ openings: Record<Cur, number>; earlier: CompanyExpenseListRow[] }> {
+async function statementHistoryBefore(untilExclusive: Date, scope: Parameters<typeof getExpenseCategoryBalances>[2]): Promise<{ openings: Record<Cur, number>; openingRows: ExpenseCategoryBalanceRow[]; earlier: CompanyExpenseListRow[] }> {
   const start = parseBusinessDate(START_OF_RECORDS);
   const [openingRows, earlier] = await Promise.all([
     getExpenseCategoryBalances(start, start, scope),
@@ -201,7 +203,7 @@ async function statementHistoryBefore(untilExclusive: Date, scope: Parameters<ty
   ]);
   const openings: Record<Cur, number> = { CDF: 0, USD: 0 };
   for (const o of openingRows) openings[o.currency] += o.openingBalance;
-  return { openings, earlier };
+  return { openings, openingRows, earlier };
 }
 
 // Why a record of this category / branch / period is NOT a statement line — shown under the
@@ -210,9 +212,11 @@ export type ExpenseStatementExclusions = {
   // Recorded in the period but not approved — they move no balance.
   notApproved: { status: string; count: number }[];
   // One-currency statements only: what could NOT be expressed in the statement's currency because
-  // no exchange rate is stored for it — listed lines, earlier expenses left out of BBF, and the
-  // other currency's opening balance (an opening balance never stores a rate).
-  unconverted: { lines: number; broughtForward: number; opening: { amount: number; currency: Cur } | null } | null;
+  // no exchange rate applies to it — listed lines, earlier expenses left out of BBF, and the other
+  // currency's opening balances. `items` names every one of them with its date and original amount.
+  unconverted: { lines: number; broughtForward: number; opening: { amount: number; currency: Cur } | null; items: MissingRateItem[] } | null;
+  // How many converted amounts used the historical Finance rate because no rate is saved on the record.
+  financeRated?: number;
 };
 
 // 2026-10-06 "accounting statement workflow": a true balance brought forward.
@@ -233,9 +237,10 @@ export async function getExpenseStatementWithNotes(f: ExpenseStatementFilters, r
   };
   // ONE read of the period's records in every status and currency: the approved ones are the
   // lines, the rest are counted as "not listed, and why".
-  const [periodRows, { openings, earlier }] = await Promise.all([
+  const [periodRows, { openings, openingRows, earlier }, history] = await Promise.all([
     getExpenseReportRows({ from: f.from, to: f.to, type: "all", branchId: f.branchId, categoryId: f.categoryId }, restrictToBranchIds),
     statementHistoryBefore(parseBusinessDate(f.from), scope),
+    getFinanceRateHistory(),
   ]);
   const approved = periodRows.filter((r) => r.status === "approved");
   const byStatus = new Map<string, number>();
@@ -244,17 +249,32 @@ export async function getExpenseStatementWithNotes(f: ExpenseStatementFilters, r
 
   if (f.currency) {
     const target = f.currency, other: Cur = target === "USD" ? "CDF" : "USD";
-    // BBF in the statement's currency: its own opening balance + every earlier approved expense
-    // expressed in it (each at its own stored rate).
-    let broughtForward = openings[target], leftOut = 0;
-    for (const e of earlier) {
-      const amount = statementAmountIn(e, target);
-      if (amount === null) leftOut++; else broughtForward += statementEffect({ ...e, amount });
+    const items: MissingRateItem[] = [];
+    let financeRated = 0;
+    // BBF in the statement's currency: every opening balance (at the rate on its effective date) + every
+    // earlier approved expense (each at its own rate).
+    let broughtForward = openings[target], missingOpening = 0;
+    for (const o of openingRows) {
+      if (o.currency === target || o.openingBalance === 0) continue;
+      const date = o.effectiveDate ?? f.from;
+      const c = convertExpenseAmount({ amount: o.openingBalance, currency: o.currency, date }, target, history);
+      if (c.value === null) { missingOpening = addMoney(missingOpening, o.openingBalance); items.push({ kind: "opening", ref: `Opening balance — ${o.categoryName} · ${o.branchName}`, date, amount: o.openingBalance, currency: o.currency }); }
+      else { broughtForward = addMoney(broughtForward, c.value); financeRated++; }
     }
-    const section = buildConvertedStatement(approved, broughtForward, target);
-    const lines = section.lines.filter((l) => l.expense === null).length;
-    const opening = openings[other] !== 0 ? { amount: openings[other], currency: other } : null;
-    return { sections: [section], unified: null, exclusions: { notApproved, unconverted: lines > 0 || leftOut > 0 || opening ? { lines, broughtForward: leftOut, opening } : null } };
+    let leftOut = 0;
+    for (const e of earlier) {
+      const c = converted(e, target, history);
+      if (c.source === "finance-historical") financeRated++;
+      if (c.value === null) { leftOut++; items.push({ kind: "expense", ref: companyExpenseNumber(e.seq), date: e.date, amount: statementEffect(e), currency: e.currency as Cur }); }
+      else broughtForward = addMoney(broughtForward, statementEffect({ ...e, amount: c.value }));
+    }
+    const section = buildConvertedStatement(approved, broughtForward, target, history);
+    financeRated += section.lines.filter((l) => l.rateSource === "finance-historical").length;
+    const missingLines = approved.filter((r) => converted(r, target, history).value === null);
+    for (const r of missingLines) items.push({ kind: "expense", ref: companyExpenseNumber(r.seq), date: r.date, amount: statementEffect(r), currency: r.currency as Cur });
+    items.sort((a, b) => a.date.localeCompare(b.date) || a.ref.localeCompare(b.ref));
+    const opening = missingOpening !== 0 ? { amount: missingOpening, currency: other } : null;
+    return { sections: [section], unified: null, exclusions: { notApproved, financeRated, unconverted: items.length > 0 ? { lines: missingLines.length, broughtForward: leftOut, opening, items } : null } };
   }
 
   const before: Record<Cur, number> = { ...openings };

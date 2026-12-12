@@ -11,6 +11,7 @@ import { useSortableRows } from "@/lib/useSortableRows";
 import { fmt, fmtDate, money, companyExpenseNumber } from "@/lib/format";
 import ExpenseRowActions from "./ExpenseRowActions";
 import { presetRange } from "@/components/reports/ReportToolbar";
+import type { ExpenseConversion } from "@/lib/expenseCurrency";
 
 type Category = { id: string; name: string };
 type Branch = { id: string; name: string };
@@ -25,7 +26,11 @@ export type ExpenseListRow = {
   affectsBranchBalance?: boolean;
   // The branch whose own money paid this General Expense (2026-12-03); absent/null = company cash.
   paidByBranchName?: string | null;
+  // The row in each reporting currency, computed on the server (lib/expenseCurrency.ts) — this component never converts anything itself.
+  reporting?: Record<"CDF" | "USD", ExpenseConversion>;
 };
+
+const SOURCE_WORDS: Record<ExpenseConversion["source"], string> = { "same-currency": "", saved: "Saved Rate", "finance-historical": "Finance Historical Rate", missing: "Missing Rate" };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Draft", submitted: "Submitted", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approved", rejected: "blocked", cancelled: "blocked" } as const;
@@ -36,6 +41,7 @@ const STATUS_TONE = { draft: "missing", submitted: "pending", approved: "approve
 const SETTLEMENT_FILTER_DEFAULTS = { q: "", status: "", branch: "all", category: "all", method: "all", from: "", to: "" };
 const GENERAL_FILTER_KEYS = { q: "gq", status: "gstatus", branch: "gbranch", category: "gcategory", method: "gmethod", from: "gfrom", to: "gto" } as const;
 const GENERAL_FILTER_KEYS_DEFAULTS = { gq: "", gstatus: "", gbranch: "all", gcategory: "all", gmethod: "all", gfrom: "", gto: "" };
+const SHOW_IN_DEFAULTS = { showIn: "" };
 // r.date is a "YYYY-MM-DD" string — sorted/compared as a STRING (lexicographic order on
 // zero-padded ISO dates is chronological order), never via a Date object (see lib/format.ts's
 // fmtDate comment for why that shifts by a day for some browser timezones). Module-level, not
@@ -93,6 +99,20 @@ export default function ExpensesTable({
   // expense is single-currency per row, so this is just a per-currency bucket sum.
   const totalCdf = useMemo(() => sorted.filter((r) => r.currency === "CDF").reduce((a, r) => a + r.amount, 0), [sorted]);
   const totalUsd = useMemo(() => sorted.filter((r) => r.currency === "USD").reduce((a, r) => a + r.amount, 0), [sorted]);
+  // "Show amounts in": "" = each expense as recorded; "CDF" / "USD" = every row and the total in that one currency.
+  const [shownRaw, setShown] = useUrlFilters(SHOW_IN_DEFAULTS);
+  const showIn = shownRaw.showIn === "CDF" || shownRaw.showIn === "USD" ? shownRaw.showIn : null;
+  const shownAmount = (r: ExpenseListRow): number | null => (showIn ? r.reporting?.[showIn].value ?? null : r.amount);
+  // Cents are added as integers, so the total is exactly the sum of the rows shown.
+  const convertedTotal = showIn ? sorted.reduce((a, r) => a + Math.round((shownAmount(r) ?? 0) * 100), 0) / 100 : 0;
+  const missingRows = showIn ? sorted.filter((r) => shownAmount(r) === null) : [];
+  const missingText = (["CDF", "USD"] as const).flatMap((c) => { const own = missingRows.filter((r) => r.currency === c); return own.length ? [`${fmt(own.reduce((a, r) => a + r.amount, 0), c === "USD" ? 2 : 0)} ${c}`] : []; }).join(" · ");
+  const amountCell = (r: ExpenseListRow) => {
+    if (!showIn) return fmt(r.amount, r.currency === "USD" ? 2 : 0);
+    const v = shownAmount(r), source = r.reporting?.[showIn].source ?? "missing";
+    if (v === null) return <span style={{ color: "var(--crit)", fontWeight: 650 }}>Missing exchange rate<span className="t-sub" style={{ display: "block", fontWeight: 400 }}>{fmt(r.amount, r.currency === "USD" ? 2 : 0)} {r.currency} on {fmtDate(r.date)}</span></span>;
+    return <>{fmt(v, showIn === "USD" ? 2 : 0)}{source !== "same-currency" && <span className="t-sub" style={{ display: "block", fontWeight: 400 }}>{SOURCE_WORDS[source]} {fmt(r.reporting![showIn].rate ?? 0)}</span>}</>;
+  };
 
   const exportColumns = general
     ? ["Reference", "Date", "Category", "Description", "Vendor", "Branch", "Amount", "Currency", "Exchange Rate", "Method", "Status", "Recorded By", "Notes"]
@@ -100,6 +120,9 @@ export default function ExpensesTable({
   const exportRows = sorted.map((r) => general
     ? [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.description, r.vendorName || "—", r.paidByBranchName ? `Paid by ${r.paidByBranchName}` : r.branchName || "Head Office", r.amount, r.currency, r.exchangeRate ?? "—", r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName, r.notes ?? ""]
     : [companyExpenseNumber(r.seq), fmtDate(r.date), r.categoryName, r.branchName ?? "—", r.amount, r.currency, r.exchangeRate ?? "—", r.paymentMethod, STATUS_LABEL[r.status] ?? r.status, r.createdByName, r.notes ?? ""]);
+  // In a reporting currency the files carry exactly the figures on screen, with the original amount beside them.
+  const shownColumns = showIn ? [...exportColumns, `Amount (${showIn})`, "Rate Used", "Rate Source"] : exportColumns;
+  const shownRows = showIn ? exportRows.map((row, i) => { const c = sorted[i].reporting?.[showIn]; return [...row, c?.value ?? "Missing exchange rate", c?.rate ?? "—", c ? SOURCE_WORDS[c.source] || "Recorded in this currency" : "—"]; }) : exportRows;
 
   if (rows.length === 0) {
     return general
@@ -141,10 +164,13 @@ export default function ExpensesTable({
         {!general && <EntityFilter value={branch} onChange={(v) => setFilter("branch", v)} allLabel="All branches" options={branches.map((b) => ({ value: b.id, label: b.name }))} />}
         <EntityFilter value={category} onChange={(v) => setFilter("category", v)} allLabel="All categories" options={categories.map((c) => ({ value: c.name, label: c.name }))} />
         <EntityFilter value={method} onChange={(v) => setFilter("method", v)} allLabel="All payment types" options={paymentTypes.map((m) => ({ value: m, label: m }))} />
+        <select className="field" style={{ width: "auto" }} value={showIn ?? ""} onChange={(e) => setShown("showIn", e.target.value)} aria-label="Show amounts in">
+          <option value="">Amounts as recorded</option><option value="USD">Show all in USD</option><option value="CDF">Show all in CDF</option>
+        </select>
         <input type="date" className="field" style={{ width: "auto" }} value={from} onChange={(e) => setFilter("from", e.target.value)} aria-label="Start date" />
         <span style={{ color: "var(--muted)", fontSize: 12.5 }}>to</span>
         <input type="date" className="field" style={{ width: "auto" }} value={to} onChange={(e) => setFilter("to", e.target.value)} aria-label="End date" />
-        {canExport && sorted.length > 0 && <ExportToolbar filename={general ? "general-expenses" : "expense-settlements"} title={general ? "General Expenses" : "Expense Settlements"} columns={exportColumns} rows={exportRows} />}
+        {canExport && sorted.length > 0 && <ExportToolbar filename={general ? "general-expenses" : "expense-settlements"} title={general ? "General Expenses" : "Expense Settlements"} columns={shownColumns} rows={shownRows} />}
       </div>
       {sorted.length === 0 ? (
         <EmptyState icon="search" title="No expenses match these filters" />
@@ -167,8 +193,8 @@ export default function ExpensesTable({
                     <td className="num">{fmtDate(r.date)}</td>
                     <td><span className="prod-cat">{r.categoryName}</span></td>
                     {general ? <td className="t-sub">{r.description}</td> : <td className="t-sub">{r.branchName || "—"}</td>}
-                    <td className="num" style={{ fontWeight: 600 }}>{fmt(r.amount, r.currency === "USD" ? 2 : 0)}</td>
-                    <td className="t-sub">{r.currency}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>{amountCell(r)}</td>
+                    <td className="t-sub">{showIn ?? r.currency}</td>
                     <td className="t-sub">{r.paymentMethod}{general && r.paidByBranchName && <div style={{ fontSize: 11.5 }}>Paid by {r.paidByBranchName} (branch money)</div>}</td>
                     <td><StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} /></td>
                     <td className="t-sub">{r.createdByName}</td>
@@ -178,7 +204,7 @@ export default function ExpensesTable({
               </tbody>
               <tfoot><tr className="report-totals-row">
                 <td colSpan={4}>TOTAL — ALL FILTERED RESULTS</td>
-                <td className="num" colSpan={2}>{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `${fmt(totalUsd, 2)} USD` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</td>
+                <td className="num" colSpan={2}>{showIn ? <>{fmt(convertedTotal, showIn === "USD" ? 2 : 0)} {showIn}{missingRows.length > 0 && <span style={{ display: "block", color: "var(--crit)", fontSize: 11.5 }} data-testid="list-missing-rate">Not included — missing exchange rate: {missingText}</span>}</> : <>{totalCdf > 0 ? `${fmt(totalCdf)} CDF` : ""}{totalCdf > 0 && totalUsd > 0 ? " · " : ""}{totalUsd > 0 ? `${fmt(totalUsd, 2)} USD` : ""}{totalCdf === 0 && totalUsd === 0 ? "—" : ""}</>}</td>
                 <td colSpan={4}></td>
               </tr></tfoot>
             </table>
@@ -197,7 +223,7 @@ export default function ExpensesTable({
                   <ExpenseRowActions row={r} categories={categories} branches={branches} canEdit={canEdit} canApprove={canApprove} canDelete={canDelete} tz={tz} />
                 </div>
                 <div className="exp-card-bottom">
-                  <span className="exp-card-amount">{money(r.amount, r.currency as "CDF" | "USD")}</span>
+                  <span className="exp-card-amount">{showIn ? (shownAmount(r) === null ? "Missing exchange rate" : money(shownAmount(r)!, showIn)) : money(r.amount, r.currency as "CDF" | "USD")}</span>
                   <StatusBadge status={r.status} tone={STATUS_TONE[r.status as keyof typeof STATUS_TONE] ?? "missing"} label={STATUS_LABEL[r.status] ?? r.status} />
                 </div>
               </div>

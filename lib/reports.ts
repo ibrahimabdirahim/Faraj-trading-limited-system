@@ -1,9 +1,10 @@
 import { prisma } from "./db";
 import { getBranchComparison, getCashLedger, getOverallCashCollected, getAvailableCash, getSuppliersWithBalances, getCurrencyConversionsTotal, getCurrencyConversionCashImpact, getMissingReportsSummary, getCanonicalCashWindow, getCashHistorical, branchRunningBalanceBefore, orphanedBranchPaymentsByBranch, startOfToday, dayStart, addDays, supplierPaymentStatus, type BranchComparisonRow, type ComparisonBadge, type ReportStatusCounts } from "./metrics";
 import { getMonthlyBranchProfits, getMonthlyBranchProfitList } from "./branchProfit";
-import { getExpenseCategoryBalances, getExpenseEndingBalanceBreakdown } from "./expenses";
+import { getExpenseCategoryBalances, getExpenseCategoryBalancesIn, getExpenseEndingBalanceBreakdown } from "./expenses";
+import { convertExpenseAmount, getFinanceRateHistory, addMoney } from "./expenseCurrency";
 import { CASH_REPORT_CURRENT_LABEL, CASH_REPORT_CUSTOM_LABEL, CASH_REPORT_CUSTOM_NOTE } from "./cashReportLabels";
-import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate } from "./format";
+import { fmt, fmtDate, fmtDateInput, fmtQty, fmtUsdCell, fmtCdfCell, money, reportNumber, goodsSettlementNumber, branchGoodsSettlementNumber, paymentNumber, declarerDispatchNumber, parseBusinessDate, branchExpenseNumber } from "./format";
 import { canExportReports, canManageMonthlyProfit } from "./permissionTypes";
 import { hasPermission } from "./permissions";
 import { canAccessBranch, type BranchAccess } from "./branchAccess";
@@ -327,7 +328,7 @@ export type ReportTable = {
 // let a builder that defaults its own date range (e.g. "this month" when no filter is given)
 // tell getReportTable what range it actually used, so the Summary section is scoped to match
 // rather than falling back to the raw (absent) filters and reporting all-time totals instead.
-export type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod" | "summary"> & { resolvedFrom?: Date; resolvedTo?: Date };
+export type ReportTableBase = Omit<ReportTable, "documentNo" | "reportingPeriod" | "summary"> & { resolvedFrom?: Date; resolvedTo?: Date; periodSubtitle?: string }; // periodSubtitle: the subtitle without trailing notes, when a builder appends any — the header's "Period" is read from it
 
 // A short, readable per-generation document number — not stored, these are regenerated live
 // documents rather than persisted numbered records (same "compute, don't store" philosophy as
@@ -829,20 +830,34 @@ async function declarerStockTable(filters: ReportFilters): Promise<ReportTableBa
 async function expenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const from = filters.from ?? startOfToday(await getConfiguredTimezone());
   const to = filters.to ?? addDays(from, 1);
-  const expenses = await prisma.branchExpense.findMany({
-    where: { report: { date: { gte: from, lt: to }, deletedAt: null, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.status ? { status: filters.status } : {}) } },
-  });
+  const [expenses, history] = await Promise.all([
+    prisma.branchExpense.findMany({
+      where: { report: { date: { gte: from, lt: to }, deletedAt: null, ...(filters.branchId ? { branchId: filters.branchId } : {}), ...(filters.status ? { status: filters.status } : {}) } },
+      include: { report: { select: { date: true } } },
+    }),
+    getFinanceRateHistory(),
+  ]);
+  // A chosen currency converts every line into it; a daily-report line stores no rate of its own, so the Finance rate of its date applies.
+  const target = filters.currency === "CDF" || filters.currency === "USD" ? filters.currency : null;
   const byCat: Record<string, { cdf: number; usd: number }> = {};
+  const missing: string[] = [];
   for (const e of expenses) {
     const k = e.category || "Other";
     byCat[k] ??= { cdf: 0, usd: 0 };
-    if (e.currency === "USD") byCat[k].usd += e.amount; else byCat[k].cdf += e.amount;
+    if (target) {
+      const c = convertExpenseAmount({ amount: e.amount, currency: e.currency, date: fmtDateInput(e.report.date) }, target, history);
+      if (c.value === null) missing.push(`${branchExpenseNumber(e.seq)} ${c.date} ${e.amount.toLocaleString()} ${c.originalCurrency}`);
+      else if (target === "USD") byCat[k].usd = addMoney(byCat[k].usd, c.value); else byCat[k].cdf = addMoney(byCat[k].cdf, c.value);
+    } else if (e.currency === "USD") byCat[k].usd += e.amount; else byCat[k].cdf += e.amount;
   }
-  const entries = Object.entries(byCat).sort((a, b) => b[1].cdf - a[1].cdf);
-  const columns = ["Category", "CDF", "USD"];
-  const rows = entries.map(([cat, v]) => [cat, v.cdf, v.usd]);
-  const totals = ["Total", entries.reduce((a, [, v]) => a + v.cdf, 0), entries.reduce((a, [, v]) => a + v.usd, 0)];
-  return { slug: "expense", title: "Expense Report", subtitle: `By category — ${rangeLabel(from, to)}`, generatedAt: new Date(), columns, rows, totals, numericCols: [1, 2], resolvedFrom: from, resolvedTo: to };
+  const entries = Object.entries(byCat).sort((a, b) => (target === "USD" ? b[1].usd - a[1].usd : b[1].cdf - a[1].cdf));
+  const picks: ("cdf" | "usd")[] = target ? [target === "USD" ? "usd" : "cdf"] : ["cdf", "usd"];
+  const columns = ["Category", ...picks.map((p) => p.toUpperCase())];
+  const rows = entries.map(([cat, v]) => [cat, ...picks.map((p) => v[p])]);
+  const totals = ["Total", ...picks.map((p) => addMoney(...entries.map(([, v]) => v[p])))];
+  const note = missing.length ? `Missing exchange rate, NOT included: ${missing.join(", ")}` : "";
+  const base = `By category${target ? ` (all amounts in ${target})` : ""} — ${rangeLabel(from, to)}`;
+  return { slug: "expense", title: "Expense Report", subtitle: `${base}${note ? ` — ${note}` : ""}`, periodSubtitle: base, ...(note ? { notes: [note] } : {}), generatedAt: new Date(), columns, rows, totals, numericCols: picks.map((_, i) => i + 1), resolvedFrom: from, resolvedTo: to };
 }
 
 async function profitTable(filters: ReportFilters): Promise<ReportTableBase> {
@@ -1655,20 +1670,21 @@ async function branchGoodsSettlementTable(filters: ReportFilters): Promise<Repor
 async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableBase> {
   const { from, to, defaulted } = resolveUnboundedRange(filters, await getConfiguredTimezone());
   const section = await buildExpenseBalanceSection(filters);
-  // Rate basis of the General Report's Expenses figure: each CDF expense at its OWN saved rate; an opening balance (or an expense saved without a rate) at the ACTIVE Finance rate — a fallback, named
-  // here — or, with no Finance rate at all, not converted (named here). The CDF always stays in the report.
-  const valuation = await getExpenseEndingBalanceBreakdown(fmtDateInput(addDays(to, -1)), filters.branchIds);
+  // Rate basis of the General Report's Expenses figure (lib/expenseCurrency.ts): each CDF expense at its OWN saved rate; otherwise the Finance rate in force on its date, named here;
+  // with neither, not converted (named here). The CDF always stays in the report. A single-currency report carries its own rate notes (section.notes).
+  const valuation = filters.currency ? null : await getExpenseEndingBalanceBreakdown(fmtDateInput(addDays(to, -1)), filters.branchIds);
   const show = (list: { ref: string; cdf: number }[]) => `${list.slice(0, 6).map((m) => `${m.ref} ${money(m.cdf, "CDF")}`).join(", ")}${list.length > 6 ? ` +${list.length - 6} more` : ""}`;
-  // Reconciliation line: the USD figure the Faraj General Report shows for Expenses (each CDF expense at its own saved rate; an opening balance or rate-less expense at the active Finance rate).
-  const reconcileNote = !filters.currency && !filters.branchId ? ` — USD equivalent of this ending balance, as on the Faraj General Report: ${fmtUsdCell(valuation.usdEquivalent)} (each CDF expense at its own saved rate)` : "";
-  const noRateNote = filters.currency === "USD" ? "" : reconcileNote + [
-    valuation.fallback.length ? ` — Valued at the active Finance rate ${money(valuation.financeRate ?? 0, "CDF")} per $1 (FALLBACK — no saved rate): ${show(valuation.fallback)}` : "",
-    valuation.missing.length ? ` — No exchange rate at all (kept in CDF, excluded from USD): ${show(valuation.missing)}` : "",
+  const note = !valuation ? section.notes.join("") : [
+    // Reconciliation line: the USD figure the Faraj General Report shows for Expenses.
+    !filters.branchId ? ` — USD equivalent of this ending balance, as on the Faraj General Report: ${fmtUsdCell(valuation.usdEquivalent)}` : "",
+    valuation.fallback.length ? ` — Valued at the Finance rate in force on their date (no saved rate): ${show(valuation.fallback)}` : "",
+    valuation.missing.length ? ` — Missing exchange rate (kept in CDF, excluded from USD): ${show(valuation.missing)}` : "",
   ].join("");
   return {
     slug: "company-expense", title: "Expenses Report",
-    subtitle: unboundedSubtitle(section.title, from, to, defaulted) + noRateNote,
-    ...(noRateNote ? { notes: [noRateNote.replace(/^ — /, "")] } : {}),
+    subtitle: unboundedSubtitle(section.title, from, to, defaulted) + note,
+    periodSubtitle: unboundedSubtitle(section.title, from, to, defaulted),
+    ...(note ? { notes: [note.replace(/^ — /, "")] } : {}),
     tableCaption: section.title, generatedAt: new Date(), columns: section.columns, rows: section.rows, totals: section.totals, numericCols: section.numericCols,
     resolvedFrom: from, resolvedTo: to,
   };
@@ -1686,10 +1702,16 @@ async function companyExpenseTable(filters: ReportFilters): Promise<ReportTableB
 // re-deriving. Never affects the Expenses page's own Dashboard KPIs (Total Expenses/Expense
 // Count/Average Expense), which stay purely transaction-based — this section is additive/
 // informational only, read here for display, not fed back into any transaction total.
-async function buildExpenseBalanceSection(filters: ReportFilters): Promise<SupplierSection> {
+async function buildExpenseBalanceSection(filters: ReportFilters): Promise<SupplierSection & { notes: string[] }> {
   const { from, to } = resolveUnboundedRange(filters, await getConfiguredTimezone());
-  const allBalances = await getExpenseCategoryBalances(from, to, { branchId: filters.branchId, branchIds: filters.branchIds, settlementSubtracts: true, rollForward: true });
-  const balances = filters.currency ? allBalances.filter((b) => b.currency === filters.currency) : allBalances; // the same direction the Expenses page's statement uses
+  const scope = { branchId: filters.branchId, branchIds: filters.branchIds };
+  // A chosen currency CONVERTS every amount into it (2026-12-11) — it no longer hides the other currency's expenses. No currency = both, each in its own.
+  const target = filters.currency === "CDF" || filters.currency === "USD" ? filters.currency : null;
+  const inTarget = target ? await getExpenseCategoryBalancesIn(from, to, target, scope) : null;
+  const balances = inTarget ? inTarget.rows : await getExpenseCategoryBalances(from, to, { ...scope, settlementSubtracts: true, rollForward: true }); // the same direction the Expenses page's statement uses
+  const notes: string[] = [];
+  if (inTarget?.financeRated) notes.push(` — ${inTarget.financeRated} amount(s) with no saved rate converted at the Finance rate in force on their date`);
+  if (inTarget?.missing.length) notes.push(` — Missing exchange rate, NOT included: ${inTarget.missing.slice(0, 20).map((m) => `${m.ref} ${m.date} ${m.amount.toLocaleString()} ${m.currency}`).join(", ")}${inTarget.missing.length > 20 ? ` +${inTarget.missing.length - 20} more` : ""}`);
   const columns = ["Category", "Branch", "Currency", "Opening Balance", "Period Expenses", "Ending Balance", "Effective Date"];
   const rows = balances.map((b) => [
     b.categoryName, b.branchName, b.currency, b.openingBalance, b.periodActivity, b.endingBalance, b.effectiveDate ?? "—",
@@ -1707,7 +1729,7 @@ async function buildExpenseBalanceSection(filters: ReportFilters): Promise<Suppl
   const totals = ["Total", "", "", fmtTotals("opening"), fmtTotals("activity"), fmtTotals("ending"), ""];
   return {
     title: "Expense Category Balances (Opening + Period Activity = Ending)",
-    columns, rows, totals, numericCols: [3, 4, 5],
+    columns, rows, totals, numericCols: [3, 4, 5], notes,
   };
 }
 
@@ -2243,7 +2265,7 @@ export async function getReportTable(slug: string, filters: ReportFilters = {}, 
   const summaryFilters: ReportFilters = { ...filters, from: table.resolvedFrom ?? filters.from, to: table.resolvedTo ?? filters.to };
   const [documentNo, reportingPeriod, summary, statusCounts] = await Promise.all([
     getConfiguredTimezone().then((tz) => documentNumber(slug, tz)),
-    Promise.resolve(reportingPeriodFromSubtitle(table.subtitle)),
+    Promise.resolve(reportingPeriodFromSubtitle(table.periodSubtitle ?? table.subtitle)),
     getReportSummaryMetrics(summaryFilters),
     summaryFilters.from && summaryFilters.to ? getMissingReportsSummary(summaryFilters.from, summaryFilters.to, filters.branchId, filters.branchIds) : Promise.resolve(undefined),
   ]);

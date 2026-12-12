@@ -301,8 +301,8 @@ describe("source: actions, form, readers, schema — and Daily Reports stay expe
     assert.match(validate, /validateOptionalExchangeRate\(rateInput\)/); assert.match(validate, /not a warehouse/);
     assert.match(validate, /EXPENSE_NOTES_MAX/); assert.match(validate, /const description = settlement \? "" : /, "a settlement never carries a description");
     assert.match(validate, /affectsBranchBalance: settlement, branchId: settlement \? input\.branchId : null/); assert.match(validate, /exchangeRate: rateInput/);
-    // 2026-11-04: a CDF expense saved without a rate captures the ACTIVE Finance rate at creation; the rate the record carries is never recomputed afterwards.
-    assert.match(create, /exchangeRate: v\.exchangeRate \?\? \(input\.currency === "CDF" \? await getActiveFinanceRate\(tx\) : null\), affectsBranchBalance: v\.affectsBranchBalance/);
+    // 2026-12-11: a CDF expense saved without a rate captures the Finance rate in force on the EXPENSE'S date (none if Finance had none); the rate the record carries is never recomputed afterwards.
+    assert.match(create, /exchangeRate: v\.exchangeRate \?\? \(input\.currency === "CDF" \? financeRateOn\(await getFinanceRateHistory\(tx\), fmtDateInput\(v\.date\)\)\?\.rate \?\? null : null\), affectsBranchBalance: v\.affectsBranchBalance/);
     assert.match(update, /exchangeRate: v\.exchangeRate, affectsBranchBalance: v\.affectsBranchBalance/);
     assert.match(update, /status: \{ in: \["draft", "rejected"\] \}/, "approved expenses are still never edited");
   });

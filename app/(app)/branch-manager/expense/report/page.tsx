@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { requireBranchManagerPage } from "@/lib/branchManagerAccess";
-import { getBranchExpenseRecords, getBranchExpenseCategories, sumBranchExpenseRecords, buildBranchExpenseStatement, isBranchExpenseTableMissing, type BranchExpenseRecordRow, type BranchExpenseCategoryRow } from "@/lib/branchExpenseRecords";
+import { getBranchExpenseRecords, getBranchExpenseCategories, sumBranchExpenseRecords, branchExpenseRecordsIn, buildBranchExpenseStatement, isBranchExpenseTableMissing, type BranchExpenseRecordRow, type BranchExpenseCategoryRow } from "@/lib/branchExpenseRecords";
 import { isValidBusinessDate } from "@/lib/businessDate";
 import { getConfiguredTimezone } from "@/lib/timezone";
 import { getSettings } from "@/lib/settings";
+import { getFinanceRateHistory } from "@/lib/expenseCurrency";
 import { fmtDate, todayInZone } from "@/lib/format";
 import AccessDenied from "@/components/shared/AccessDenied";
 import PageHeader from "@/components/shared/PageHeader";
@@ -53,7 +54,11 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
     if (!isBranchExpenseTableMissing(err)) throw err;
     tableMissing = true;
   }
-  if (currency) rows = rows.filter((r) => r.currency === currency);
+  // A chosen currency shows EVERY record in it; what has no rate is listed separately below.
+  const inCurrency = currency ? branchExpenseRecordsIn(rows, currency, await getFinanceRateHistory()) : null;
+  const originals = new Map(rows.map((r) => [r.id, r]));
+  if (inCurrency) rows = inCurrency.rows;
+  const missing = inCurrency?.missing ?? [];
   const totals = sumBranchExpenseRecords(rows);
   const sections = buildBranchExpenseStatement(rows, { currency, singleCategory: !!categoryId });
   const byCategory = new Map<string, { cdf: number; usd: number }>();
@@ -63,8 +68,11 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
     byCategory.set(r.categoryName, t);
   }
   const categoryName = categoryId ? categories.find((c) => c.id === categoryId)?.name ?? "—" : "All categories";
-  const columns = ["Date", "Category", "Amount", "Currency", "Description"];
-  const exportRows = rows.map((r) => [fmtDate(r.date), r.categoryName, r.amount, r.currency, r.notes]);
+  const columns = ["Date", "Category", "Amount", "Currency", "Description", ...(currency ? ["Original Amount", "Original Currency"] : [])];
+  const exportRows = [
+    ...rows.map((r) => [fmtDate(r.date), r.categoryName, r.amount, r.currency, r.notes, ...(currency ? [originals.get(r.id)!.amount, originals.get(r.id)!.currency] : [])]),
+    ...missing.map((r) => [fmtDate(r.date), r.categoryName, "Missing exchange rate", currency!, r.notes, r.amount, r.currency]),
+  ];
   return (
     <>
       <div className="no-print">
@@ -121,6 +129,13 @@ export default async function BranchManagerExpenseReportPage({ searchParams }: {
               </div>
             </>
           )}
+          {missing.length > 0 && (
+            <div className="exr-note" role="note" data-testid="missing-rates">
+              <p><b>Missing exchange rate — not included in the {currency} total:</b></p>
+              <ul>{missing.map((r) => <li key={r.id}>{fmtDate(r.date)} · {r.categoryName} · {statementAmount(r.amount, r.currency)} {r.currency}</li>)}</ul>
+            </div>
+          )}
+          {!!inCurrency?.financeRated && <p className="exr-note">{inCurrency.financeRated} record{inCurrency.financeRated === 1 ? "" : "s"} converted to {currency} at the Finance exchange rate in force on the record&apos;s date.</p>}
           <p className="exr-note">Total recorded is the sum of the amounts listed — not cash spent, not a balance change.</p>
         </StatementPaper>
       )}

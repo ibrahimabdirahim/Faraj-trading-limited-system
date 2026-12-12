@@ -8,7 +8,8 @@ import { startOfToday, addDays, getApprovedCompanyExpensesTotal, trailingWeekRan
 import { getConfiguredTimezone } from "./timezone";
 import { fmtDateInput, companyExpenseNumber } from "./format";
 import { parseBusinessDate } from "./businessDate";
-import { resolveRate, getActiveFinanceRate, emptyRateUsage, tallyRate, type RateUsage } from "./rateResolution";
+import { emptyRateUsage, tallyRate, type RateUsage } from "./rateResolution";
+import { convertExpenseAmount, getFinanceRateHistory, financeRateOn, addMoney, type FinanceRatePoint, type MissingRateItem, type ReportingCurrency, type ExpenseConversion } from "./expenseCurrency";
 
 export type ExpenseCategoryRow = {
   id: string; name: string; code: string | null; description: string;
@@ -87,6 +88,15 @@ export type CompanyExpenseListRow = {
   // 2026-12-03: the branch whose own money paid this General Expense (null = company cash). It never changes the expense's category / report figures.
   paidByBranchId?: string | null; paidByBranchName?: string | null;
 };
+
+// Each row expressed in both reporting currencies (lib/expenseCurrency.ts) — what the Expenses list shows when "Show amounts in" is CDF or USD. One rate-history read for the whole list.
+export async function withReportingAmounts<T extends { amount: number; currency: string; date: string; exchangeRate?: number | null }>(rows: T[]): Promise<(T & { reporting: Record<ReportingCurrency, ExpenseConversion> })[]> {
+  const history = await getFinanceRateHistory();
+  return rows.map((r) => {
+    const e = { amount: r.amount, currency: r.currency, date: r.date, savedRate: r.exchangeRate };
+    return { ...r, reporting: { CDF: convertExpenseAmount(e, "CDF", history), USD: convertExpenseAmount(e, "USD", history) } };
+  });
+}
 
 export async function getCompanyExpenses(filters: {
   status?: string; categoryId?: string; branchId?: string; branchIds?: string[]; currency?: string;
@@ -364,82 +374,130 @@ export async function getExpenseReportEndingBalances(asOf: string, branchIds?: s
   return total;
 }
 
-// The USD equivalent of that same Ending Balance (2026-11-04, central rate resolution — lib/rateResolution.ts). USD stays USD. Every CDF movement is valued at
-//   1. the rate saved on ITS OWN expense (CompanyExpense.exchangeRate — captured when the expense / settlement was created, never recomputed), else
-//   2. (an Expense Opening Balance stores no rate and has no source transaction) the ACTIVE Finance rate — a FALLBACK, identified as such in `fallback`, else
-//   3. nothing: left unconverted, excluded from the USD figure and listed in `missing` (only possible when no Finance rate is set at all).
+// The USD equivalent of that same Ending Balance, by the ONE expense rule (lib/expenseCurrency.ts). USD stays USD. Every CDF movement is valued at
+//   1. the rate saved on ITS OWN expense (CompanyExpense.exchangeRate — never recomputed), else
+//   2. the Finance rate in force on its date (an opening balance: on its effective date) — listed in `fallback`, else
+//   3. nothing: left unconverted, excluded from the USD figure and listed in `missing`.
 // Signed by the Reports' direction rule (expenseReportEffect), so a settlement / Decrease subtracts. balance.CDF = convertedCdf + unconvertedCdf always. Read-only.
 export type ExpenseHistoricalBreakdown = {
   balance: { CDF: number; USD: number };
   usdEquivalent: number; convertedCdf: number; unconvertedCdf: number;
   // CDF with no rate at ANY level — excluded from usdEquivalent.
   missing: { kind: "opening" | "expense"; ref: string; cdf: number; reason: string }[];
-  // CDF valued at the ACTIVE Finance rate because the record has no rate of its own (counted in usdEquivalent).
-  fallback: { kind: "opening" | "expense"; ref: string; cdf: number; usd: number }[];
-  financeRate: number | null; rateUsage: RateUsage;
+  // CDF valued at the historical Finance rate because the record has no rate of its own (counted in usdEquivalent).
+  fallback: { kind: "opening" | "expense"; ref: string; cdf: number; usd: number; rate: number }[];
+  rateUsage: RateUsage;
 };
 export async function getExpenseEndingBalanceBreakdown(asOf: string, branchIds?: string[]): Promise<ExpenseHistoricalBreakdown> {
   const branchFilter = branchIds ? { branchId: { in: branchIds } } : {};
-  const [openings, expenses, financeRate] = await Promise.all([
+  const [openings, expenses, history] = await Promise.all([
     prisma.expenseOpeningBalance.findMany({ where: branchFilter, include: { category: true, branch: true } }),
-    prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: addDays(parseBusinessDate(asOf), 1) }, ...branchFilter }, select: { seq: true, amount: true, currency: true, exchangeRate: true, balanceEffect: true, affectsBranchBalance: true, description: true } }),
-    getActiveFinanceRate(),
+    prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: addDays(parseBusinessDate(asOf), 1) }, ...branchFilter }, select: { seq: true, date: true, amount: true, currency: true, exchangeRate: true, balanceEffect: true, affectsBranchBalance: true, description: true } }),
+    getFinanceRateHistory(),
   ]);
   const balance = { CDF: 0, USD: 0 };
   let convertedCdf = 0, converted = 0;
   const missing: ExpenseHistoricalBreakdown["missing"] = [], fallback: ExpenseHistoricalBreakdown["fallback"] = [], rateUsage = emptyRateUsage();
-  const value = (kind: "opening" | "expense", ref: string, cdf: number, own: unknown, noneReason: string) => {
-    const r = resolveRate({ own, fallback: financeRate });
-    tallyRate(rateUsage, r.source, cdf);
-    if (!r.rate) { missing.push({ kind, ref, cdf, reason: noneReason }); return; }
-    const usd = cdf / r.rate; converted += usd; convertedCdf += cdf;
-    if (r.source === "finance-fallback") fallback.push({ kind, ref, cdf, usd });
+  const value = (kind: "opening" | "expense", ref: string, cdf: number, date: string, savedRate: unknown) => {
+    const c = convertExpenseAmount({ amount: cdf, currency: "CDF", date, savedRate }, "USD", history);
+    tallyRate(rateUsage, c.source === "saved" ? "transaction" : c.source === "finance-historical" ? "finance-fallback" : "none", cdf);
+    if (c.value === null) { missing.push({ kind, ref, cdf, reason: `no saved rate and no Finance exchange rate on ${date}` }); return; }
+    converted = addMoney(converted, c.value); convertedCdf = addMoney(convertedCdf, cdf);
+    if (c.source === "finance-historical") fallback.push({ kind, ref, cdf, usd: c.value, rate: c.rate! });
   };
   for (const o of openings) {
-    balance[o.currency as "CDF" | "USD"] += o.amount;
-    if (o.currency === "CDF" && o.amount !== 0) value("opening", `Opening balance — ${o.category.name} · ${o.branch?.name ?? "Head Office"}`, o.amount, null, "an opening balance stores no rate and no Finance exchange rate is set");
+    const cur = o.currency as "CDF" | "USD";
+    balance[cur] = addMoney(balance[cur], o.amount);
+    if (cur === "CDF" && o.amount !== 0) value("opening", `Opening balance — ${o.category.name} · ${o.branch?.name ?? "Head Office"}`, o.amount, fmtDateInput(o.effectiveDate), null);
   }
   for (const e of expenses) {
     const effect = expenseReportEffect(e);
-    balance[e.currency as "CDF" | "USD"] += effect;
-    if (e.currency !== "CDF" || effect === 0) continue;
-    value("expense", companyExpenseNumber(e.seq), effect, e.exchangeRate, "this expense has no saved rate and no Finance exchange rate is set");
+    const cur = e.currency as "CDF" | "USD";
+    balance[cur] = addMoney(balance[cur], effect);
+    if (cur !== "CDF" || effect === 0) continue;
+    value("expense", companyExpenseNumber(e.seq), effect, fmtDateInput(e.date), e.exchangeRate);
   }
-  return { balance, usdEquivalent: balance.USD + converted, convertedCdf, unconvertedCdf: balance.CDF - convertedCdf, missing, fallback, financeRate, rateUsage };
+  return { balance, usdEquivalent: addMoney(balance.USD, converted), convertedCdf, unconvertedCdf: addMoney(balance.CDF, -convertedCdf), missing, fallback, rateUsage };
 }
 
 // Manage Categories — the Balance column in ONE chosen display currency (2026-11-18, owner request: one amount per category, not two). PURE PRESENTATION of the same canonical balances
-// (getExpenseCategoryTotals): amounts already in the chosen currency are exact; an amount in the OTHER currency is converted with the central resolution rule (lib/rateResolution.ts) —
-//   1. the rate saved on ITS OWN expense (never recomputed), else 2. (an Opening Balance stores no rate) the ACTIVE Finance → Exchange Rate, flagged `estimated`, else 3. left out and reported in `notConverted`
-// (native amount, signed) — never invented, never a silent 0. Same signs as the category balance (expenseReportEffect). Rates are CDF per 1 USD.
+// (getExpenseCategoryTotals): amounts already in the chosen currency are exact; an amount in the OTHER currency is converted by the ONE expense rule (lib/expenseCurrency.ts) — saved rate,
+// else the Finance rate on its date (flagged `estimated`), else left out and reported in `notConverted` (native amount, signed) — never invented, never a silent 0.
 export type CategoryDisplayAmount = { amount: number; estimated: boolean; notConverted: number; notConvertedCurrency: "CDF" | "USD" };
 export type CategoryDisplayBalances = Map<string, { CDF: CategoryDisplayAmount; USD: CategoryDisplayAmount; native: { CDF: number; USD: number } }>;
-export function convertCategoryLines(lines: { categoryId: string; currency: "CDF" | "USD"; amount: number; rate: unknown }[], financeRate: number | null): CategoryDisplayBalances {
+export function convertCategoryLines(lines: { categoryId: string; currency: "CDF" | "USD"; amount: number; rate: unknown; date: string }[], history: FinanceRatePoint[]): CategoryDisplayBalances {
   const out: CategoryDisplayBalances = new Map();
   const blank = (c: "CDF" | "USD"): CategoryDisplayAmount => ({ amount: 0, estimated: false, notConverted: 0, notConvertedCurrency: c === "CDF" ? "USD" : "CDF" });
   for (const l of lines) {
     if (!l.amount) continue;
     const cur = out.get(l.categoryId) ?? { CDF: blank("CDF"), USD: blank("USD"), native: { CDF: 0, USD: 0 } };
-    out.set(l.categoryId, cur); cur.native[l.currency] += l.amount;
+    out.set(l.categoryId, cur); cur.native[l.currency] = addMoney(cur.native[l.currency], l.amount);
     for (const target of ["CDF", "USD"] as const) {
       const t = cur[target];
-      if (l.currency === target) { t.amount += l.amount; continue; }
-      const r = resolveRate({ own: l.rate, fallback: financeRate });
-      if (!r.rate) { t.notConverted += l.amount; continue; }
-      t.amount += l.currency === "CDF" ? l.amount / r.rate : l.amount * r.rate; if (r.source === "finance-fallback") t.estimated = true;
+      const c = convertExpenseAmount({ amount: l.amount, currency: l.currency, date: l.date, savedRate: l.rate }, target, history);
+      if (c.value === null) { t.notConverted = addMoney(t.notConverted, l.amount); continue; }
+      t.amount = addMoney(t.amount, c.value); if (c.source === "finance-historical") t.estimated = true;
     }
   }
   return out;
 }
 export async function getExpenseCategoryDisplayBalances(): Promise<CategoryDisplayBalances> {
   const today = startOfToday(await getConfiguredTimezone());
-  const [openings, expenses, financeRate] = await Promise.all([
-    prisma.expenseOpeningBalance.findMany({ select: { categoryId: true, currency: true, amount: true } }),
-    prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: addDays(today, 1) } }, select: { categoryId: true, amount: true, currency: true, exchangeRate: true, balanceEffect: true, affectsBranchBalance: true } }),
-    getActiveFinanceRate(),
+  const [openings, expenses, history] = await Promise.all([
+    prisma.expenseOpeningBalance.findMany({ select: { categoryId: true, currency: true, amount: true, effectiveDate: true } }),
+    prisma.companyExpense.findMany({ where: { status: "approved", date: { lt: addDays(today, 1) } }, select: { categoryId: true, date: true, amount: true, currency: true, exchangeRate: true, balanceEffect: true, affectsBranchBalance: true } }),
+    getFinanceRateHistory(),
   ]);
   return convertCategoryLines([
-    ...openings.map((o) => ({ categoryId: o.categoryId, currency: o.currency as "CDF" | "USD", amount: o.amount, rate: null })),
-    ...expenses.map((e) => ({ categoryId: e.categoryId, currency: e.currency as "CDF" | "USD", amount: expenseReportEffect(e), rate: e.exchangeRate })),
-  ], financeRate);
+    ...openings.map((o) => ({ categoryId: o.categoryId, currency: o.currency as "CDF" | "USD", amount: o.amount, rate: null, date: fmtDateInput(o.effectiveDate) })),
+    ...expenses.map((e) => ({ categoryId: e.categoryId, currency: e.currency as "CDF" | "USD", amount: expenseReportEffect(e), rate: e.exchangeRate, date: fmtDateInput(e.date) })),
+  ], history);
+}
+
+// The Expense Category Balances wholly in ONE reporting currency (2026-12-11): the same rows as getExpenseCategoryBalances with the Reports' direction rule
+// and roll-forward — one per (category, branch), every opening balance and approved expense converted by the ONE expense rule. What has no rate is left out
+// of the figures and returned in `missing`. Opening + Period = Ending holds exactly.
+export async function getExpenseCategoryBalancesIn(
+  from: Date, to: Date, target: ReportingCurrency, filters: { categoryId?: string; branchId?: string; branchIds?: string[] } = {},
+): Promise<{ rows: ExpenseCategoryBalanceRow[]; missing: MissingRateItem[]; financeRated: number }> {
+  const where = { ...(filters.categoryId ? { categoryId: filters.categoryId } : {}), ...(filters.branchId ? { branchId: filters.branchId } : filters.branchIds ? { branchId: { in: filters.branchIds } } : {}) };
+  const [openings, expenses, history] = await Promise.all([
+    prisma.expenseOpeningBalance.findMany({ where, include: { category: true, branch: true } }),
+    prisma.companyExpense.findMany({ where: { ...where, status: "approved", date: { lt: to } }, include: { category: true, branch: true }, orderBy: [{ date: "asc" }, { seq: "asc" }] }),
+    getFinanceRateHistory(),
+  ]);
+  const byKey = new Map<string, ExpenseCategoryBalanceRow>();
+  const missing: MissingRateItem[] = [];
+  let financeRated = 0;
+  const add = (r: { categoryId: string; categoryName: string; branchId: string | null; branchName: string }, part: "opening" | "period", value: number, effectiveDate: string | null) => {
+    const key = `${r.categoryId}|${r.branchId ?? ""}`;
+    const row = byKey.get(key) ?? { ...r, currency: target, openingBalance: 0, effectiveDate: null, periodActivity: 0, endingBalance: 0 };
+    byKey.set(key, row);
+    if (part === "opening") row.openingBalance = addMoney(row.openingBalance, value); else row.periodActivity = addMoney(row.periodActivity, value);
+    row.endingBalance = addMoney(row.openingBalance, row.periodActivity);
+    row.effectiveDate ??= effectiveDate;
+  };
+  const convert = (amount: number, currency: string, date: string, savedRate: unknown, kind: MissingRateItem["kind"], ref: string) => {
+    const c = convertExpenseAmount({ amount, currency, date, savedRate }, target, history);
+    if (c.source === "finance-historical") financeRated++;
+    if (c.value === null) missing.push({ kind, ref, date, amount, currency: c.originalCurrency });
+    return c.value;
+  };
+  for (const o of openings) {
+    const date = fmtDateInput(o.effectiveDate), branchName = o.branch?.name ?? "Head Office";
+    const v = o.amount === 0 ? 0 : convert(o.amount, o.currency, date, null, "opening", `Opening balance — ${o.category.name} · ${branchName}`);
+    add({ categoryId: o.categoryId, categoryName: o.category.name, branchId: o.branchId, branchName }, "opening", v ?? 0, date);
+  }
+  for (const e of expenses) {
+    const converted = convert(expenseReportEffect(e), e.currency, fmtDateInput(e.date), e.exchangeRate, "expense", companyExpenseNumber(e.seq));
+    add({ categoryId: e.categoryId, categoryName: e.category.name, branchId: e.branchId, branchName: e.branch?.name ?? "Head Office" }, e.date < from ? "opening" : "period", converted ?? 0, null);
+  }
+  const rows = [...byKey.values()].sort((a, b) => a.categoryName.localeCompare(b.categoryName) || a.branchName.localeCompare(b.branchName));
+  return { rows, missing, financeRated };
+}
+
+// The Finance rate in force on a business date — what an expense form offers for THAT date.
+export async function getFinanceRateForDate(date: string): Promise<{ rate: number; day: string } | null> {
+  const hit = financeRateOn(await getFinanceRateHistory(), date);
+  return hit ? { rate: hit.rate, day: hit.day } : null;
 }

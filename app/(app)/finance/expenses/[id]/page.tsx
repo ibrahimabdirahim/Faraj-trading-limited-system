@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { checkPageAccess, hasPermission } from "@/lib/permissions";
-import { getCompanyExpenseDetail, getExpenseCategories } from "@/lib/expenses";
+import { getCompanyExpenseDetail, getExpenseCategories, withReportingAmounts } from "@/lib/expenses";
+import ExpenseRateSummary from "@/components/expenses/ExpenseRateSummary";
 import { getCompanyExpenseBalanceContext } from "@/app/actions";
 import { getBranchAccess, canAccessBranch, branchIdWhere } from "@/lib/branchAccess";
 import { getConfiguredTimezone, formatLocalDate, formatLocalTime } from "@/lib/timezone";
@@ -43,6 +44,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
   // Head Office expense or one saved before the rule existed.
   const impact = e.affectsBranchBalance ? await getCompanyExpenseBalanceContext(e.id) : null;
   const cur = e.currency as "CDF" | "USD";
+  const [{ reporting }] = await withReportingAmounts([e]);
   // Edit (2026-09-28 "General Expense: Add Edit and Opening Balance") — same gate ExpenseRowActions
   // already uses on the list (canShowEdit = ["draft","rejected"].includes(status) && canEdit): an
   // approved expense must be unapproved first, same asymmetry as every other approval workflow in
@@ -96,6 +98,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
           {e.cancelledByName && <div><div className="field-label">Cancelled By</div><div style={{ fontWeight: 650 }}>{e.cancelledByName}</div></div>}
           {e.cancellationReason && <div><div className="field-label">Cancellation Reason</div><div style={{ fontWeight: 650 }}>{e.cancellationReason}</div></div>}
         </div>
+        <ExpenseRateSummary conversion={reporting[cur === "USD" ? "CDF" : "USD"]} savedRate={e.exchangeRate} />
         <div style={{ marginTop: 14 }}><div className="field-label">Description</div><div style={{ fontSize: 13.5 }}>{e.description}</div></div>
         {e.notes && <div style={{ marginTop: 14 }}><div className="field-label">Notes</div><div style={{ fontSize: 13.5 }}>{e.notes}</div></div>}
         {e.receiptImage && (

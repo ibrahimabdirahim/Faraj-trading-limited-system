@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Icon from "@/components/shared/Icon";
 import { toast } from "@/lib/toast";
 import PaidByBranchField from "@/components/shared/PaidByBranchField";
-import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction, getBranchGoodsBalanceForExpenseForm, getActiveExchangeRateAction } from "@/app/actions";
+import { createCompanyExpense, updateCompanyExpense, getCompanyExpenseDetailAction, getBranchGoodsBalanceForExpenseForm, getExpenseRateForDateAction } from "@/app/actions";
 import { EXPENSE_NOTES_MAX, EXPENSE_DESCRIPTION_MAX } from "@/lib/expenseLimits";
 import type { CompanyExpenseType } from "@/app/actions";
 import AddExpenseCategoryDialog from "./AddExpenseCategoryDialog";
@@ -126,7 +126,7 @@ export default function NewExpenseForm({
   const loading = editing && open && !loaded && !loadError;
   // Keyed by the branchId it was fetched for, so a stale response can never be shown for a
   // different branch than the one now selected (the derived `balance` below discards it).
-  const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number; currentRate: number | null } | null>(null);
+  const [balanceData, setBalanceData] = useState<{ branchId: string; balanceCdf: number; balanceUsd: number } | null>(null);
   const [balanceError, setBalanceError] = useState<{ branchId: string; message: string } | null>(null);
   // Own copy of the category list, seeded from the `categories` prop, so a category created from the
   // "+ Add Category" dialog is selectable immediately — with every other field left exactly as typed
@@ -142,16 +142,29 @@ export default function NewExpenseForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // New expense (either type): prefill Exchange Rate (FC per $1) from the ACTIVE Finance rate — a default only; the user may change it, and the rate that is saved is the one on
-  // the record at creation (editing the Finance rate later never touches a saved expense). An existing expense keeps ITS OWN rate (loaded below).
+  // The Finance rate in force on the CHOSEN DATE (never today's for a back-dated expense). A new expense is prefilled with it and follows the date while the
+  // field is still ours; a rate the user typed is never overwritten. An existing expense keeps ITS OWN saved rate (loaded below) — the date's rate is only shown.
+  const [dateRate, setDateRate] = useState<{ date: string; rate: number | null; day: string | null } | null>(null);
+  const autoRate = useRef("");
   useEffect(() => {
-    if (!open || expenseId) return;
+    if (!open || !f.date) return;
     let cancelled = false;
-    getActiveExchangeRateAction()
-      .then((r) => { if (!cancelled && r.rate) setF((p) => (!p.exchangeRate ? { ...p, exchangeRate: String(r.rate) } : p)); })
+    const date = f.date;
+    getExpenseRateForDateAction(date)
+      .then((r) => {
+        if (cancelled) return;
+        setDateRate({ date, rate: r.rate, day: r.day });
+        if (expenseId) return;
+        const next = r.rate ? String(r.rate) : "";
+        setF((p) => {
+          if (p.exchangeRate && p.exchangeRate !== autoRate.current) return p;
+          autoRate.current = next;
+          return { ...p, exchangeRate: next };
+        });
+      })
       .catch((err) => { if (isNextRedirectError(err)) throw err; });
     return () => { cancelled = true; };
-  }, [open, expenseId]);
+  }, [open, expenseId, f.date]);
 
   useEffect(() => {
     if (!open || !expenseId) return;
@@ -193,10 +206,7 @@ export default function NewExpenseForm({
       .then((b) => {
         if (cancelled) return;
         if (!b.ok) { setBalanceError({ branchId, message: b.error }); return; }
-        setBalanceData({ branchId, balanceCdf: b.balanceCdf, balanceUsd: b.balanceUsd, currentRate: b.currentRate });
-        // Prefill only — a convenience default from the company-wide exchange rate timeline,
-        // never forced. Only when no rate has been typed/loaded yet (editing keeps ITS OWN rate).
-        setF((p) => (!p.exchangeRate && b.currentRate ? { ...p, exchangeRate: String(b.currentRate) } : p));
+        setBalanceData({ branchId, balanceCdf: b.balanceCdf, balanceUsd: b.balanceUsd });
       })
       .catch((err) => {
         if (isNextRedirectError(err)) throw err;
@@ -208,7 +218,7 @@ export default function NewExpenseForm({
 
   function reset() {
     setF({ ...emptyForm(tz), categoryId: categoryList[0]?.id ?? "" }); setVersion(null); setAddingCategory(false); setLoaded(false); setLoadError(null);
-    setBalanceData(null); setBalanceError(null); setError(null);
+    setBalanceData(null); setBalanceError(null); setError(null); setDateRate(null); autoRate.current = "";
   }
 
   // Called by the Add Category dialog with the category the server just created. Only `categoryId` changes —
@@ -370,8 +380,11 @@ export default function NewExpenseForm({
                         <div className="cur-input"><span className="pre">{sym}</span><input id="exp-amount" className="num" inputMode="decimal" value={f.amount} onChange={(e) => { set("amount", e.target.value); setError(null); }} placeholder="0" /></div></div>
                     </div>
                     <div className="field-row">
-                      <div className="fg"><label className="field-label" htmlFor="exp-rate">Exchange Rate (FC per $1){general ? (f.paidByBranchId ? " — required when paid by a branch" : " — defaults to the active Finance rate") : ""}</label>
-                        <div className="cur-input"><span className="pre">FC/$</span><input id="exp-rate" className="num" inputMode="decimal" value={f.exchangeRate} onChange={(e) => { set("exchangeRate", e.target.value); setError(null); }} placeholder="e.g. 2290" /></div></div>
+                      <div className="fg"><label className="field-label" htmlFor="exp-rate">Exchange Rate (FC per $1){general ? (f.paidByBranchId ? " — required when paid by a branch" : " — defaults to the Finance rate on the expense date") : ""}</label>
+                        <div className="cur-input"><span className="pre">FC/$</span><input id="exp-rate" className="num" inputMode="decimal" value={f.exchangeRate} onChange={(e) => { set("exchangeRate", e.target.value); setError(null); }} placeholder="e.g. 2290" /></div>
+                        {dateRate?.date === f.date && <div className="t-sub" style={{ fontSize: 11.5, marginTop: 4 }} data-testid="expense-date-rate">{dateRate.rate
+                          ? `Finance rate on ${fmtDate(f.date)}: ${fmt(dateRate.rate)}${editing ? " — the saved rate is kept unless you change it" : ""}`
+                          : `Finance had no exchange rate on ${fmtDate(f.date)}${editing ? "" : " — enter one, or the expense is reported as Missing Rate"}`}</div>}</div>
                       <div className="fg"><label className="field-label">Equivalent in {otherCurrency}</label>
                         <div className="field num" style={{ display: "flex", alignItems: "center", color: equivalent == null ? "var(--muted)" : undefined }} aria-live="polite">
                           {equivalent == null ? (amount > 0 && !general ? "— enter the rate" : "—") : showMoney(equivalent, otherCurrency)}
